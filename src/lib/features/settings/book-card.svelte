@@ -5,6 +5,8 @@
   import * as Select from '$lib/components/ui/select';
   import { Select as SelectPrimitive } from 'bits-ui';
   import * as Dialog from '$lib/components/ui/dialog';
+  import { Switch } from '$lib/components/ui/switch';
+  import { bookSettings, saveBookSetting } from '$lib/stores/book-settings.svelte';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import SettingSelectRow from './setting-select-row.svelte';
   import { BOOK_CURRENCIES } from '$lib/utils/currency';
@@ -20,6 +22,7 @@
   let savingCurrency = $state(false);
   let currencyDialogOpen = $state(false);
   let pendingCurrency = $state<string | null>(null);
+  let savingPresence = $state(false);
 
   const activePath = $derived(activeBookPath.value);
 
@@ -58,6 +61,18 @@
       toast.error(errMsg(e, 'We couldn’t change the currency'));
     } finally {
       savingCurrency = false;
+    }
+  }
+
+  async function handlePresence(on: boolean) {
+    if (!dbSession.value || savingPresence) return;
+    savingPresence = true;
+    try {
+      await saveBookSetting('devicePresence', on ? 'on' : 'off');
+    } catch (e: unknown) {
+      toast.error(errMsg(e, 'We couldn’t save that setting'));
+    } finally {
+      savingPresence = false;
     }
   }
 
@@ -105,6 +120,17 @@
           Nothing open yet. Start from <a href={resolve('/')} class="underline">Welcome</a>.
         </span>
       {/if}
+    </SettingSelectRow>
+    <SettingSelectRow
+      label="One device at a time"
+      description="While the book is open here, another device opens it read-only until you close it or it takes over"
+    >
+      <Switch
+        checked={bookSettings.value.devicePresence === 'on'}
+        onCheckedChange={(v) => void handlePresence(v)}
+        disabled={!dbSession.value || dbSession.value.summary.readOnly || savingPresence}
+        aria-label="Open on one device at a time"
+      />
     </SettingSelectRow>
     <div class="flex w-full items-center gap-2">
       <code
