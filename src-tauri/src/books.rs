@@ -552,6 +552,61 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// SQLite's file change counter: header bytes 24–27, big-endian.
+    fn change_counter(path: &Path) -> u32 {
+        let bytes = std::fs::read(path).unwrap();
+        u32::from_be_bytes(bytes[24..28].try_into().unwrap())
+    }
+
+    #[test]
+    fn opening_an_up_to_date_book_leaves_the_file_untouched() {
+        let dir = tmp_dir("open-no-write");
+        let app = dir.join("app");
+        let path = dir.join("book.spendo");
+        let conn = create_book_at_inner(&path, "EUR").unwrap();
+        conn.execute(
+            "INSERT INTO transactions (guid, post_date, description) VALUES ('t1', '2024-01-02', 'Coffee')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let counter = change_counter(&path);
+        let bytes = std::fs::read(&path).unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+
+        // Open, reload and startup all go through `open_book_inner`.
+        for _ in 0..2 {
+            let conn = open_book_inner(&path, &app).unwrap();
+            assert!(!get_summary(&conn).unwrap().read_only);
+            drop(conn);
+            assert_eq!(change_counter(&path), counter);
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            modified
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn books_without_the_application_id_get_it_on_open() {
+        let dir = tmp_dir("open-stamps");
+        let path = dir.join("book.spendo");
+        let conn = create_book_at_inner(&path, "EUR").unwrap();
+        conn.pragma_update(None, "application_id", 0).unwrap();
+        drop(conn);
+
+        let conn = connect_book(&path, None).unwrap();
+        let id: i32 = conn
+            .query_row("PRAGMA application_id", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(id, db::SPENDO_APP_ID);
+        drop(conn);
+        assert!(validate_spendo_db_inner(&path).is_ok());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn save_as_copies_content_into_a_fresh_stamped_file() {
         let dir = tmp_dir("save-as");

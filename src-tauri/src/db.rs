@@ -665,10 +665,18 @@ pub fn connect_book_read_only(db_path: &Path) -> Result<Connection> {
 }
 
 /// Stamp a freshly created or adopted book with our `application_id` magic so
-/// `books::validate_spendo_db` recognizes it on later opens. Cheap and
-/// idempotent; never fails an open if the PRAGMA itself errors.
+/// `books::validate_spendo_db` recognizes it on later opens. Writes only when
+/// the id differs: setting a PRAGMA to its current value still bumps the
+/// header's change counter and the file's mtime, so an unconditional stamp
+/// would make every open a new version for sync tools to ship. Never fails an
+/// open if the PRAGMA itself errors.
 pub fn stamp_app_id(conn: &Connection) {
-    conn.execute_batch(&format!("PRAGMA application_id = {SPENDO_APP_ID};"))
+    let current: rusqlite::Result<i32> =
+        conn.query_row("PRAGMA application_id", [], |row| row.get(0));
+    if matches!(current, Ok(id) if id == SPENDO_APP_ID) {
+        return;
+    }
+    conn.pragma_update(None, "application_id", SPENDO_APP_ID)
         .ok();
 }
 
