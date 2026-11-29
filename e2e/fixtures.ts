@@ -14,7 +14,8 @@ export type BackendMocks = { [K in keyof CommandResults]?: CommandResults[K] };
 const DEFAULT_MOCKS: BackendMocks = {
   reload_changed_book: null,
   list_sync_conflicts: [],
-  check_journal_ignore: null
+  check_journal_ignore: null,
+  fetch_book_holder: null
 };
 
 /**
@@ -110,5 +111,6 @@ export const bookSettings = (fields: Partial<BookSettings> = {}): BookSettings =
   transitAccount: '',
   costBasisMethod: 'fifo',
   taxDeductibleTag: '',
+  devicePresence: 'on',
   ...fields
 });

@@ -19,6 +19,7 @@ mod migrations;
 mod nav;
 mod payees;
 mod portfolio;
+mod presence;
 mod prices;
 mod reconcile;
 mod reports;
@@ -61,12 +62,21 @@ pub fn run() {
             // Document model: reopen the last active book, else start book-less
             // on an in-memory placeholder (welcome screen) — startup never
             // crashes on a missing or corrupt file.
+            let presence = Arc::new(presence::Presence::new(presence::Device::load(
+                &app_data_dir,
+            )));
             let remembered = db::read_last_book(&app_data_dir).filter(|p| p.is_file());
             let (conn, active_path) = match remembered {
-                Some(path) => match books::open_book_inner(&path, &app_data_dir) {
-                    Ok(c) => {
+                Some(path) => match books::open_book_inner(
+                    &path,
+                    &app_data_dir,
+                    &presence,
+                    presence::Claim::Open,
+                ) {
+                    Ok((c, access)) => {
                         book_file::watch(&c);
                         db::write_last_book(&app_data_dir, &path).ok();
+                        presence.adopt(Some(&path), access);
                         (c, Some(path))
                     }
                     Err(e) => {
@@ -86,17 +96,26 @@ pub fn run() {
 
             let db = Arc::new(Mutex::new(conn));
             backups::start_daily_thread(db.clone(), app_data_dir.clone());
+            presence::start_heartbeat_thread(presence.clone());
             app.manage(AppState {
                 db,
                 book_generation: Arc::new(AtomicU64::new(0)),
                 db_path: Mutex::new(active_path),
                 app_data_dir,
+                presence,
             });
             Ok(())
         })
         .invoke_handler(builder.invoke_handler())
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            // Quitting lets go of the book: other devices may open it at once
+            // instead of waiting for our marker to go stale.
+            if let tauri::RunEvent::Exit = event {
+                app.state::<AppState>().presence.release();
+            }
+        });
 }
 
 /// Every command the frontend can call. The same list feeds the IPC handler
@@ -113,6 +132,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             books::save_book_as,
             books::close_book,
             books::reload_changed_book,
+            books::take_over_book,
+            books::fetch_book_holder,
             sync_conflicts::list_sync_conflicts,
             sync_conflicts::review_sync_conflict,
             sync_ignore::check_journal_ignore,

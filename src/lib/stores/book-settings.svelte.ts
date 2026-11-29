@@ -12,7 +12,8 @@ const FIELD_TO_KEY: Record<BookSettingField, string> = {
   autoBackup: 'auto_backup',
   transitAccount: 'transit_account',
   costBasisMethod: 'cost_basis_method',
-  taxDeductibleTag: 'tax_deductible_tag'
+  taxDeductibleTag: 'tax_deductible_tag',
+  devicePresence: 'device_presence'
 };
 
 const DEFAULT_BOOK_SETTINGS: BookSettings = {
@@ -24,7 +25,8 @@ const DEFAULT_BOOK_SETTINGS: BookSettings = {
   autoBackup: 'daily',
   transitAccount: '',
   costBasisMethod: 'fifo',
-  taxDeductibleTag: ''
+  taxDeductibleTag: '',
+  devicePresence: 'on'
 };
 
 export const bookSettings = $state<{ value: BookSettings }>({

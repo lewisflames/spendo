@@ -6,6 +6,7 @@ use tauri::State;
 use crate::db::{self, AppState};
 use crate::home::{get_summary, HomeDataResult, OpenedBook};
 use crate::migrations;
+use crate::presence::{Access, BookHolder, Claim, Presence};
 
 #[derive(Debug, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -53,33 +54,49 @@ fn validate_spendo_db_inner(path: &Path) -> Result<(), AppError> {
 pub(crate) fn open_book_inner(
     path: &Path,
     app_data_dir: &Path,
-) -> Result<rusqlite::Connection, AppError> {
+    presence: &Presence,
+    claim: Claim,
+) -> Result<(rusqlite::Connection, Access), AppError> {
     validate_spendo_db_inner(path)?;
-    connect_book(path, Some(app_data_dir))
+    connect_book(path, Some(app_data_dir), presence, claim)
 }
 
 /// Connect to a Spendo book file as the active book. One saved by a newer
 /// Spendo (schema version above ours) opens read-only and is left exactly as
-/// it is. Any other is migrated to the current schema (with a safety snapshot
-/// when `app_data_dir` is given), stamped, and gets any missing canonical
-/// root accounts.
+/// it is, and so does one another device holds (`presence`; `claim` says how
+/// its markers count). Any other is migrated to the current schema (with a
+/// safety snapshot when `app_data_dir` is given), stamped, and gets any
+/// missing canonical root accounts. The returned `Access` goes to
+/// `Presence::adopt` once the connection is active.
+///
+/// A book held elsewhere is not migrated: the device holding it already did,
+/// unless it runs an older Spendo, and then pages may fail until Take over.
 fn connect_book(
     path: &Path,
     app_data_dir: Option<&Path>,
-) -> Result<rusqlite::Connection, AppError> {
+    presence: &Presence,
+    claim: Claim,
+) -> Result<(rusqlite::Connection, Access), AppError> {
     let open_err = |e: rusqlite::Error| AppError::Io(format!("Failed to open book: {}", e));
-    let version = {
+    let (version, presence_on) = {
         let probe = db::connect_read_only(path).map_err(open_err)?;
-        migrations::schema_version(&probe).map_err(open_err)?
+        let version = migrations::schema_version(&probe).map_err(open_err)?;
+        (version, crate::settings::device_presence_enabled(&probe)?)
     };
     if version > migrations::CURRENT_VERSION {
-        return db::connect_book_read_only(path).map_err(open_err);
+        let conn = db::connect_book_read_only(path).map_err(open_err)?;
+        return Ok((conn, Access::Untracked));
+    }
+    let access = presence.decide(path, presence_on, claim);
+    if matches!(access, Access::Elsewhere(_)) {
+        let conn = db::connect_book_read_only(path).map_err(open_err)?;
+        return Ok((conn, access));
     }
     let conn = db::connect_db(&path.to_path_buf()).map_err(open_err)?;
     migrations::migrate(&conn, app_data_dir)?;
     db::stamp_app_id(&conn);
     crate::init::ensure_default_roots(&conn)?;
-    Ok(conn)
+    Ok((conn, access))
 }
 
 /// Create (or replace) a `.spendo` file and seed it as an empty book.
@@ -127,11 +144,13 @@ fn remove_target(path: &Path) {
 fn save_book_as_inner(
     conn: &rusqlite::Connection,
     new_path: &Path,
-) -> Result<rusqlite::Connection, AppError> {
+    presence: &Presence,
+) -> Result<(rusqlite::Connection, Access), AppError> {
     let escaped = escape_path_for_sql(new_path);
     conn.execute_batch(&format!("VACUUM INTO '{escaped}';"))
         .map_err(|e| AppError::Io(format!("Failed to save book: {}", e)))?;
-    connect_book(new_path, None)
+    // A file we just wrote is ours, whatever markers sit next to it.
+    connect_book(new_path, None, presence, Claim::TakeOver)
 }
 
 /// Swap the shared connection to `new_conn` and remember `new_path`.
@@ -153,10 +172,12 @@ fn swap_in_book(
 /// The connection swap runs on a blocking thread; the path mutex is only held
 /// for a `PathBuf` clone afterward (never the DB mutex in async context).
 /// The sidecar write must not fail the switch, so it is logged, not bubbled.
+/// `access` (from [`connect_book`]) then updates this device's marker.
 async fn activate_book(
     state: &State<'_, AppState>,
     new_path: PathBuf,
     new_conn: rusqlite::Connection,
+    access: Access,
 ) -> Result<OpenedBook, AppError> {
     let generation = state.book_generation.clone();
     let summary = db::run_swap_blocking(state.db.clone(), move |conn| {
@@ -169,10 +190,26 @@ async fn activate_book(
     if let Err(e) = db::write_last_book(&state.app_data_dir, &new_path) {
         eprintln!("spendo: {e}");
     }
+    adopt_presence(state, Some(new_path), access).await?;
     Ok(OpenedBook {
         has_data: true,
         summary,
     })
+}
+
+/// Hand the active book (and how we hold it) to `Presence::adopt`, off the
+/// async thread: it writes or removes marker files.
+async fn adopt_presence(
+    state: &State<'_, AppState>,
+    path: Option<PathBuf>,
+    access: Access,
+) -> Result<(), AppError> {
+    let presence = state.presence.clone();
+    db::run_io(move || {
+        presence.adopt(path.as_deref(), access);
+        Ok(())
+    })
+    .await
 }
 
 /// Close the active book and return to the book-less placeholder. Writes are
@@ -194,6 +231,7 @@ pub async fn close_book(state: State<'_, AppState>) -> Result<HomeDataResult, Ap
     .await?;
     *db::lock(&state.db_path) = None;
     db::clear_last_book(&state.app_data_dir);
+    adopt_presence(&state, None, Access::Untracked).await?;
     Ok(HomeDataResult {
         has_data: false,
         summary: None,
@@ -231,17 +269,23 @@ pub async fn open_book(state: State<'_, AppState>, path: String) -> Result<Opene
     // Validate + connect on a blocking thread before touching shared state.
     let open_path = new_path.clone();
     let app_data_dir = state.app_data_dir.clone();
-    let new_conn = db::run_io(move || open_book_inner(&open_path, &app_data_dir)).await?;
-    let result = activate_book(&state, new_path, new_conn).await?;
+    let presence = state.presence.clone();
+    let (new_conn, access) =
+        db::run_io(move || open_book_inner(&open_path, &app_data_dir, &presence, Claim::Open))
+            .await?;
+    let result = activate_book(&state, new_path, new_conn, access).await?;
     crate::backups::spawn_daily_check(state.db.clone(), state.app_data_dir.clone());
     Ok(result)
 }
 
 /// Reopen the active book when its file changed behind the connection
-/// (another device's sync replaced it; see `book_file`). Runs on window focus
-/// and after any command failed with `bookChanged`. Returns `null` when the
-/// file is unchanged or no book is open. Reopening goes through the normal
-/// swap path, so `book_generation` bumps and in-flight writes are discarded.
+/// (another device's sync replaced it; see `book_file`) or who holds it
+/// changed (`presence`: another device took it over, so it reopens
+/// read-only, or the one holding it let go, so it reopens writable). Runs on
+/// window focus and after any command failed with `bookChanged`, and
+/// refreshes this device's heartbeat. Returns `null` when nothing changed or
+/// no book is open. Reopening goes through the normal swap path, so
+/// `book_generation` bumps and in-flight writes are discarded.
 #[tauri::command]
 #[specta::specta]
 pub async fn reload_changed_book(
@@ -252,14 +296,52 @@ pub async fn reload_changed_book(
     };
     // A checked no-op is the file check itself, taken under the DB lock.
     match db::run_blocking(state.db.clone(), |_| Ok(())).await {
-        Ok(()) => return Ok(None),
+        Ok(()) => {
+            let presence = state.presence.clone();
+            if !db::run_io(move || Ok(presence.needs_reopen())).await? {
+                return Ok(None);
+            }
+        }
         Err(AppError::BookChanged(_)) => {}
         Err(e) => return Err(e),
     }
+    reopen_active_book(&state, path, Claim::Keep)
+        .await
+        .map(Some)
+}
+
+/// Make the active book writable on this device although another device
+/// holds it (`presence`): our claim is now the latest, so that device
+/// switches to read-only at its next focus check.
+#[tauri::command]
+#[specta::specta]
+pub async fn take_over_book(state: State<'_, AppState>) -> Result<OpenedBook, AppError> {
+    let Some(path) = db::lock(&state.db_path).clone() else {
+        return Err(AppError::Validation("No book open".to_string()));
+    };
+    reopen_active_book(&state, path, Claim::TakeOver).await
+}
+
+async fn reopen_active_book(
+    state: &State<'_, AppState>,
+    path: PathBuf,
+    claim: Claim,
+) -> Result<OpenedBook, AppError> {
     let open_path = path.clone();
     let app_data_dir = state.app_data_dir.clone();
-    let new_conn = db::run_io(move || open_book_inner(&open_path, &app_data_dir)).await?;
-    activate_book(&state, path, new_conn).await.map(Some)
+    let presence = state.presence.clone();
+    let (new_conn, access) =
+        db::run_io(move || open_book_inner(&open_path, &app_data_dir, &presence, claim)).await?;
+    activate_book(state, path, new_conn, access).await
+}
+
+/// The other device holding the active book, when it opened read-only
+/// because of one (`presence`); `null` otherwise.
+#[tauri::command]
+#[specta::specta]
+pub async fn fetch_book_holder(state: State<'_, AppState>) -> Result<Option<BookHolder>, AppError> {
+    // Brief presence-mutex hold for a clone, no I/O.
+    Ok(state.presence.holder())
 }
 
 #[tauri::command]
@@ -272,7 +354,11 @@ pub async fn create_book_at(
     let new_path = PathBuf::from(&path);
     let create_path = new_path.clone();
     let new_conn = db::run_io(move || create_book_at_inner(&create_path, &currency)).await?;
-    activate_book(&state, new_path, new_conn).await
+    // A new book is ours, whatever markers an old file there left behind.
+    let access = Access::Holding {
+        since: chrono::Utc::now(),
+    };
+    activate_book(&state, new_path, new_conn, access).await
 }
 
 #[tauri::command]
@@ -317,17 +403,19 @@ pub async fn save_book_as(
     // copies the file, then the fresh file is opened and swapped atomically.
     let fresh_path = new_path.clone();
     let generation = state.book_generation.clone();
-    let summary = db::run_swap_blocking(state.db.clone(), move |conn| {
-        let fresh = save_book_as_inner(conn, &fresh_path)?;
+    let presence = state.presence.clone();
+    let (summary, access) = db::run_swap_blocking(state.db.clone(), move |conn| {
+        let (fresh, access) = save_book_as_inner(conn, &fresh_path, &presence)?;
         *conn = fresh;
         generation.fetch_add(1, Ordering::SeqCst);
-        get_summary(conn)
+        Ok((get_summary(conn)?, access))
     })
     .await?;
     *db::lock(&state.db_path) = Some(new_path.clone());
     if let Err(e) = db::write_last_book(&state.app_data_dir, &new_path) {
         eprintln!("spendo: {e}");
     }
+    adopt_presence(&state, Some(new_path), access).await?;
     Ok(OpenedBook {
         has_data: true,
         summary,
@@ -348,6 +436,67 @@ mod tests {
         let conn = db::connect_db(&path.to_path_buf()).unwrap();
         db::init_db(&conn).unwrap();
         db::stamp_app_id(&conn);
+    }
+
+    /// A device of its own, so tests never see each other's markers.
+    fn presence() -> Presence {
+        device(&uuid::Uuid::new_v4().to_string(), "test-host")
+    }
+
+    fn device(id: &str, name: &str) -> Presence {
+        Presence::new(crate::presence::Device {
+            id: id.to_string(),
+            name: name.to_string(),
+        })
+    }
+
+    #[test]
+    fn a_book_held_on_another_device_opens_read_only_until_taken_over() {
+        let dir = tmp_dir("held");
+        let app = dir.join("app");
+        let path = dir.join("shared.spendo");
+        drop(create_book_at_inner(&path, "EUR").unwrap());
+
+        let laptop = device("aaaa", "laptop");
+        let (conn, access) = open_book_inner(&path, &app, &laptop, Claim::Open).unwrap();
+        assert!(!get_summary(&conn).unwrap().read_only);
+        laptop.adopt(Some(&path), access);
+
+        let desktop = device("bbbb", "desktop");
+        let (conn, access) = open_book_inner(&path, &app, &desktop, Claim::Open).unwrap();
+        assert!(get_summary(&conn).unwrap().read_only);
+        assert!(matches!(&access, Access::Elsewhere(m) if m.device_name == "laptop"));
+        assert!(matches!(
+            conn.execute("DELETE FROM accounts", [])
+                .map_err(AppError::from),
+            Err(AppError::ReadOnly(_))
+        ));
+        desktop.adopt(Some(&path), access);
+        assert_eq!(desktop.holder().unwrap().device_name, "laptop");
+
+        let (conn, access) = open_book_inner(&path, &app, &desktop, Claim::TakeOver).unwrap();
+        assert!(!get_summary(&conn).unwrap().read_only);
+        desktop.adopt(Some(&path), access);
+        assert!(desktop.holder().is_none());
+        assert!(laptop.needs_reopen());
+
+        // The book's setting turns presence off: markers no longer count.
+        set_presence_off(&conn);
+        let (conn, access) = open_book_inner(&path, &app, &laptop, Claim::Open).unwrap();
+        assert!(!get_summary(&conn).unwrap().read_only);
+        assert_eq!(access, Access::Untracked);
+
+        desktop.release();
+        laptop.release();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn set_presence_off(conn: &rusqlite::Connection) {
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('device_presence', 'off')",
+            [],
+        )
+        .unwrap();
     }
 
     #[test]
@@ -454,7 +603,9 @@ mod tests {
         drop(conn);
 
         assert!(validate_spendo_db_inner(&path).is_ok());
-        let conn = open_book_inner(&path, &dir.join("app")).unwrap();
+        let conn = open_book_inner(&path, &dir.join("app"), &presence(), Claim::Open)
+            .unwrap()
+            .0;
         let summary = get_summary(&conn).unwrap();
         assert_eq!(summary.currency, "EUR");
         assert_eq!(summary.total_accounts, 6);
@@ -487,7 +638,9 @@ mod tests {
         newer_book(&path);
         let before = std::fs::read(&path).unwrap();
 
-        let conn = open_book_inner(&path, &app).unwrap();
+        let conn = open_book_inner(&path, &app, &presence(), Claim::Open)
+            .unwrap()
+            .0;
         assert!(get_summary(&conn).unwrap().read_only);
         assert_eq!(get_summary(&conn).unwrap().total_transactions, 1);
 
@@ -525,9 +678,11 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
 
         // Save As keeps it read-only under the new name.
-        let conn = open_book_inner(&path, &app).unwrap();
+        let conn = open_book_inner(&path, &app, &presence(), Claim::Open)
+            .unwrap()
+            .0;
         let copy = dir.join("copy.spendo");
-        let fresh = save_book_as_inner(&conn, &copy).unwrap();
+        let fresh = save_book_as_inner(&conn, &copy, &presence()).unwrap().0;
         assert!(get_summary(&fresh).unwrap().read_only);
         assert_eq!(
             migrations::schema_version(&fresh).unwrap(),
@@ -542,7 +697,9 @@ mod tests {
         let app = dir.join("app");
         let path = dir.join("book.spendo");
         drop(create_book_at_inner(&path, "EUR").unwrap());
-        let conn = open_book_inner(&path, &app).unwrap();
+        let conn = open_book_inner(&path, &app, &presence(), Claim::Open)
+            .unwrap()
+            .0;
         assert!(!get_summary(&conn).unwrap().read_only);
         assert_eq!(
             migrations::schema_version(&conn).unwrap(),
@@ -576,7 +733,9 @@ mod tests {
 
         // Open, reload and startup all go through `open_book_inner`.
         for _ in 0..2 {
-            let conn = open_book_inner(&path, &app).unwrap();
+            let conn = open_book_inner(&path, &app, &presence(), Claim::Open)
+                .unwrap()
+                .0;
             assert!(!get_summary(&conn).unwrap().read_only);
             drop(conn);
             assert_eq!(change_counter(&path), counter);
@@ -597,7 +756,9 @@ mod tests {
         conn.pragma_update(None, "application_id", 0).unwrap();
         drop(conn);
 
-        let conn = connect_book(&path, None).unwrap();
+        let conn = connect_book(&path, None, &presence(), Claim::Open)
+            .unwrap()
+            .0;
         let id: i32 = conn
             .query_row("PRAGMA application_id", [], |r| r.get(0))
             .unwrap();
@@ -629,7 +790,7 @@ mod tests {
         assert!(!dst.exists());
         assert!(sidecars.iter().all(|s| !Path::new(s).exists()));
 
-        let fresh = save_book_as_inner(&conn, &dst).unwrap();
+        let fresh = save_book_as_inner(&conn, &dst, &presence()).unwrap().0;
         let count: i64 = fresh
             .query_row(
                 "SELECT COUNT(*) FROM commodities WHERE mnemonic = 'X'",

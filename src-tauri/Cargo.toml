@@ -33,6 +33,7 @@ tauri-plugin-process = "2"
 specta = { version = "=2.0.0-rc.28", features = ["derive", "chrono"] }
 specta-typescript = "=0.0.15"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["typescript"] }
+gethostname = "1"
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }

@@ -63,6 +63,8 @@ export const {
   saveBookAs,
   closeBook,
   reloadChangedBook,
+  takeOverBook,
+  fetchBookHolder,
   listSyncConflicts,
   reviewSyncConflict,
   checkJournalIgnore,

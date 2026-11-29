@@ -32,12 +32,26 @@ export const commands = {
 	closeBook: (options?: InvokeOptions) => __TAURI_INVOKE<HomeDataResult>("close_book", undefined, options),
 	/**
 	 *  Reopen the active book when its file changed behind the connection
-	 *  (another device's sync replaced it; see `book_file`). Runs on window focus
-	 *  and after any command failed with `bookChanged`. Returns `null` when the
-	 *  file is unchanged or no book is open. Reopening goes through the normal
-	 *  swap path, so `book_generation` bumps and in-flight writes are discarded.
+	 *  (another device's sync replaced it; see `book_file`) or who holds it
+	 *  changed (`presence`: another device took it over, so it reopens
+	 *  read-only, or the one holding it let go, so it reopens writable). Runs on
+	 *  window focus and after any command failed with `bookChanged`, and
+	 *  refreshes this device's heartbeat. Returns `null` when nothing changed or
+	 *  no book is open. Reopening goes through the normal swap path, so
+	 *  `book_generation` bumps and in-flight writes are discarded.
 	 */
 	reloadChangedBook: (options?: InvokeOptions) => __TAURI_INVOKE<OpenedBook | null>("reload_changed_book", undefined, options),
+	/**
+	 *  Make the active book writable on this device although another device
+	 *  holds it (`presence`): our claim is now the latest, so that device
+	 *  switches to read-only at its next focus check.
+	 */
+	takeOverBook: (options?: InvokeOptions) => __TAURI_INVOKE<OpenedBook>("take_over_book", undefined, options),
+	/**
+	 *  The other device holding the active book, when it opened read-only
+	 *  because of one (`presence`); `null` otherwise.
+	 */
+	fetchBookHolder: (options?: InvokeOptions) => __TAURI_INVOKE<BookHolder | null>("fetch_book_holder", undefined, options),
 	/**  Conflict copies next to the open book, newest first; empty without one. */
 	listSyncConflicts: (options?: InvokeOptions) => __TAURI_INVOKE<SyncConflictCopy[]>("list_sync_conflicts", undefined, options),
 	/**
@@ -390,6 +404,13 @@ export type BookCurrency = {
 	mnemonic: string,
 };
 
+/**  Another device that holds the active book, for the read-only banner. */
+export type BookHolder = {
+	deviceName: string,
+	/**  RFC 3339 UTC instant of its claim. */
+	since: string,
+};
+
 /**
  *  Full book-settings snapshot served to the frontend (camelCase). Stored as
  *  individual `TEXT` rows in `app_settings`; missing rows fall back to
@@ -414,6 +435,11 @@ export type BookSettings = {
 	 *  (tag GUID; empty = none).
 	 */
 	taxDeductibleTag: string,
+	/**
+	 *  Whether devices mark the book as open next to it, so a second device
+	 *  opens it read-only (`presence`): `on` or `off`.
+	 */
+	devicePresence: DevicePresence,
 };
 
 /**
@@ -759,6 +785,8 @@ export type DetailTransaction = {
 	 */
 	reconcileState: string | null,
 };
+
+export type DevicePresence = "on" | "off";
 
 export type DividendAccount = {
 	accountGuid: string,
