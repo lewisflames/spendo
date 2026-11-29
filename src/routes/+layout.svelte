@@ -37,6 +37,13 @@
     syncConflicts
   } from '$lib/stores/sync-conflicts.svelte';
   import { visibleConflicts } from '$lib/features/sync-conflicts/sync-conflict-utils';
+  import JournalIgnoreBanner from '$lib/components/layout/journal-ignore-banner.svelte';
+  import {
+    dismissJournalWarning,
+    dismissedJournalWarning,
+    journalIgnoreWarning,
+    refreshJournalIgnore
+  } from '$lib/stores/journal-ignore.svelte';
   import { cn } from '$lib/utils';
   import { Sonner, toast } from '$lib/components/ui/sonner';
   import KeyboardShortcutsDialog from '$lib/components/layout/keyboard-shortcuts-dialog.svelte';
@@ -98,15 +105,26 @@
   $effect(() => {
     const path = conflictBookPath;
     void bookRevision.value;
-    untrack(() => void refreshSyncConflicts(path));
+    untrack(() => {
+      void refreshSyncConflicts(path);
+      void refreshJournalIgnore(path);
+    });
   });
   let shownConflicts = $derived(
     conflictBookPath ? visibleConflicts(syncConflicts.value, dismissedSyncConflicts.value) : []
+  );
+  // Same triggers for the `.stignore` check: fixing the file clears the
+  // warning on the next focus.
+  let shownJournalWarning = $derived(
+    conflictBookPath && dismissedJournalWarning.value !== conflictBookPath
+      ? journalIgnoreWarning.value
+      : null
   );
 
   function onWindowFocus() {
     void reloadBookIfChanged();
     void refreshSyncConflicts(conflictBookPath);
+    void refreshJournalIgnore(conflictBookPath);
   }
 
   // Keep sidebar roots + badges current while a book is open: they refresh on
@@ -239,6 +257,13 @@
             {/if}
             {#if shownConflicts.length > 0 && page.url.pathname !== '/sync-conflict'}
               <SyncConflictBanner copies={shownConflicts} />
+            {/if}
+            {#if shownJournalWarning && conflictBookPath}
+              {@const bookPath = conflictBookPath}
+              <JournalIgnoreBanner
+                warning={shownJournalWarning}
+                ondismiss={() => dismissJournalWarning(bookPath)}
+              />
             {/if}
             {@render children()}
           </div>

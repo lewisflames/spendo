@@ -45,6 +45,11 @@ export const commands = {
 	 *  book. The copy is read first, outside the DB lock; the book after, under it.
 	 */
 	reviewSyncConflict: (fileName: string, options?: InvokeOptions) => __TAURI_INVOKE<SyncConflictReview>("review_sync_conflict", { fileName }, options),
+	/**
+	 *  A warning when Syncthing would sync the open book's journal; `null`
+	 *  without a book, a `.stignore`, or when the journal is ignored.
+	 */
+	checkJournalIgnore: (options?: InvokeOptions) => __TAURI_INVOKE<JournalIgnoreWarning | null>("check_journal_ignore", undefined, options),
 	fetchBackups: (options?: InvokeOptions) => __TAURI_INVOKE<BackupList>("fetch_backups", undefined, options),
 	createBackup: (options?: InvokeOptions) => __TAURI_INVOKE<BackupEntry>("create_backup", undefined, options),
 	deleteBackup: (fileName: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_backup", { fileName }, options),
@@ -885,6 +890,13 @@ export type ImportRuleInput = {
 	matchType: MatchType,
 	pattern: string,
 	accountGuid: string,
+};
+
+export type JournalIgnoreWarning = {
+	/**  The `.stignore` that lets the journal sync. */
+	ignoreFile: string,
+	/**  The line to add to it. */
+	line: string,
 };
 
 export type MarkReconcileInput = {

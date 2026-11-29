@@ -65,6 +65,7 @@ export const {
   reloadChangedBook,
   listSyncConflicts,
   reviewSyncConflict,
+  checkJournalIgnore,
   fetchBackups,
   createBackup,
   deleteBackup,
