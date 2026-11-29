@@ -80,6 +80,14 @@ pub enum AutoBackup {
 #[derive(Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 #[allow(dead_code)]
+pub enum DevicePresence {
+    On,
+    Off,
+}
+
+#[derive(Serialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
 pub enum CostBasisMethod {
     Fifo,
     Average,
@@ -111,6 +119,10 @@ pub struct BookSettings {
     /// Tag whose transactions the tax summary lists as deductible expenses
     /// (tag GUID; empty = none).
     pub tax_deductible_tag: String,
+    /// Whether devices mark the book as open next to it, so a second device
+    /// opens it read-only (`presence`): `on` or `off`.
+    #[specta(type = DevicePresence)]
+    pub device_presence: String,
 }
 
 fn default_book_settings() -> BookSettings {
@@ -124,6 +136,7 @@ fn default_book_settings() -> BookSettings {
         transit_account: String::new(),
         cost_basis_method: "fifo".to_string(),
         tax_deductible_tag: String::new(),
+        device_presence: "on".to_string(),
     }
 }
 
@@ -181,6 +194,12 @@ fn validate_book_setting(key: &str, value: &str) -> Result<(), AppError> {
                 "Invalid value for {key}: {value}"
             ))),
         },
+        "device_presence" => match value {
+            "on" | "off" => Ok(()),
+            _ => Err(AppError::Validation(format!(
+                "Invalid value for {key}: {value}"
+            ))),
+        },
         "cost_basis_method" => match value {
             "fifo" | "average" => Ok(()),
             _ => Err(AppError::Validation(format!(
@@ -231,7 +250,22 @@ pub(crate) fn get_book_settings_inner(conn: &Connection) -> Result<BookSettings,
         transit_account: pick("transit_account", defaults.transit_account.clone())?,
         cost_basis_method: pick("cost_basis_method", defaults.cost_basis_method.clone())?,
         tax_deductible_tag: pick("tax_deductible_tag", defaults.tax_deductible_tag.clone())?,
+        device_presence: pick("device_presence", defaults.device_presence.clone())?,
     })
+}
+
+/// Whether this book uses device presence (`device_presence`). Reads a book
+/// before it is migrated, so one without `app_settings` yet counts as on.
+pub(crate) fn device_presence_enabled(conn: &Connection) -> Result<bool, AppError> {
+    let has_table: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_settings')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_table {
+        return Ok(true);
+    }
+    Ok(get_book_settings_inner(conn)?.device_presence == "on")
 }
 
 /// Whether the daily snapshot runs for this book (`auto_backup`). Safety
@@ -299,10 +333,21 @@ pub async fn set_book_setting(
     key: String,
     value: String,
 ) -> Result<BookSettings, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    let presence_key = key == "device_presence";
+    let settings = run_blocking(state.db.clone(), move |conn| {
         set_book_setting_inner(conn, &key, &value)
     })
-    .await
+    .await?;
+    if presence_key {
+        let enabled = settings.device_presence == "on";
+        let presence = state.presence.clone();
+        crate::db::run_io(move || {
+            presence.set_enabled(enabled);
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(settings)
 }
 
 #[cfg(test)]
@@ -321,7 +366,7 @@ mod tests {
     /// The binding enums list exactly the values the validator accepts.
     #[test]
     fn setting_enums_match_validation() {
-        let sets: [(&str, Vec<String>); 6] = [
+        let sets: [(&str, Vec<String>); 7] = [
             (
                 "default_pnl_period",
                 vec![
@@ -354,6 +399,10 @@ mod tests {
                 "cost_basis_method",
                 vec![wire(CostBasisMethod::Fifo), wire(CostBasisMethod::Average)],
             ),
+            (
+                "device_presence",
+                vec![wire(DevicePresence::On), wire(DevicePresence::Off)],
+            ),
         ];
         for (key, values) in sets {
             for v in &values {
@@ -369,6 +418,7 @@ mod tests {
             ("export_date_format", &defaults.export_date_format),
             ("auto_backup", &defaults.auto_backup),
             ("cost_basis_method", &defaults.cost_basis_method),
+            ("device_presence", &defaults.device_presence),
         ] {
             assert!(validate_book_setting(key, v).is_ok(), "default {key}={v}");
         }
@@ -409,6 +459,10 @@ mod tests {
         let updated = set_book_setting_inner(&conn, "cost_basis_method", "average").unwrap();
         assert_eq!(updated.cost_basis_method, "average");
         assert_eq!(cost_basis_method(&conn).unwrap(), CostMethod::Average);
+        assert!(device_presence_enabled(&conn).unwrap());
+        let updated = set_book_setting_inner(&conn, "device_presence", "off").unwrap();
+        assert_eq!(updated.device_presence, "off");
+        assert!(!device_presence_enabled(&conn).unwrap());
         // Full snapshot persists.
         assert_eq!(get_book_settings_inner(&conn).unwrap(), updated);
     }

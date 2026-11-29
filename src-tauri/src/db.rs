@@ -15,6 +15,8 @@ pub struct AppState {
     pub db_path: Mutex<Option<PathBuf>>,
     /// Tauri app-data dir: home of the `last_book.json` sidecar.
     pub app_data_dir: PathBuf,
+    /// Which device holds the active book (`presence`).
+    pub presence: Arc<crate::presence::Presence>,
 }
 
 /// Magic stamped via `PRAGMA application_id` on every Spendo book so
