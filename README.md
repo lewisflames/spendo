@@ -63,7 +63,9 @@ chmod +x Spendo_*_amd64.AppImage && ./Spendo_*_amd64.AppImage
 
 ### Keeping a book in a synced folder
 
-Every save lands in the `.spendo` file itself, so a book can live in a Syncthing, Dropbox or iCloud folder. While Spendo writes, SQLite keeps short-lived files next to it: tell the sync tool to ignore `*.spendo-journal`, `*.spendo-wal` and `*.spendo-shm`. Open the book on one device at a time.
+Every save lands in the `.spendo` file itself, so a book can live in a Syncthing, Dropbox or iCloud folder. While Spendo writes, SQLite keeps short-lived files next to it: tell the sync tool to ignore `*.spendo-journal`, `*.spendo-wal` and `*.spendo-shm`.
+
+Open the book on one device at a time: the sync tool can't merge two devices' changes, so one side is overwritten or ends up in a conflict copy. Spendo helps with that. While a book is open, each device keeps a small marker in a folder next to it (`.<book>.spendo-presence/`, one file per device, refreshed every couple of minutes). A second device that finds a recent marker opens the book read-only and names the device that has it, with a **Take over** button; the first device turns read-only when you next switch to it. Markers go away when you close the book or quit, and a crashed device's marker stops counting after ten minutes. **Don't** let the sync tool ignore the presence folder: it only works when the markers sync. You can turn this off per book in Settings → Book.
 
 With Syncthing, add these lines to the folder's `.stignore` (Spendo warns when the journal line is missing):
 
