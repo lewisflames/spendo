@@ -69,8 +69,10 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 ///
 /// The book file is checked first (`book_file::ensure_unchanged`): a command
 /// on a connection whose file another device replaced fails with
-/// `AppError::BookChanged` instead of writing into the orphaned file. Our own
-/// writes are adopted afterwards (`book_file::refresh`).
+/// `AppError::BookChanged` instead of writing into the orphaned file. A
+/// successful command that wrote while the file was replaced fails the same
+/// way, its write kept as a conflict copy (`book_file::keep_write_if_replaced`).
+/// Our own writes are adopted afterwards (`book_file::refresh`).
 pub(crate) fn with_conn<T>(
     db: &Mutex<Connection>,
     command: &str,
@@ -78,7 +80,11 @@ pub(crate) fn with_conn<T>(
 ) -> Result<T, AppError> {
     let mut conn = lock(db);
     crate::book_file::ensure_unchanged(&conn)?;
+    let changes_before = conn.total_changes();
     let result = guarded(&mut conn, command, f);
+    if result.is_ok() && conn.total_changes() != changes_before {
+        crate::book_file::keep_write_if_replaced(&conn)?;
+    }
     crate::book_file::refresh(&conn);
     result
 }
@@ -299,6 +305,14 @@ impl From<rusqlite::Error> for AppError {
     fn from(e: rusqlite::Error) -> AppError {
         let extended_code = match &e {
             rusqlite::Error::SqliteFailure(err, _) => {
+                // SQLite refuses to start a write once the file was renamed
+                // over or unlinked behind the connection (see `book_file`).
+                if err.extended_code == rusqlite::ffi::SQLITE_READONLY_DBMOVED {
+                    return AppError::BookChanged(
+                        "This book changed on another device while saving, so nothing was saved"
+                            .to_string(),
+                    );
+                }
                 if err.code == rusqlite::ErrorCode::ReadOnly {
                     return AppError::ReadOnly(READ_ONLY_MESSAGE.to_string());
                 }
