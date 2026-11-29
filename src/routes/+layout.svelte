@@ -30,6 +30,8 @@
   import { onBookChanged } from '$lib/tauri';
   import { TitleBar } from '$lib/components/layout/title-bar';
   import ReadOnlyBanner from '$lib/components/layout/read-only-banner.svelte';
+  import BookHolderBanner from '$lib/components/layout/book-holder-banner.svelte';
+  import { bookHolder, refreshBookHolder } from '$lib/stores/book-holder.svelte';
   import SyncConflictBanner from '$lib/components/layout/sync-conflict-banner.svelte';
   import {
     dismissedSyncConflicts,
@@ -121,8 +123,16 @@
       : null
   );
 
+  // Another device holding the book (device presence) made it read-only:
+  // asked again whenever the session changes (open, reload, take over).
+  $effect(() => {
+    const readOnly = dbSession.value?.summary.readOnly ?? false;
+    void dbSession.value;
+    untrack(() => void refreshBookHolder(readOnly));
+  });
+
   function onWindowFocus() {
-    void reloadBookIfChanged();
+    void reloadBookIfChanged().then(() => refreshBookHolder(!!dbSession.value?.summary.readOnly));
     void refreshSyncConflicts(conflictBookPath);
     void refreshJournalIgnore(conflictBookPath);
   }
@@ -253,7 +263,11 @@
                window, so the sidebar never leaves them cramped. -->
           <div class="@container mx-auto flex w-full max-w-7xl flex-1 flex-col">
             {#if dbSession.value?.summary.readOnly}
-              <ReadOnlyBanner />
+              {#if bookHolder.value}
+                <BookHolderBanner holder={bookHolder.value} />
+              {:else}
+                <ReadOnlyBanner />
+              {/if}
             {/if}
             {#if shownConflicts.length > 0 && page.url.pathname !== '/sync-conflict'}
               <SyncConflictBanner copies={shownConflicts} />

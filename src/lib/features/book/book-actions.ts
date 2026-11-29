@@ -23,6 +23,7 @@ import {
   reloadChangedBook,
   restoreBackup,
   saveBookAs,
+  takeOverBook,
   type DataSummary
 } from '$lib/tauri';
 import { ensureSpendoExtension } from '$lib/utils/book';
@@ -231,13 +232,21 @@ export function reloadBookIfChanged(): Promise<void> {
   if (switching || !activeBookPath.value) return Promise.resolve();
   reloading ??= (async () => {
     try {
+      const wasReadOnly = dbSession.value?.summary.readOnly ?? false;
       const result = await reloadChangedBook();
       if (!result) return;
       resetNav();
       setDbSession(result.summary);
       bookRevision.value += 1;
       await reloadBookSettings();
-      toast.success('This book was updated on another device. Reloaded.');
+      // A reload also follows who holds the book (device presence).
+      if (result.summary.readOnly && !wasReadOnly) {
+        toast.info('This book is now open on another device, so it’s read-only here');
+      } else if (!result.summary.readOnly && wasReadOnly) {
+        toast.success('No other device has this book open now. You can edit it again');
+      } else {
+        toast.success('This book was updated on another device. Reloaded.');
+      }
     } catch (e: unknown) {
       toast.error(errMsg(e, 'We couldn’t reload the book'));
     } finally {
@@ -245,6 +254,31 @@ export function reloadBookIfChanged(): Promise<void> {
     }
   })();
   return reloading;
+}
+
+/**
+ * Make the open book writable here although another device holds it (device
+ * presence). The file stays the same, so like a reload it keeps the page and
+ * refetches through `bookRevision`; the other device turns read-only when it
+ * next gets focus.
+ */
+export async function takeOverActiveBook(): Promise<boolean> {
+  if (switching || !activeBookPath.value) return false;
+  switching = true;
+  try {
+    const result = await takeOverBook();
+    resetNav();
+    setDbSession(result.summary);
+    bookRevision.value += 1;
+    await reloadBookSettings();
+    toast.success('You can edit this book here now');
+    return true;
+  } catch (e: unknown) {
+    toast.error(errMsg(e, 'We couldn’t take over this book'));
+    return false;
+  } finally {
+    switching = false;
+  }
 }
 
 export async function copyActiveBookPath(): Promise<boolean> {
