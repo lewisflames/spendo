@@ -7,7 +7,10 @@
 //! opened is recorded, checked before every checked DB command
 //! (`db::with_conn`) and refreshed after it, so our own writes never count as
 //! a change. A mismatch fails the command with `AppError::BookChanged` and the
-//! frontend reopens the book (`books::reload_changed_book`).
+//! frontend reopens the book (`books::reload_changed_book`). A rename-over
+//! *during* a writing command is caught afterwards: the orphaned write is kept
+//! as a sync conflict copy and the command fails the same way
+//! (`keep_write_if_replaced`).
 //!
 //! Records are keyed by the connection's own file name (`Connection::path`),
 //! so in-memory connections (placeholder, tests) are never watched and a
@@ -15,7 +18,7 @@
 
 use rusqlite::Connection;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
@@ -124,6 +127,85 @@ pub(crate) fn ensure_unchanged(conn: &Connection) -> Result<(), AppError> {
             "This book was updated on another device, so nothing was saved".to_string(),
         )),
     }
+}
+
+/// Device token in the conflict copies Spendo writes itself, in the slot
+/// where Syncthing puts its short device ID.
+pub(crate) const CONFLICT_DEVICE: &str = "SPENDO";
+
+/// Call after a checked command wrote: when the file was renamed over (or
+/// removed) while it ran, the write committed into the orphaned inode, which
+/// is freed once the connection closes. Copy that inode next to the book as a
+/// sync conflict copy (`VACUUM INTO` still reads it through the open
+/// connection), so the banner and `/sync-conflict` review offer it, and fail
+/// with `BookChanged` so the caller isn't told it saved and the frontend
+/// reloads the new file. The record is left alone: the next check still sees
+/// the replacement.
+pub(crate) fn keep_write_if_replaced(conn: &Connection) -> Result<(), AppError> {
+    let Some(path) = book_file(conn) else {
+        return Ok(());
+    };
+    let change = {
+        let watched = db::lock(registry());
+        let Some(recorded) = watched.get(&path) else {
+            return Ok(());
+        };
+        compare(recorded, FileIdentity::read(Path::new(&path)).as_ref())
+    };
+    let what = match change {
+        FileChange::Unchanged | FileChange::Modified => return Ok(()),
+        FileChange::Replaced => "This book changed on another device while saving",
+        FileChange::Missing => "The book file was moved or deleted while saving",
+    };
+    match write_conflict_copy(conn, Path::new(&path)) {
+        Ok(_) => Err(AppError::BookChanged(format!(
+            "{what}. Your change is in a conflict copy"
+        ))),
+        Err(e) => {
+            eprintln!("spendo: keeping a write to a replaced book failed: {e}");
+            Err(AppError::BookChanged(format!(
+                "{what}, and we couldn't keep your change: {e}"
+            )))
+        }
+    }
+}
+
+/// `VACUUM INTO` the connection's database at
+/// `<stem>.sync-conflict-<YYYYMMDD>-<HHMMSS>-SPENDO[n].<ext>` next to `book`,
+/// through a hidden `.partial` file so a sync tool never picks up half a copy.
+fn write_conflict_copy(conn: &Connection, book: &Path) -> Result<PathBuf, String> {
+    let dir = book.parent().ok_or("the book has no folder")?;
+    let stem = book.file_stem().ok_or("the book has no file name")?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let target = (0..100)
+        .map(|n| {
+            let device = match n {
+                0 => CONFLICT_DEVICE.to_string(),
+                n => format!("{CONFLICT_DEVICE}{n}"),
+            };
+            let mut name = stem.to_os_string();
+            name.push(format!(".sync-conflict-{stamp}-{device}"));
+            if let Some(ext) = book.extension() {
+                name.push(".");
+                name.push(ext);
+            }
+            dir.join(name)
+        })
+        .find(|candidate| !candidate.exists())
+        .ok_or("too many conflict copies this second")?;
+    let mut partial_name = std::ffi::OsString::from(".");
+    partial_name.push(target.file_name().unwrap_or_default());
+    partial_name.push(".partial");
+    let partial = dir.join(partial_name);
+    std::fs::remove_file(&partial).ok();
+    let escaped = partial.to_string_lossy().replace('\'', "''");
+    conn.execute_batch(&format!("VACUUM INTO '{escaped}';"))
+        .map_err(|e| e.to_string())?;
+    std::fs::rename(&partial, &target).map_err(|e| {
+        std::fs::remove_file(&partial).ok();
+        e.to_string()
+    })?;
+    Ok(target)
 }
 
 /// Adopt our own writes after a checked command: record the new size and
@@ -277,6 +359,130 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.kind(), "bookChanged");
         assert!(!ran, "the closure must not run on a replaced book");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn count_commodity(conn: &Connection, guid: &str) -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM commodities WHERE guid = ?1",
+            [guid],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// A rename-over while a command runs (after the check, before COMMIT):
+    /// the write lands in the orphaned inode. It must not report success, the
+    /// write must survive as a conflict copy the banner lists, and reload
+    /// must still adopt the new file.
+    #[test]
+    fn a_write_during_a_rename_over_fails_and_is_kept_as_a_conflict_copy() {
+        let (dir, path) = tmp_book("mid-command");
+        let conn = open(&path);
+        watch(&conn);
+        let db = Mutex::new(conn);
+
+        let incoming = dir.join("incoming.spendo");
+        {
+            let other = open(&incoming);
+            insert_commodity(&other, "c-remote");
+        }
+        let err = db::with_conn(&db, "test::write", |conn| {
+            db::with_tx_err(conn, || -> Result<(), AppError> {
+                insert_commodity(conn, "c-mine");
+                // The sync tool renames over the book mid-transaction.
+                std::fs::rename(&incoming, &path).unwrap();
+                insert_commodity(conn, "c-mine-2");
+                Ok(())
+            })
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), "bookChanged");
+        assert!(err.to_string().contains("conflict copy"), "{err}");
+
+        let copies = crate::sync_conflicts::find_conflicts(&path);
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert_eq!(copies[0].device.as_deref(), Some(CONFLICT_DEVICE));
+        assert!(copies[0].saved_at.is_some());
+        let copy = db::connect_book_read_only(Path::new(&copies[0].path)).unwrap();
+        assert_eq!(count_commodity(&copy, "c-mine"), 1);
+        assert_eq!(count_commodity(&copy, "c-mine-2"), 1);
+        assert_eq!(count_commodity(&copy, "c-remote"), 0);
+        drop(copy);
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".partial"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+
+        // The replacement stays detected, so reload (`reload_changed_book`
+        // probes with a no-op) still swaps in the new file.
+        let probe = db::with_conn(&db, "test::probe", |_| Ok(())).unwrap_err();
+        assert_eq!(probe.kind(), "bookChanged");
+        {
+            let mut guard = db::lock(&db);
+            *guard = open(&path);
+            watch(&guard);
+        }
+        db::with_conn(&db, "test::read", |conn| {
+            assert_eq!(count_commodity(conn, "c-remote"), 1);
+            assert_eq!(count_commodity(conn, "c-mine"), 0);
+            Ok(())
+        })
+        .unwrap();
+        drop(db);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A write transaction that starts after a mid-command rename-over is
+    /// refused by SQLite (`SQLITE_READONLY_DBMOVED`); that reports the change,
+    /// not a read-only book, and nothing was written to keep.
+    #[test]
+    fn a_write_started_after_a_rename_over_reports_the_change() {
+        let (dir, path) = tmp_book("dbmoved");
+        let conn = open(&path);
+        watch(&conn);
+        let db = Mutex::new(conn);
+        let incoming = dir.join("incoming.spendo");
+        drop(open(&incoming));
+
+        let err = db::with_conn(&db, "test::write", |conn| {
+            std::fs::rename(&incoming, &path).unwrap();
+            conn.execute(
+                "INSERT INTO commodities (guid, mnemonic, namespace) VALUES ('c-x', 'X', 'CURRENCY')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), "bookChanged", "{err}");
+        assert!(crate::sync_conflicts::find_conflicts(&path).is_empty());
+        drop(db);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Reads that overlap a rename-over keep their result and leave no copy;
+    /// the next command reports the change.
+    #[test]
+    fn a_read_during_a_rename_over_writes_no_conflict_copy() {
+        let (dir, path) = tmp_book("mid-read");
+        let conn = open(&path);
+        watch(&conn);
+        let db = Mutex::new(conn);
+        let incoming = dir.join("incoming.spendo");
+        drop(open(&incoming));
+
+        let count = db::with_conn(&db, "test::read", |conn| {
+            std::fs::rename(&incoming, &path).unwrap();
+            Ok(count_commodity(conn, "c-none"))
+        })
+        .unwrap();
+        assert_eq!(count, 0);
+        assert!(crate::sync_conflicts::find_conflicts(&path).is_empty());
+        let next = db::with_conn(&db, "test::read", |_| Ok(())).unwrap_err();
+        assert_eq!(next.kind(), "bookChanged");
+        drop(db);
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -121,7 +121,7 @@ fn parse_conflict_name(book: &Path, file_name: &str) -> Option<SyncConflictCopy>
 
 /// Conflict copies of `book` in its folder, newest first. A missing or
 /// unreadable folder lists nothing: the banner is a hint, not a check.
-fn find_conflicts(book: &Path) -> Vec<SyncConflictCopy> {
+pub(crate) fn find_conflicts(book: &Path) -> Vec<SyncConflictCopy> {
     let Some(dir) = book.parent() else {
         return Vec::new();
     };
