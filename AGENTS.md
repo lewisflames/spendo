@@ -101,7 +101,7 @@ CI (`.github/workflows/checks.yml`, called by `ci.yml` on pushes to `main` and p
 - Dialog form reset uses `useDialogReset(() => open, sync)` (bits-ui never fires `onOpenChange` for programmatic `bind:open`); create/edit footers use `<SaveFooter>`.
 - `index.ts` barrels use named exports only.
 - localStorage keys are stable and unversioned (e.g. `spendo-settings`, `cols:budgets`) — no `:v2` suffixes or legacy branches; drop unknown or invalid stored values instead. A stored selection always wins: new default columns appear only with no stored state or after "Reset to default".
-- The transaction form stages attachments picked before a create save in `pendingAttachments` and attaches them with `addAttachments` right after `createTransaction`; a failed attach leaves the transaction saved. Extension/count rules live in `$lib/features/transactions/attachment-utils.ts`, mirrored from `attachments.rs`.
+- The transaction form stages attachments picked before a create save in `pendingAttachments` and attaches them with `addAttachments` right after `createTransaction`; a failed attach leaves the transaction saved. Extension/count rules live in `$lib/features/transactions/attachment-utils.ts`, mirrored from `attachments.rs`. Opening one writes a plaintext copy to `AppState::preview_dir` (`<app cache>/attachment-previews`, `0700`/`0600` on Unix): deleting the attachment removes its copies, and `clear_preview_dir` sweeps the folder on startup, book switch or close and quit, keeping files younger than `PREVIEW_GRACE` for a viewer still opening them.
 
 ## Landing page
 
