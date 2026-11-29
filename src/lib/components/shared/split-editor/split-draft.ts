@@ -3,6 +3,9 @@ import { INVESTMENT_ACCOUNT_TYPES } from '$lib/features/accounts/account-types';
 
 export interface SplitDraft {
   key: number;
+  /** The stored split this row edits (transaction edit form only); new rows
+   * have none. */
+  guid?: string;
   accountGuid: string;
   amount: string;
   quantity: string;
@@ -240,6 +243,7 @@ export function formatDraftAmount(n: number): string {
 
 export function draftFromSplit(
   split: {
+    guid?: string;
     accountGuid: string;
     amount: number;
     quantity?: number | null;
@@ -252,6 +256,7 @@ export function draftFromSplit(
     qty !== null && qty !== 0 && Math.abs(Math.abs(qty) - Math.abs(split.amount)) >= 1e-6;
   return {
     key,
+    ...(split.guid ? { guid: split.guid } : {}),
     accountGuid: split.accountGuid,
     amount: String(split.amount),
     quantity: qtyDiffers && qty !== null ? String(qty) : '',
@@ -319,6 +324,7 @@ export function splitErrors(splits: SplitDraft[]): string[] {
 
 export function splitToInput(s: SplitDraft): SplitInput {
   return {
+    ...(s.guid ? { guid: s.guid } : {}),
     accountGuid: s.accountGuid,
     amount: parseAmount(s.amount) ?? 0,
     quantity: s.showQuantity && s.quantity.trim() ? parseAmount(s.quantity) : null,

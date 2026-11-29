@@ -407,12 +407,14 @@ fn parse_file_rows(
             payee: None,
             splits: vec![
                 transactions::SplitInput {
+                    guid: None,
                     account_guid: target_guid.to_string(),
                     amount,
                     quantity: None,
                     memo: None,
                 },
                 transactions::SplitInput {
+                    guid: None,
                     account_guid: offset.clone(),
                     amount: -amount,
                     quantity: None,
@@ -900,12 +902,14 @@ fn insert_staged_rows(
             ])?;
             let splits = vec![
                 transactions::SplitInput {
+                    guid: None,
                     account_guid: target_guid.to_string(),
                     amount: row.amount,
                     quantity: None,
                     memo: None,
                 },
                 transactions::SplitInput {
+                    guid: None,
                     account_guid: row.offset_guid.clone(),
                     amount: -row.amount,
                     quantity: None,

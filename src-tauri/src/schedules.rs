@@ -859,6 +859,7 @@ fn post_occurrence_at(conn: &Connection, guid: &str, today: &str) -> Result<Stri
             .iter()
             .zip(amounts)
             .map(|(s, amount)| SplitInput {
+                guid: None,
                 account_guid: s.account_guid.clone(),
                 // `TxInput` takes decimals; saving recovers these exact units.
                 amount: amount.to_f64(),
@@ -1157,12 +1158,14 @@ mod tests {
             payee: None,
             splits: vec![
                 SplitInput {
+                    guid: None,
                     account_guid: "rent-exp".to_string(),
                     amount: 1000.0,
                     quantity: None,
                     memo: None,
                 },
                 SplitInput {
+                    guid: None,
                     account_guid: "checking".to_string(),
                     amount: -1000.0,
                     quantity: None,

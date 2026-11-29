@@ -26,6 +26,12 @@ pub const QUANTITY_DENOM: i64 = 100_000_000;
 #[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SplitInput {
+    /// The stored split this row edits. Updates keep that split (its GUID,
+    /// reconcile state and statement batch) unless its account or amount
+    /// changed; `None`, or a GUID the transaction doesn't have, adds a split.
+    /// Create ignores it.
+    #[serde(default)]
+    pub guid: Option<String>,
     pub account_guid: String,
     pub amount: f64,
     #[serde(default)]
@@ -49,8 +55,8 @@ pub struct TxInput {
     pub notes: Option<String>,
     pub splits: Vec<SplitInput>,
     /// Set by the edit form once the user confirms the unreconcile warning.
-    /// Skips the cleared/reconciled guard: the update re-creates every split
-    /// as `'n'`, which is the unreconcile. Create ignores the flag.
+    /// Lets an update remove a cleared/reconciled split or change its account
+    /// or amount, which resets it to `'n'`. Create ignores the flag.
     #[serde(default)]
     pub unreconcile: bool,
     /// Tag names. `None` leaves an edited transaction's tags as they are
@@ -977,17 +983,15 @@ pub async fn fetch_transaction(
 
 // ── Manual editor: create / update / delete ─────────────────────────────────
 
-/// `pub(crate)` for `schedules.rs` (posting a due occurrence reuses the exact
-/// manual-entry split encoding: fixed denominators, `'n'` reconcile state).
-pub(crate) fn insert_split_rows(
-    conn: &Connection,
-    tx_guid: &str,
-    splits: &[SplitInput],
-) -> Result<Vec<String>, AppError> {
-    // Convert every leg first and require the stored (scaled integer) values
-    // to sum to zero. `validate_tx_body_with` already checks the same
-    // integers; this guards callers that skip it.
-    let converted: Vec<(i64, i64, i64, i64)> = splits
+/// A split's amounts as stored: `(value_num, value_denom, quantity_num,
+/// quantity_denom)`.
+type StoredAmounts = (i64, i64, i64, i64);
+
+/// Convert every leg and require the stored (scaled integer) values to sum to
+/// zero. `validate_tx_body_with` already checks the same integers; this
+/// guards callers that skip it.
+fn stored_amounts(splits: &[SplitInput]) -> Result<Vec<StoredAmounts>, AppError> {
+    let converted: Vec<StoredAmounts> = splits
         .iter()
         .map(|s| {
             let (value_num, value_denom) = to_value_rational(s.amount)?;
@@ -1004,7 +1008,15 @@ pub(crate) fn insert_split_rows(
             ));
         }
     }
+    Ok(converted)
+}
 
+/// Insert already converted splits as new `'n'` rows; returns their GUIDs.
+fn insert_converted_splits(
+    conn: &Connection,
+    tx_guid: &str,
+    splits: &[(&SplitInput, StoredAmounts)],
+) -> Result<Vec<String>, AppError> {
     // One prepared statement reused for every split (and across calls through
     // the connection-level cache), instead of re-preparing per leg.
     let mut insert = conn.prepare_cached(
@@ -1014,8 +1026,7 @@ pub(crate) fn insert_split_rows(
               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'n', 0, ?8)",
     )?;
     let mut guids = Vec::with_capacity(splits.len());
-    for (s, (value_num, value_denom, quantity_num, quantity_denom)) in splits.iter().zip(converted)
-    {
+    for (s, (value_num, value_denom, quantity_num, quantity_denom)) in splits {
         let split_guid = uuid::Uuid::new_v4().to_string();
         insert.execute(params![
             split_guid,
@@ -1032,8 +1043,20 @@ pub(crate) fn insert_split_rows(
     Ok(guids)
 }
 
-/// Manual edits re-create splits, so they must not touch cleared/reconciled
-/// rows — those transitions belong to the reconcile workflow.
+/// `pub(crate)` for `schedules.rs` (posting a due occurrence reuses the exact
+/// manual-entry split encoding: fixed denominators, `'n'` reconcile state).
+pub(crate) fn insert_split_rows(
+    conn: &Connection,
+    tx_guid: &str,
+    splits: &[SplitInput],
+) -> Result<Vec<String>, AppError> {
+    let converted = stored_amounts(splits)?;
+    let rows: Vec<_> = splits.iter().zip(converted).collect();
+    insert_converted_splits(conn, tx_guid, &rows)
+}
+
+/// Deleting a cleared/reconciled transaction needs the user's confirmation:
+/// those transitions belong to the reconcile workflow.
 fn reject_when_reconciled(conn: &Connection, tx_guid: &str, action: &str) -> Result<(), AppError> {
     let locked: i64 = conn.query_row(
         "SELECT COUNT(*) FROM splits
@@ -1046,6 +1069,139 @@ fn reject_when_reconciled(conn: &Connection, tx_guid: &str, action: &str) -> Res
             "Cannot {action}. This transaction has cleared or reconciled splits. Unreconcile it first"
         )));
     }
+    Ok(())
+}
+
+/// A split of the transaction being edited, as stored.
+struct StoredSplit {
+    guid: String,
+    account_guid: String,
+    amounts: StoredAmounts,
+    memo: Option<String>,
+    locked: bool,
+}
+
+fn stored_splits(conn: &Connection, tx_guid: &str) -> Result<Vec<StoredSplit>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT guid, account_guid, value_num, value_denom, quantity_num, quantity_denom,
+                memo, COALESCE(reconcile_state IN ('c', 'y'), 0)
+         FROM splits WHERE tx_guid = ?1",
+    )?;
+    let rows = stmt
+        .query_map(params![tx_guid], |row| {
+            Ok(StoredSplit {
+                guid: row.get(0)?,
+                account_guid: row.get(1)?,
+                amounts: (row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?),
+                memo: row.get(6)?,
+                locked: row.get(7)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Equal fractions whatever their denominators: imported books store other
+/// ones than [`VALUE_DENOM`].
+fn same_fraction(a: (i64, i64), b: (i64, i64)) -> bool {
+    i128::from(a.0) * i128::from(b.1) == i128::from(b.0) * i128::from(a.1)
+}
+
+fn same_amounts(a: StoredAmounts, b: StoredAmounts) -> bool {
+    same_fraction((a.0, a.1), (b.0, b.1)) && same_fraction((a.2, a.3), (b.2, b.3))
+}
+
+/// What an update does to each split, matched by GUID.
+struct SplitPlan<'a> {
+    /// Same account and amounts: only the memo may change. Reconcile state,
+    /// statement batch and stored fractions stay.
+    kept: Vec<(&'a StoredSplit, &'a SplitInput)>,
+    /// Account or amounts changed: rewritten and reset to `'n'`.
+    changed: Vec<(&'a StoredSplit, &'a SplitInput, StoredAmounts)>,
+    added: Vec<(&'a SplitInput, StoredAmounts)>,
+    removed: Vec<&'a StoredSplit>,
+}
+
+impl SplitPlan<'_> {
+    /// Whether the edit removes or resets a cleared or reconciled split.
+    fn unreconciles(&self) -> bool {
+        self.changed.iter().any(|(old, _, _)| old.locked) || self.removed.iter().any(|s| s.locked)
+    }
+}
+
+fn plan_split_changes<'a>(
+    stored: &'a [StoredSplit],
+    inputs: &'a [SplitInput],
+    amounts: Vec<StoredAmounts>,
+) -> SplitPlan<'a> {
+    let mut unmatched: std::collections::HashMap<&str, &StoredSplit> =
+        stored.iter().map(|s| (s.guid.as_str(), s)).collect();
+    let mut plan = SplitPlan {
+        kept: Vec::new(),
+        changed: Vec::new(),
+        added: Vec::new(),
+        removed: Vec::new(),
+    };
+    for (input, new_amounts) in inputs.iter().zip(amounts) {
+        // Taken out of the map, so a GUID sent twice edits its split once and
+        // adds the other rows.
+        let old = input.guid.as_deref().and_then(|g| unmatched.remove(g));
+        match old {
+            Some(old)
+                if old.account_guid == input.account_guid
+                    && same_amounts(old.amounts, new_amounts) =>
+            {
+                plan.kept.push((old, input));
+            }
+            Some(old) => plan.changed.push((old, input, new_amounts)),
+            None => plan.added.push((input, new_amounts)),
+        }
+    }
+    plan.removed = stored
+        .iter()
+        .filter(|s| unmatched.contains_key(s.guid.as_str()))
+        .collect();
+    plan
+}
+
+/// Write `plan`. A header-only edit leaves every split as it is, so a
+/// reconciled transaction keeps its state and its statement batch.
+fn apply_split_plan(conn: &Connection, tx_guid: &str, plan: &SplitPlan) -> Result<(), AppError> {
+    for old in &plan.removed {
+        conn.execute("DELETE FROM splits WHERE guid = ?1", params![old.guid])?;
+    }
+    for (old, input) in &plan.kept {
+        let memo = opt_text(&input.memo);
+        if memo.as_deref() != old.memo.as_deref() {
+            conn.execute(
+                "UPDATE splits SET memo = ?1 WHERE guid = ?2",
+                params![memo, old.guid],
+            )?;
+        }
+    }
+    for (old, input, (value_num, value_denom, quantity_num, quantity_denom)) in &plan.changed {
+        conn.execute(
+            "UPDATE splits SET account_guid = ?1, value_num = ?2, value_denom = ?3,
+                    quantity_num = ?4, quantity_denom = ?5, memo = ?6,
+                    reconcile_state = 'n', reconciled = 0
+             WHERE guid = ?7",
+            params![
+                input.account_guid,
+                value_num,
+                value_denom,
+                quantity_num,
+                quantity_denom,
+                opt_text(&input.memo),
+                old.guid,
+            ],
+        )?;
+        // No longer what its statement reconciled, so Undo must not reopen it.
+        conn.execute(
+            "DELETE FROM reconcile_batch_splits WHERE split_guid = ?1",
+            params![old.guid],
+        )?;
+    }
+    insert_converted_splits(conn, tx_guid, &plan.added)?;
     Ok(())
 }
 
@@ -1104,12 +1260,17 @@ fn update_transaction_inner(conn: &Connection, guid: &str, input: TxInput) -> Re
             "Transaction not found. It may have been deleted or replaced".to_string(),
         ));
     }
-    // Manual edits delete + re-insert splits as `'n'`, so saving a cleared or
-    // reconciled transaction wipes its reconciliation state. The edit form
-    // confirms that consequence and sets `unreconcile`; callers that skip the
-    // confirmation stay blocked.
-    if !input.unreconcile {
-        reject_when_reconciled(conn, guid, "edit")?;
+    let amounts = stored_amounts(&input.splits)?;
+    let stored = stored_splits(conn, guid)?;
+    let plan = plan_split_changes(&stored, &input.splits, amounts);
+    // Removing a cleared or reconciled split, or changing its account or
+    // amounts, resets it to `'n'`. The edit form confirms that and sets
+    // `unreconcile`; callers that skip the confirmation stay blocked.
+    if !input.unreconcile && plan.unreconciles() {
+        return Err(AppError::Validation(
+            "Cannot change the account or amount of a cleared or reconciled split. Unreconcile it first"
+                .to_string(),
+        ));
     }
 
     with_tx_err(conn, || {
@@ -1129,8 +1290,7 @@ fn update_transaction_inner(conn: &Connection, guid: &str, input: TxInput) -> Re
                 params![opt_text(&input.notes), guid],
             )?;
         }
-        conn.execute("DELETE FROM splits WHERE tx_guid = ?1", params![guid])?;
-        insert_split_rows(conn, guid, &input.splits)?;
+        apply_split_plan(conn, guid, &plan)?;
         if let Some(ref names) = tag_names {
             tags::set_transaction_tags(conn, guid, names)?;
         }
@@ -1759,12 +1919,14 @@ mod tests {
             payee: None,
             splits: vec![
                 SplitInput {
+                    guid: None,
                     account_guid: "checking".to_string(),
                     amount: -42.10,
                     quantity: None,
                     memo: None,
                 },
                 SplitInput {
+                    guid: None,
                     account_guid: "groceries".to_string(),
                     amount: 42.10,
                     quantity: None,
@@ -2159,6 +2321,207 @@ mod tests {
             )
             .unwrap();
         assert_eq!(locks, 2);
+    }
+
+    /// `(guid, account, value_num, reconcile_state, reconciled)` per split,
+    /// ordered by account.
+    fn split_rows(conn: &Connection, tx_guid: &str) -> Vec<(String, String, i64, String, i64)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT guid, account_guid, value_num, reconcile_state, reconciled
+                 FROM splits WHERE tx_guid = ?1 ORDER BY account_guid",
+            )
+            .unwrap();
+        stmt.query_map(params![tx_guid], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    }
+
+    /// A transaction whose splits a finished statement reconciled.
+    fn reconciled_tx(conn: &Connection) -> String {
+        let guid = create_transaction_inner(conn, balanced_input()).unwrap();
+        conn.execute(
+            "UPDATE splits SET reconcile_state = 'y', reconciled = 1 WHERE tx_guid = ?1",
+            params![guid],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO reconcile_batches (guid, account_guid, finished_at, through_date)
+             VALUES ('batch', 'checking', '2024-03-31T00:00:00Z', '2024-03-31')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO reconcile_batch_splits (batch_guid, split_guid)
+             SELECT 'batch', guid FROM splits WHERE tx_guid = ?1",
+            params![guid],
+        )
+        .unwrap();
+        guid
+    }
+
+    /// `balanced_input` editing the stored splits (`checking`, `groceries`).
+    fn input_for(conn: &Connection, tx_guid: &str) -> TxInput {
+        let rows = split_rows(conn, tx_guid);
+        let mut input = balanced_input();
+        for split in &mut input.splits {
+            let row = rows.iter().find(|r| r.1 == split.account_guid).unwrap();
+            split.guid = Some(row.0.clone());
+        }
+        input
+    }
+
+    fn batch_links(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM reconcile_batch_splits", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn header_only_edit_keeps_reconciled_splits() {
+        let conn = setup_two_accounts();
+        let guid = reconciled_tx(&conn);
+        let before = split_rows(&conn, &guid);
+
+        let mut edited = input_for(&conn, &guid);
+        edited.description = Some("Renamed".to_string());
+        edited.post_date = "2024-03-02".to_string();
+        edited.num = Some("42".to_string());
+        edited.payee = Some("Corner shop".to_string());
+        edited.tags = Some(vec!["food".to_string()]);
+        edited.splits[1].memo = Some("weekly shop".to_string());
+        // No `unreconcile`: nothing reconciled changes.
+        update_transaction_inner(&conn, &guid, edited).expect("header edit runs");
+
+        assert_eq!(split_rows(&conn, &guid), before);
+        assert_eq!(batch_links(&conn), 2);
+        let detail = fetch_transaction_inner(&conn, &guid).unwrap().unwrap();
+        assert_eq!(detail.transaction.description.as_deref(), Some("Renamed"));
+        assert_eq!(detail.transaction.post_date, "2024-03-02");
+        let groceries = detail
+            .transaction
+            .splits
+            .iter()
+            .find(|s| s.account_guid == "groceries")
+            .unwrap();
+        assert_eq!(groceries.memo.as_deref(), Some("weekly shop"));
+    }
+
+    #[test]
+    fn same_amount_in_another_denominator_counts_as_unchanged() {
+        let conn = setup_two_accounts();
+        let guid = reconciled_tx(&conn);
+        // As an imported book stores it: cents instead of 1/10000.
+        conn.execute(
+            "UPDATE splits SET value_num = value_num / 100, value_denom = 100,
+                    quantity_num = quantity_num / 1000000, quantity_denom = 100
+             WHERE tx_guid = ?1",
+            params![guid],
+        )
+        .unwrap();
+        let before = split_rows(&conn, &guid);
+
+        update_transaction_inner(&conn, &guid, input_for(&conn, &guid)).expect("edit runs");
+        assert_eq!(split_rows(&conn, &guid), before);
+    }
+
+    #[test]
+    fn changing_one_split_amount_resets_only_that_split() {
+        let conn = setup_two_accounts();
+        conn.execute(
+            "INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('household', 'Household', 'EXPENSE', 'root', 0, 'c-eur')",
+            [],
+        )
+        .unwrap();
+        let guid = reconciled_tx(&conn);
+        let before = split_rows(&conn, &guid);
+        let checking = before.iter().find(|r| r.1 == "checking").unwrap().clone();
+
+        // Groceries 42.10 becomes 40.00 + a new 2.10 household split; the
+        // reconciled checking side is untouched.
+        let mut edited = input_for(&conn, &guid);
+        edited.splits[1].amount = 40.0;
+        edited.splits.push(SplitInput {
+            guid: None,
+            account_guid: "household".to_string(),
+            amount: 2.10,
+            quantity: None,
+            memo: None,
+        });
+        let err = update_transaction_inner(&conn, &guid, edited.clone()).unwrap_err();
+        assert!(err.to_string().contains("reconcile"), "unexpected: {err}");
+        assert_eq!(
+            split_rows(&conn, &guid),
+            before,
+            "refused edit wrote nothing"
+        );
+
+        edited.unreconcile = true;
+        update_transaction_inner(&conn, &guid, edited).expect("confirmed edit runs");
+        let after = split_rows(&conn, &guid);
+        assert_eq!(after.len(), 3);
+        assert!(after.contains(&checking), "checking split kept as it was");
+        let groceries = after.iter().find(|r| r.1 == "groceries").unwrap();
+        let old_groceries = before.iter().find(|r| r.1 == "groceries").unwrap();
+        assert_eq!(groceries.0, old_groceries.0, "edited split keeps its GUID");
+        assert_eq!(
+            (groceries.2, groceries.3.as_str(), groceries.4),
+            (400_000, "n", 0)
+        );
+        let household = after.iter().find(|r| r.1 == "household").unwrap();
+        assert_eq!((household.2, household.3.as_str()), (21_000, "n"));
+
+        // Only the checking split still belongs to the statement.
+        let linked: Vec<String> = conn
+            .prepare("SELECT split_guid FROM reconcile_batch_splits")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(linked, vec![checking.0]);
+    }
+
+    #[test]
+    fn moving_or_removing_a_reconciled_split_needs_confirmation() {
+        let conn = setup_two_accounts();
+        conn.execute(
+            "INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('household', 'Household', 'EXPENSE', 'root', 0, 'c-eur')",
+            [],
+        )
+        .unwrap();
+        let guid = reconciled_tx(&conn);
+
+        let mut moved = input_for(&conn, &guid);
+        moved.splits[1].account_guid = "household".to_string();
+        assert!(update_transaction_inner(&conn, &guid, moved).is_err());
+
+        // A GUID the transaction doesn't have counts as a new split, so the
+        // stored one it replaces is removed.
+        let mut replaced = input_for(&conn, &guid);
+        replaced.splits[1].guid = Some("not-a-split".to_string());
+        assert!(update_transaction_inner(&conn, &guid, replaced).is_err());
+
+        // An unlocked split moves freely.
+        conn.execute(
+            "UPDATE splits SET reconcile_state = 'n', reconciled = 0
+             WHERE tx_guid = ?1 AND account_guid = 'groceries'",
+            params![guid],
+        )
+        .unwrap();
+        let mut moved = input_for(&conn, &guid);
+        moved.splits[1].account_guid = "household".to_string();
+        update_transaction_inner(&conn, &guid, moved).expect("unlocked split moves");
+        let after = split_rows(&conn, &guid);
+        let checking = after.iter().find(|r| r.1 == "checking").unwrap();
+        assert_eq!(checking.3, "y");
+        assert!(after.iter().any(|r| r.1 == "household"));
     }
 
     fn setup_bulk() -> Connection {
@@ -2770,6 +3133,7 @@ mod tests {
                 legs.into_iter()
                     .chain(std::iter::once((last_account, -rest)))
                     .map(|(account, units)| SplitInput {
+                        guid: None,
                         account_guid: ACCOUNTS[account].0.to_string(),
                         amount: units as f64 / Units::SCALE as f64,
                         quantity: None,

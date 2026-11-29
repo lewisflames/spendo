@@ -1453,6 +1453,13 @@ export type SplitInfo = {
  *  counts for investments.
  */
 export type SplitInput = {
+	/**
+	 *  The stored split this row edits. Updates keep that split (its GUID,
+	 *  reconcile state and statement batch) unless its account or amount
+	 *  changed; `None`, or a GUID the transaction doesn't have, adds a split.
+	 *  Create ignores it.
+	 */
+	guid?: string | null,
 	accountGuid: string,
 	amount: number,
 	quantity?: number | null,
@@ -1660,8 +1667,8 @@ export type TxInput = {
 	splits: SplitInput[],
 	/**
 	 *  Set by the edit form once the user confirms the unreconcile warning.
-	 *  Skips the cleared/reconciled guard: the update re-creates every split
-	 *  as `'n'`, which is the unreconcile. Create ignores the flag.
+	 *  Lets an update remove a cleared/reconciled split or change its account
+	 *  or amount, which resets it to `'n'`. Create ignores the flag.
 	 */
 	unreconcile?: boolean,
 	/**

@@ -16,6 +16,7 @@
   import UnreconcileConfirmDialog from '$lib/features/transactions/unreconcile-confirm-dialog.svelte';
   import DeleteTransactionDialog from '$lib/features/transactions/delete-transaction-dialog.svelte';
   import DiscardChangesDialog from '$lib/features/transactions/discard-changes-dialog.svelte';
+  import { isLockedSplit, unreconciledBySave } from '$lib/features/transactions/locked-splits';
   import TagInput from '$lib/features/tags/tag-input.svelte';
   import { sameTags } from '$lib/features/tags/tag-utils';
   import {
@@ -147,7 +148,10 @@
         splits: [makeSplitDraft(nextKey()), makeSplitDraft(nextKey())]
       };
     }
-    const drafts = initial.splits.map((s) => draftFromSplit(s, nextKey()));
+    // Only an edit updates the stored splits; a duplicate creates new ones.
+    const drafts = initial.splits.map((s) =>
+      draftFromSplit(mode === 'edit' ? s : { ...s, guid: undefined }, nextKey())
+    );
     while (drafts.length < 2) drafts.push(makeSplitDraft(nextKey()));
     return {
       postDate: initial.postDate.slice(0, 10),
@@ -304,12 +308,16 @@
   let balance = $derived(splitBalance(splits));
   let balanced = $derived(isBalanced(balance));
 
-  // Saving re-creates every split as 'n', so edits and deletes of cleared or
-  // reconciled transactions need the user's confirmation first.
-  let lockedSplitCount = $derived(
-    initial?.splits.filter((s) => s.reconcileState === 'c' || s.reconcileState === 'y').length ?? 0
-  );
+  // Deleting a cleared or reconciled transaction needs the user's confirmation.
+  let lockedSplitCount = $derived(initial?.splits.filter(isLockedSplit).length ?? 0);
   let hasLockedSplits = $derived(lockedSplitCount > 0);
+  // Saving keeps every split whose account and amounts stay, so only removing
+  // or changing a cleared or reconciled one asks first.
+  let unreconcileCount = $derived(
+    mode === 'edit' && initial
+      ? unreconciledBySave(initial.splits, splits.map(splitToInput)).length
+      : 0
+  );
 
   // Receipts are deleted permanently with their transaction.
   let attachmentCount = $derived(initial?.attachmentCount ?? 0);
@@ -544,9 +552,9 @@
       focusFirstIssue();
       return;
     }
-    // Saving a cleared or reconciled transaction re-creates its splits as 'n';
-    // confirm that consequence before writing anything.
-    if (mode === 'edit' && hasLockedSplits) {
+    // Changed cleared or reconciled splits go back to 'n'; confirm that
+    // consequence before writing anything.
+    if (unreconcileCount > 0) {
       pendingSaveMode = 'save';
       confirmUnreconcileOpen = true;
       return;
@@ -561,7 +569,7 @@
       focusFirstIssue();
       return;
     }
-    if (hasLockedSplits) {
+    if (unreconcileCount > 0) {
       pendingSaveMode = 'next';
       confirmUnreconcileOpen = true;
       return;
@@ -851,6 +859,7 @@
 
   <UnreconcileConfirmDialog
     bind:open={confirmUnreconcileOpen}
+    count={unreconcileCount}
     {saving}
     onConfirm={() => void saveNow(true, pendingSaveMode)}
   />

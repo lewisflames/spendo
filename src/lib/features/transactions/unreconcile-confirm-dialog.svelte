@@ -1,13 +1,17 @@
 <script lang="ts">
   import { Button } from '$lib/components/ui/button';
   import * as Dialog from '$lib/components/ui/dialog';
+  import { plural } from '$lib/utils/format.svelte';
 
   let {
     open = $bindable(),
+    count,
     saving,
     onConfirm
   }: {
     open: boolean;
+    /** Cleared or reconciled splits this save removes or changes. */
+    count: number;
     saving: boolean;
     onConfirm: () => void;
   } = $props();
@@ -18,9 +22,9 @@
     <Dialog.Header>
       <Dialog.Title>Save and unreconcile?</Dialog.Title>
       <Dialog.Description>
-        Saving re-creates this transaction’s splits, so every cleared or reconciled split goes back
-        to New. Reconciled splits also drop out of the account’s starting balance for its next
-        reconciliation, and all of them show up again as candidates.
+        Saving changes or removes {plural(count, 'cleared or reconciled split')}. Changed splits go
+        back to New, so they drop out of the account’s starting balance for its next reconciliation
+        and show up again as candidates. The other splits keep their state.
       </Dialog.Description>
     </Dialog.Header>
     <Dialog.Footer>
