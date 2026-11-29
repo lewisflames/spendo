@@ -185,8 +185,13 @@ async fn activate_book(
         swap_in_book(conn, new_conn, &generation)
     })
     .await?;
-    // Brief path-mutex hold in async context: plain PathBuf clone, no I/O.
-    *db::lock(&state.db_path) = Some(new_path.clone());
+    // Brief path-mutex hold in async context: plain PathBuf swap, no I/O.
+    let old_path = db::lock(&state.db_path).replace(new_path.clone());
+    // Another book's previews go with it; reopening the same one (focus
+    // reload, take over) keeps the file a viewer may be showing.
+    if old_path.as_ref() != Some(&new_path) {
+        state.clear_previews().await;
+    }
     if let Err(e) = db::write_last_book(&state.app_data_dir, &new_path) {
         eprintln!("spendo: {e}");
     }
@@ -231,6 +236,7 @@ pub async fn close_book(state: State<'_, AppState>) -> Result<HomeDataResult, Ap
     .await?;
     *db::lock(&state.db_path) = None;
     db::clear_last_book(&state.app_data_dir);
+    state.clear_previews().await;
     adopt_presence(&state, None, Access::Untracked).await?;
     Ok(HomeDataResult {
         has_data: false,

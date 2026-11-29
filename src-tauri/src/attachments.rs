@@ -1,7 +1,8 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
-use tauri::{AppHandle, Manager, State};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+use tauri::State;
 
 use crate::db::{run_blocking, run_io, with_tx_err, AppError, AppState};
 use crate::utils;
@@ -24,6 +25,14 @@ const ALLOWED_TYPES: [(&str, &str); 6] = [
     ("gif", "image/gif"),
     ("webp", "image/webp"),
 ];
+
+/// Folder (under the app cache dir) holding the plaintext copies
+/// `open_attachment` hands to the system viewer, named `<guid>-<file name>`.
+pub const PREVIEW_DIR_NAME: &str = "attachment-previews";
+
+/// How long a preview survives a cleanup: a viewer may still be opening a file
+/// it was just handed when the book switches or the app quits.
+pub const PREVIEW_GRACE: Duration = Duration::from_secs(2 * 60);
 
 #[derive(Debug, Serialize, PartialEq, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -138,6 +147,89 @@ fn sanitize_file_name(name: &str) -> String {
     } else {
         capped
     }
+}
+
+/// Delete the preview copies in `dir` last modified before `now - grace`
+/// (every one with a zero grace). Only plain files directly inside `dir` are
+/// removed: subfolders are never entered and a symlink loses only the link,
+/// so nothing outside the folder is touched. Returns how many were deleted;
+/// a missing folder is nothing to clean, and a file that can't be removed
+/// (a viewer holding it open on Windows) waits for the next cleanup.
+pub(crate) fn clear_previews(dir: &Path, grace: Duration, now: SystemTime) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let cutoff = now.checked_sub(grace).unwrap_or(SystemTime::UNIX_EPOCH);
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.path().symlink_metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            continue;
+        }
+        // An unreadable mtime counts as old: a preview must not linger.
+        let recent = meta.modified().is_ok_and(|m| m > cutoff);
+        if !recent && std::fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// [`clear_previews`] for the app's preview folder, logging what it removed.
+/// Runs on startup, on every book switch or close and on quit.
+pub(crate) fn clear_preview_dir(dir: &Path) {
+    let removed = clear_previews(dir, PREVIEW_GRACE, SystemTime::now());
+    if removed > 0 {
+        eprintln!("spendo: removed {removed} attachment preview file(s)");
+    }
+}
+
+/// Delete the preview copies of one attachment (`<guid>-*`), all of them
+/// whatever their age: the attachment is gone.
+fn remove_previews_for(dir: &Path, guid: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let prefix = format!("{guid}-");
+    for entry in entries.flatten() {
+        let is_file = entry.path().symlink_metadata().is_ok_and(|m| !m.is_dir());
+        if is_file && entry.file_name().to_string_lossy().starts_with(&prefix) {
+            if let Err(e) = std::fs::remove_file(entry.path()) {
+                eprintln!("spendo: could not remove attachment preview: {e}");
+            }
+        }
+    }
+}
+
+/// Write one preview copy, readable by this user only on Unix (folder `0700`,
+/// file `0600`, also when either already existed with looser modes).
+fn write_preview(dir: &Path, file_name: &str, data: &[u8]) -> Result<PathBuf, AppError> {
+    let dir_err = |e: std::io::Error| AppError::Io(format!("Failed to create preview folder: {e}"));
+    let file_err = |e: std::io::Error| AppError::Io(format!("Failed to write preview file: {e}"));
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir).map_err(dir_err)?;
+    let file = dir.join(file_name);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(dir_err)?;
+        options.mode(0o600);
+        // `mode` only applies to a new file; tighten one left by an older version.
+        if file.exists() {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
+                .map_err(file_err)?;
+        }
+    }
+    let mut handle = options.open(&file).map_err(file_err)?;
+    std::io::Write::write_all(&mut handle, data).map_err(file_err)?;
+    Ok(file)
 }
 
 fn list_attachments(conn: &Connection, tx_guid: &str) -> Result<Vec<AttachmentInfo>, AppError> {
@@ -308,8 +400,17 @@ pub async fn add_attachments(
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_attachment(state: State<'_, AppState>, guid: String) -> Result<(), AppError> {
+    let delete_guid = guid.clone();
     run_blocking(state.db.clone(), move |conn| {
-        delete_attachment_inner(conn, &guid)
+        delete_attachment_inner(conn, &delete_guid)
+    })
+    .await?;
+    // Best effort: the attachment is already gone, so a leftover copy is
+    // logged and swept by the next cleanup rather than failing the delete.
+    let dir = state.preview_dir.clone();
+    run_io(move || {
+        remove_previews_for(&dir, &guid);
+        Ok(())
     })
     .await
 }
@@ -330,31 +431,24 @@ pub async fn export_attachment(
     .await
 }
 
-/// Write the bytes to the app cache and hand the file to the OS default
-/// application. The opener runs in Rust, so no new capability scopes are
-/// needed for arbitrary user-chosen paths.
+/// Write the bytes to the preview folder (`AppState::preview_dir`) and hand
+/// the file to the OS default application. The copy is deleted with the
+/// attachment and by the cleanup on book switch, close, quit and startup
+/// (`clear_preview_dir`). The opener runs in Rust, so no new capability scopes
+/// are needed for arbitrary user-chosen paths.
 #[tauri::command]
 #[specta::specta]
-pub async fn open_attachment(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    guid: String,
-) -> Result<(), AppError> {
+pub async fn open_attachment(state: State<'_, AppState>, guid: String) -> Result<(), AppError> {
     let blob_guid = guid.clone();
     let (filename, _, data) =
         run_blocking(state.db.clone(), move |conn| fetch_blob(conn, &blob_guid)).await?;
+    let dir = state.preview_dir.clone();
     let path = run_io(move || {
-        let dir = app
-            .path()
-            .app_cache_dir()
-            .map_err(|e| AppError::Io(format!("Failed to locate the cache folder: {e}")))?
-            .join("attachment-previews");
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| AppError::Io(format!("Failed to create preview folder: {e}")))?;
-        let file = dir.join(format!("{guid}-{}", sanitize_file_name(&filename)));
-        std::fs::write(&file, data)
-            .map_err(|e| AppError::Io(format!("Failed to write preview file: {e}")))?;
-        Ok(file)
+        write_preview(
+            &dir,
+            &format!("{guid}-{}", sanitize_file_name(&filename)),
+            &data,
+        )
     })
     .await?;
     tauri_plugin_opener::open_path(path.to_string_lossy().to_string(), None::<&str>)
@@ -523,6 +617,105 @@ mod tests {
         assert!(list_attachments(&conn, "t1").unwrap().is_empty());
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Set a file's mtime to `age` before `now`.
+    fn age_file(path: &Path, now: SystemTime, age: Duration) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(now - age)
+            .unwrap();
+    }
+
+    #[test]
+    fn clear_previews_removes_old_files_only_inside_the_folder() {
+        let root = tmp_dir("previews");
+        let dir = root.join(PREVIEW_DIR_NAME);
+        let now = SystemTime::now();
+        let old = write_preview(&dir, "g1-old.pdf", b"old").unwrap();
+        let fresh = write_preview(&dir, "g2-fresh.pdf", b"new").unwrap();
+        age_file(&old, now, PREVIEW_GRACE + Duration::from_secs(1));
+        age_file(&fresh, now, Duration::from_secs(10));
+        // Neighbours of the folder and a subfolder inside it stay put.
+        let sibling = PathBuf::from(write_file(&root, "sibling.pdf", b"keep"));
+        age_file(&sibling, now, Duration::from_secs(3600));
+        let nested_dir = dir.join("nested");
+        std::fs::create_dir(&nested_dir).unwrap();
+        let nested = PathBuf::from(write_file(&nested_dir, "inner.pdf", b"keep"));
+        age_file(&nested, now, Duration::from_secs(3600));
+
+        assert_eq!(clear_previews(&dir, PREVIEW_GRACE, now), 1);
+        assert!(!old.exists());
+        assert!(fresh.exists(), "a preview inside the grace period survives");
+        assert!(sibling.exists() && nested.exists());
+
+        // Without a grace period every preview goes, still nothing else.
+        assert_eq!(clear_previews(&dir, Duration::ZERO, now), 1);
+        assert!(!fresh.exists());
+        assert!(sibling.exists() && nested.exists() && dir.is_dir());
+
+        // A missing folder is nothing to clean.
+        assert_eq!(
+            clear_previews(&root.join("missing"), Duration::ZERO, now),
+            0
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clear_previews_removes_a_symlink_but_not_its_target() {
+        let root = tmp_dir("previews-link");
+        let dir = root.join(PREVIEW_DIR_NAME);
+        std::fs::create_dir(&dir).unwrap();
+        let target = PathBuf::from(write_file(&root, "target.pdf", b"keep"));
+        let link = dir.join("g1-link.pdf");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        assert_eq!(clear_previews(&dir, Duration::ZERO, SystemTime::now()), 1);
+        assert!(link.symlink_metadata().is_err());
+        assert!(target.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remove_previews_for_deletes_only_that_attachment() {
+        let root = tmp_dir("previews-guid");
+        let dir = root.join(PREVIEW_DIR_NAME);
+        let mine = write_preview(&dir, "g1-receipt.pdf", b"a").unwrap();
+        let again = write_preview(&dir, "g1-renamed.pdf", b"b").unwrap();
+        let other = write_preview(&dir, "g10-receipt.pdf", b"c").unwrap();
+
+        remove_previews_for(&dir, "g1");
+        assert!(!mine.exists() && !again.exists());
+        assert!(other.exists(), "another guid sharing a prefix is kept");
+        remove_previews_for(&root.join("missing"), "g1");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_preview_is_private_to_the_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tmp_dir("previews-mode");
+        let dir = root.join(PREVIEW_DIR_NAME);
+        // Tightens a folder and file an older version created world-readable.
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let stale = dir.join("g1-old.pdf");
+        std::fs::write(&stale, b"old").unwrap();
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let rewritten = write_preview(&dir, "g1-old.pdf", b"new").unwrap();
+        let created = write_preview(&dir, "g2-new.pdf", b"new").unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&rewritten), 0o600);
+        assert_eq!(mode(&created), 0o600);
+        assert_eq!(std::fs::read(&rewritten).unwrap(), b"new");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

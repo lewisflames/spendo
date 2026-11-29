@@ -58,6 +58,14 @@ pub fn run() {
                 .app_data_dir()
                 .expect("Failed to get app data dir");
             std::fs::create_dir_all(&app_data_dir).ok();
+            // Previews left by an earlier session go now (a recent one may
+            // still be opening in its viewer, see `PREVIEW_GRACE`).
+            let preview_dir = app
+                .path()
+                .app_cache_dir()
+                .expect("Failed to get app cache dir")
+                .join(attachments::PREVIEW_DIR_NAME);
+            attachments::clear_preview_dir(&preview_dir);
 
             // Document model: reopen the last active book, else start book-less
             // on an in-memory placeholder (welcome screen) — startup never
@@ -103,6 +111,7 @@ pub fn run() {
                 db_path: Mutex::new(active_path),
                 app_data_dir,
                 presence,
+                preview_dir,
             });
             Ok(())
         })
@@ -112,8 +121,11 @@ pub fn run() {
         .run(|app, event| {
             // Quitting lets go of the book: other devices may open it at once
             // instead of waiting for our marker to go stale.
+            // Attachment previews don't outlive the session either.
             if let tauri::RunEvent::Exit = event {
-                app.state::<AppState>().presence.release();
+                let state = app.state::<AppState>();
+                state.presence.release();
+                attachments::clear_preview_dir(&state.preview_dir);
             }
         });
 }

@@ -123,9 +123,11 @@ export const commands = {
 	deleteAttachment: (guid: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_attachment", { guid }, options),
 	exportAttachment: (guid: string, destPath: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("export_attachment", { guid, destPath }, options),
 	/**
-	 *  Write the bytes to the app cache and hand the file to the OS default
-	 *  application. The opener runs in Rust, so no new capability scopes are
-	 *  needed for arbitrary user-chosen paths.
+	 *  Write the bytes to the preview folder (`AppState::preview_dir`) and hand
+	 *  the file to the OS default application. The copy is deleted with the
+	 *  attachment and by the cleanup on book switch, close, quit and startup
+	 *  (`clear_preview_dir`). The opener runs in Rust, so no new capability scopes
+	 *  are needed for arbitrary user-chosen paths.
 	 */
 	openAttachment: (guid: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_attachment", { guid }, options),
 	fetchReconcileInfo: (accountGuid: string, statementDate: string, options?: InvokeOptions) => __TAURI_INVOKE<ReconcileInfo>("fetch_reconcile_info", { accountGuid, statementDate }, options),

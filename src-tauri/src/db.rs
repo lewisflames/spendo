@@ -17,6 +17,22 @@ pub struct AppState {
     pub app_data_dir: PathBuf,
     /// Which device holds the active book (`presence`).
     pub presence: Arc<crate::presence::Presence>,
+    /// `<app cache>/attachment-previews`: the copies `open_attachment` hands
+    /// to the system viewer, cleared by `attachments::clear_preview_dir`.
+    pub preview_dir: PathBuf,
+}
+
+impl AppState {
+    /// Sweep the attachment previews off the async thread (book switch,
+    /// close). Never fails the caller: cleanup is best effort.
+    pub async fn clear_previews(&self) {
+        let dir = self.preview_dir.clone();
+        let _ = run_io(move || {
+            crate::attachments::clear_preview_dir(&dir);
+            Ok(())
+        })
+        .await;
+    }
 }
 
 /// Magic stamped via `PRAGMA application_id` on every Spendo book so
