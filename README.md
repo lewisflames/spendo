@@ -61,6 +61,8 @@ chmod +x Spendo_*_amd64.AppImage && ./Spendo_*_amd64.AppImage
 2. Optionally bring in your history from a bank CSV via the book menu (or `Ctrl+K`).
 3. Changes are saved as you go. Use **Save as…** in the book menu for a backup copy.
 
+When something goes wrong, **About → Logs → Open logs folder** shows Spendo's log (startups, book upgrades, backups and errors, never amounts, payees or descriptions) to attach to a bug report.
+
 ### Keeping a book in a synced folder
 
 Every save lands in the `.spendo` file itself, so a book can live in a Syncthing, Dropbox or iCloud folder. While Spendo writes, SQLite keeps short-lived files next to it: tell the sync tool to ignore `*.spendo-journal`, `*.spendo-wal` and `*.spendo-shm`.
