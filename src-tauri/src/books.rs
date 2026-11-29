@@ -85,17 +85,27 @@ fn connect_book(
     };
     if version > migrations::CURRENT_VERSION {
         let conn = db::connect_book_read_only(path).map_err(open_err)?;
+        log::info!(
+            "opened {} read-only: schema v{version} is newer than v{}",
+            path.display(),
+            migrations::CURRENT_VERSION
+        );
         return Ok((conn, Access::Untracked));
     }
     let access = presence.decide(path, presence_on, claim);
     if matches!(access, Access::Elsewhere(_)) {
         let conn = db::connect_book_read_only(path).map_err(open_err)?;
+        log::info!(
+            "opened {} read-only: another device holds it",
+            path.display()
+        );
         return Ok((conn, access));
     }
     let conn = db::connect_db(&path.to_path_buf()).map_err(open_err)?;
     migrations::migrate(&conn, app_data_dir)?;
     db::stamp_app_id(&conn);
     crate::init::ensure_default_roots(&conn)?;
+    log::info!("opened {}", path.display());
     Ok((conn, access))
 }
 
@@ -193,7 +203,7 @@ async fn activate_book(
         state.clear_previews().await;
     }
     if let Err(e) = db::write_last_book(&state.app_data_dir, &new_path) {
-        eprintln!("spendo: {e}");
+        log::warn!("couldn't remember the active book: {e}");
     }
     adopt_presence(state, Some(new_path), access).await?;
     Ok(OpenedBook {
@@ -419,7 +429,7 @@ pub async fn save_book_as(
     .await?;
     *db::lock(&state.db_path) = Some(new_path.clone());
     if let Err(e) = db::write_last_book(&state.app_data_dir, &new_path) {
-        eprintln!("spendo: {e}");
+        log::warn!("couldn't remember the active book: {e}");
     }
     adopt_presence(&state, Some(new_path), access).await?;
     Ok(OpenedBook {

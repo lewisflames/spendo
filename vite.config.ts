@@ -9,6 +9,11 @@ export default defineConfig({
     port: 5173,
     strictPort: true
   },
+  optimizeDeps: {
+    // Only imported from `src/hooks.client.ts`, which the dependency scan
+    // skips: found late, it would reload the page under the first e2e tests.
+    include: ['@tauri-apps/plugin-log']
+  },
   test: {
     // Pure-helper unit tests only (no component rendering): colocated
     // `*.test.ts` next to the module, Node environment.

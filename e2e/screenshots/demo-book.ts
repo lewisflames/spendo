@@ -929,6 +929,7 @@ type OffScreen =
   | 'move_import_rule'
   | 'open_attachment'
   | 'open_book'
+  | 'open_logs_folder'
   | 'post_due_schedules'
   | 'post_schedule_occurrence'
   | 'refresh_prices'

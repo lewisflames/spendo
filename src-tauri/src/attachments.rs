@@ -182,7 +182,7 @@ pub(crate) fn clear_previews(dir: &Path, grace: Duration, now: SystemTime) -> us
 pub(crate) fn clear_preview_dir(dir: &Path) {
     let removed = clear_previews(dir, PREVIEW_GRACE, SystemTime::now());
     if removed > 0 {
-        eprintln!("spendo: removed {removed} attachment preview file(s)");
+        log::info!("removed {removed} attachment preview file(s)");
     }
 }
 
@@ -197,7 +197,7 @@ fn remove_previews_for(dir: &Path, guid: &str) {
         let is_file = entry.path().symlink_metadata().is_ok_and(|m| !m.is_dir());
         if is_file && entry.file_name().to_string_lossy().starts_with(&prefix) {
             if let Err(e) = std::fs::remove_file(entry.path()) {
-                eprintln!("spendo: could not remove attachment preview: {e}");
+                log::warn!("could not remove attachment preview: {e}");
             }
         }
     }

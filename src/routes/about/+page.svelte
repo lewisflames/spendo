@@ -7,6 +7,7 @@
   import { dbSession } from '$lib/stores/db.svelte';
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import UpdateCard from '$lib/features/updates/update-card.svelte';
+  import LogsCard from '$lib/features/about/logs-card.svelte';
 
   const meta = PAGE_META.about;
 
@@ -50,4 +51,6 @@
   </Card.Root>
 
   <UpdateCard />
+
+  <LogsCard />
 </div>
