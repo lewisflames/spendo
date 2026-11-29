@@ -65,6 +65,20 @@ chmod +x Spendo_*_amd64.AppImage && ./Spendo_*_amd64.AppImage
 
 Every save lands in the `.spendo` file itself, so a book can live in a Syncthing, Dropbox or iCloud folder. While Spendo writes, SQLite keeps short-lived files next to it: tell the sync tool to ignore `*.spendo-journal`, `*.spendo-wal` and `*.spendo-shm`. Open the book on one device at a time.
 
+With Syncthing, add these lines to the folder's `.stignore` (Spendo warns when the journal line is missing):
+
+```
+(?d)*.spendo-journal
+(?d)*.spendo-wal
+(?d)*.spendo-shm
+```
+
+Dropbox, iCloud and other tools have no ignore file Spendo can read, so check their settings yourself.
+
+#### What happens if the journal syncs
+
+While a save is in progress, `<book>.spendo-journal` holds the pages it is replacing. If the sync tool copies that journal to another device and the book file arrives separately, SQLite there treats it as an unfinished save and rolls the old pages back onto a file from a different version. At best the last change is lost; at worst the book is corrupted. Ignoring the journal keeps each save on the device that made it.
+
 ## Development
 
 You need [Bun](https://bun.sh), [Rust](https://rustup.rs) and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
