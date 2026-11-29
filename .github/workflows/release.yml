@@ -84,8 +84,12 @@ jobs:
           fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
+  # The signing key lives only in the `release` environment, which needs a
+  # reviewer's approval and accepts only protected `v*` tags (docs/releasing.md),
+  # so no tag push alone can ship a signed update.
   build:
     needs: draft
+    environment: release
     permissions:
       contents: write
     strategy:
@@ -179,8 +183,10 @@ jobs:
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
             -f tag_name="$tag" -F draft=false -f make_latest=true --jq '"Published \(.html_url)"'
 
+  # The AUR key is in the same environment: a second approval before the push.
   aur:
     needs: publish
+    environment: release
     runs-on: ubuntu-latest
     permissions:
       contents: read
