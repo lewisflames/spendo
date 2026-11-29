@@ -17,11 +17,12 @@ It bumps the version in `package.json` (the single source; `tauri.conf.json` poi
 
 The tag triggers `.github/workflows/release.yml`, which:
 
-1. builds the universal macOS dmg (plus the `.app.tar.gz` updater artifact), the Linux AppImage (which self-updates) and the Linux deb;
-2. publishes a GitHub release with the bundles, signatures, the `latest.json` updater manifest and notes grouped from the `feat`/`fix`/`perf` commits since the previous tag;
-3. repackages the deb as `spendo-bin` and pushes it to the AUR.
+1. creates a draft GitHub release with notes grouped from the `feat`/`fix`/`perf` commits since the previous tag;
+2. builds the universal macOS dmg (plus the `.app.tar.gz` updater artifact), the Linux AppImage (which self-updates) and the Linux deb, and uploads them into the draft with their signatures and the `latest.json` updater manifest;
+3. checks that every platform's assets are there and `latest.json` points every platform at its bundle and signature (`scripts/check-release.ts`), then publishes the release;
+4. repackages the deb as `spendo-bin` and pushes it to the AUR.
 
-A failed build can be retried from the Actions tab (**Re-run failed jobs**) without a new tag.
+If any build fails, the release stays a draft, which only collaborators see, so neither the updater nor the download page offers a half-finished release. Retry from the Actions tab (**Re-run failed jobs**) without a new tag: the builds upload into the same draft. A new run for the same version also reuses the draft, but refuses once that version has been published.
 
 ## One-time setup
 
