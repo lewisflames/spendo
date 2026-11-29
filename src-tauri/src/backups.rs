@@ -214,8 +214,9 @@ fn prune(dir: &Path, protect: Option<&str>) -> Result<(), AppError> {
             KEEP_SAFETY
         };
         if *count > keep && protect != Some(entry.file_name.as_str()) {
-            if let Err(e) = std::fs::remove_file(dir.join(&entry.file_name)) {
-                eprintln!("spendo: could not prune backup {}: {e}", entry.file_name);
+            match std::fs::remove_file(dir.join(&entry.file_name)) {
+                Ok(()) => log::info!("pruned backup {}", entry.file_name),
+                Err(e) => log::warn!("could not prune backup {}: {e}", entry.file_name),
             }
         }
     }
@@ -247,6 +248,7 @@ fn snapshot_into(
         AppError::Io(format!("We couldn't save the backup: {e}"))
     })?;
     let byte_size = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+    log::info!("saved backup {}", target.display());
     prune(dir, protect)?;
     Ok(BackupEntry {
         file_name,
@@ -278,6 +280,7 @@ fn before_change_protecting(
         return Ok(());
     };
     snapshot_into(conn, &dir, reason, protect).map_err(|e| {
+        log::error!("{} backup failed, change refused: {e}", reason.token());
         AppError::Io(format!(
             "We couldn't take a safety backup, so nothing was changed. {e}"
         ))
@@ -319,7 +322,7 @@ fn run_daily_check(db: &Mutex<Connection>, app_data_dir: &Path) {
         daily_snapshot_inner(conn, app_data_dir)
     });
     if let Err(e) = result {
-        eprintln!("spendo: daily backup failed: {e}");
+        log::error!("daily backup failed: {e}");
     }
 }
 
@@ -442,6 +445,7 @@ fn restore_backup_inner(
     db::use_rollback_journal(conn)?;
     db::stamp_app_id(conn);
     crate::init::ensure_default_roots(conn)?;
+    log::info!("restored backup {}", source_path.display());
     get_summary(conn)
 }
 

@@ -14,6 +14,7 @@ mod fx;
 mod home;
 mod import_rules;
 mod init;
+mod logging;
 mod lots;
 mod migrations;
 mod nav;
@@ -48,11 +49,18 @@ use tauri::Manager;
 pub fn run() {
     let builder = specta_builder();
     tauri::Builder::default()
+        .plugin(logging::plugin())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
+            log::info!(
+                "Spendo {} starting on {} {}",
+                app.package_info().version,
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            );
             let app_data_dir = app
                 .path()
                 .app_data_dir()
@@ -88,7 +96,7 @@ pub fn run() {
                         (c, Some(path))
                     }
                     Err(e) => {
-                        eprintln!("spendo: remembered book unreadable, starting book-less: {e}");
+                        log::warn!("remembered book unreadable, starting book-less: {e}");
                         db::clear_last_book(&app_data_dir);
                         let c = db::open_placeholder()
                             .expect("Failed to initialize placeholder database");
@@ -96,6 +104,7 @@ pub fn run() {
                     }
                 },
                 None => {
+                    log::info!("no book to reopen, starting book-less");
                     let c =
                         db::open_placeholder().expect("Failed to initialize placeholder database");
                     (c, None)
@@ -236,6 +245,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             portfolio::fetch_realized_gains,
             export::export_realized_gains_csv,
             search::search_global,
+            logging::open_logs_folder,
         ])
         // Counts and ids are far below 2^53; they already cross IPC as numbers.
         .dangerously_cast_bigints_to_number()

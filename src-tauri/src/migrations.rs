@@ -194,7 +194,7 @@ const V3_REBUILT: &[&str] = &[
 /// logged, and the `beforeMigrate` snapshot keeps the original.
 fn strict_core_tables(tx: &Transaction) -> rusqlite::Result<()> {
     for (what, n) in upgrade_to_v3(tx)? {
-        eprintln!("spendo: schema upgrade removed or fixed {n} {what}");
+        log::warn!("schema upgrade removed or fixed {n} {what}");
     }
     Ok(())
 }
@@ -408,6 +408,10 @@ fn run_migrations(
     if version == 0 {
         ensure_v1_tables(conn)?;
     }
+    log::info!(
+        "upgrading book from schema v{} to v{target}",
+        version.max(1)
+    );
     if let Some(dir) = app_data_dir {
         backups::before_change(conn, dir, BackupReason::BeforeMigrate)?;
     }
@@ -417,11 +421,13 @@ fn run_migrations(
     let result = apply(conn, &migrations[(version.max(1) - 1) as usize..], target);
     let restore = conn.execute_batch("PRAGMA foreign_keys = ON;");
     result.map_err(|e| {
+        log::error!("book upgrade to schema v{target} failed, rolled back: {e}");
         AppError::Internal(format!(
             "We couldn't upgrade this book, so it was left as it was. {e}"
         ))
     })?;
     restore?;
+    log::info!("book upgraded to schema v{target}");
     Ok(())
 }
 

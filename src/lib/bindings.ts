@@ -195,6 +195,11 @@ export const commands = {
 	 */
 	exportRealizedGainsCsv: (input: RealizedGainsExportInput, options?: InvokeOptions) => __TAURI_INVOKE<null>("export_realized_gains_csv", { input }, options),
 	searchGlobal: (query: string, limitPerGroup: number | null, options?: InvokeOptions) => __TAURI_INVOKE<GlobalSearchResult>("search_global", { query, limitPerGroup }, options),
+	/**
+	 *  Show the folder holding the log files in the system file manager. The
+	 *  opener runs in Rust, so no capability scope is needed for the path.
+	 */
+	openLogsFolder: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_logs_folder", undefined, options),
 };
 
 /* Types */

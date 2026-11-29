@@ -133,10 +133,10 @@ fn guarded<T>(
         Ok(result) => result,
         Err(payload) => {
             let message = panic_message(payload.as_ref());
-            eprintln!("spendo: panic in {command}: {message}");
+            log::error!("panic in {command}: {message}");
             if !conn.is_autocommit() {
                 if let Err(e) = conn.execute_batch("ROLLBACK") {
-                    eprintln!("spendo: rollback after panic in {command} failed: {e}");
+                    log::error!("rollback after panic in {command} failed: {e}");
                 }
             }
             Err(AppError::Internal(format!(
@@ -656,7 +656,7 @@ pub fn use_rollback_journal(conn: &Connection) -> Result<()> {
     match conn.pragma_update_and_check(None, "journal_mode", "DELETE", |r| r.get::<_, String>(0)) {
         Ok(mode) if mode.eq_ignore_ascii_case("delete") => Ok(()),
         Ok(mode) => {
-            eprintln!("spendo: book stayed in {mode} journal mode");
+            log::warn!("book stayed in {mode} journal mode");
             Ok(())
         }
         Err(rusqlite::Error::SqliteFailure(e, _))
@@ -665,7 +665,7 @@ pub fn use_rollback_journal(conn: &Connection) -> Result<()> {
                 rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
             ) =>
         {
-            eprintln!("spendo: book is busy, it stays in WAL mode until the next open");
+            log::warn!("book is busy, it stays in WAL mode until the next open");
             Ok(())
         }
         Err(e) => Err(e),

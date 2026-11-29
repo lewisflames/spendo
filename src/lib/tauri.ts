@@ -106,6 +106,7 @@ export const {
   deleteAttachment,
   exportAttachment,
   openAttachment,
+  openLogsFolder,
   fetchReconcileInfo,
   reopenLastReconciliation,
   fetchReconcileSummaries,

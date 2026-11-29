@@ -162,7 +162,7 @@ pub(crate) fn keep_write_if_replaced(conn: &Connection) -> Result<(), AppError> 
             "{what}. Your change is in a conflict copy"
         ))),
         Err(e) => {
-            eprintln!("spendo: keeping a write to a replaced book failed: {e}");
+            log::error!("keeping a write to a replaced book failed: {e}");
             Err(AppError::BookChanged(format!(
                 "{what}, and we couldn't keep your change: {e}"
             )))

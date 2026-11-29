@@ -78,7 +78,7 @@ impl Device {
             let id = uuid::Uuid::new_v4().to_string();
             let body = serde_json::json!({ "id": id }).to_string();
             if let Err(e) = std::fs::write(&file, body) {
-                eprintln!("spendo: couldn't save this device's id: {e}");
+                log::warn!("couldn't save this device's id: {e}");
             }
             id
         });
@@ -339,7 +339,7 @@ fn write_marker(book: &Path, marker: &Marker) {
         std::fs::rename(&tmp, marker_path(book, &marker.device_id))
     })();
     if let Err(e) = result {
-        eprintln!("spendo: couldn't write this device's presence marker: {e}");
+        log::warn!("couldn't write this device's presence marker: {e}");
     }
 }
 
@@ -348,7 +348,7 @@ fn remove_marker(book: &Path, device_id: &str) {
     match std::fs::remove_file(marker_path(book, device_id)) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => eprintln!("spendo: couldn't remove this device's presence marker: {e}"),
+        Err(e) => log::warn!("couldn't remove this device's presence marker: {e}"),
     }
     std::fs::remove_dir(presence_dir(book)).ok();
 }
