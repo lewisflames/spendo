@@ -960,6 +960,7 @@ export const DEMO_BOOK: DemoBook = {
   fetch_active_book: { path: '/home/alex/Documents/Household.spendo' },
   reload_changed_book: null,
   list_sync_conflicts: [],
+  check_journal_ignore: null,
   fetch_home_data: {
     hasData: true,
     summary: {

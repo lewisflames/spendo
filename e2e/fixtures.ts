@@ -9,11 +9,12 @@ import { ZERO_UNITS } from '../src/lib/utils/units';
  */
 export type BackendMocks = { [K in keyof CommandResults]?: CommandResults[K] };
 
-/** Answers every session needs: the layout checks the book file on focus and
- * looks for sync conflict copies next to it. */
+/** Answers every session needs: the layout checks the book file on focus,
+ * looks for sync conflict copies next to it and reads its `.stignore`. */
 const DEFAULT_MOCKS: BackendMocks = {
   reload_changed_book: null,
-  list_sync_conflicts: []
+  list_sync_conflicts: [],
+  check_journal_ignore: null
 };
 
 /**

@@ -28,6 +28,7 @@ mod settings;
 mod spending;
 mod sql;
 mod sync_conflicts;
+mod sync_ignore;
 mod tags;
 mod tax;
 mod transactions;
@@ -114,6 +115,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             books::reload_changed_book,
             sync_conflicts::list_sync_conflicts,
             sync_conflicts::review_sync_conflict,
+            sync_ignore::check_journal_ignore,
             backups::fetch_backups,
             backups::create_backup,
             backups::delete_backup,

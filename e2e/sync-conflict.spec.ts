@@ -90,3 +90,28 @@ test('no conflict copy, no banner', async ({ page }) => {
   await expect(page.getByText('Net worth over time')).toBeVisible();
   await expect(page.getByText('A conflicting copy from')).toHaveCount(0);
 });
+
+const JOURNAL_WARNING = { ignoreFile: '/sync/.stignore', line: '(?d)*.spendo-journal' };
+
+test('a .stignore without the journal pattern shows the line to add', async ({ page }) => {
+  await mockBackend(page, {
+    ...BOOK,
+    list_sync_conflicts: [],
+    check_journal_ignore: JOURNAL_WARNING
+  });
+  await page.goto('/');
+
+  const banner = page.getByRole('status').filter({ hasText: 'Syncthing may sync' });
+  await expect(banner).toBeVisible();
+  await expect(banner.getByText('(?d)*.spendo-journal')).toBeVisible();
+  await banner.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(banner).toHaveCount(0);
+});
+
+test('no warning when the journal is ignored or there is no .stignore', async ({ page }) => {
+  await mockBackend(page, { ...BOOK, list_sync_conflicts: [], check_journal_ignore: null });
+  await page.goto('/');
+
+  await expect(page.getByText('Net worth over time')).toBeVisible();
+  await expect(page.getByText('Syncthing may sync')).toHaveCount(0);
+});
