@@ -173,3 +173,102 @@ test('a remembered description fills its payee, which is saved', async ({ page }
     )
     .toBe('Auvasa');
 });
+
+const split = (
+  guid: string,
+  accountGuid: string,
+  accountName: string,
+  amount: number,
+  reconcileState: string
+) => ({
+  guid,
+  accountGuid,
+  accountName,
+  amount,
+  quantity: amount,
+  commodity: 'EUR',
+  memo: null,
+  reconciled: reconcileState === 'y',
+  reconcileState,
+  accountDescription: null,
+  accountCode: null
+});
+
+/** A transaction whose bank side a statement reconciled. */
+const RECONCILED_TX = {
+  guid: 'tx-1',
+  postDate: '2024-03-01',
+  description: 'Weekly shop',
+  num: null,
+  notes: null,
+  totalAmount: 42.1,
+  attachmentCount: 0,
+  tags: [],
+  payee: null,
+  splits: [
+    split('s-bank', 'bank', 'Bank', -42.1, 'y'),
+    split('s-food', 'food', 'Groceries', 42.1, 'n')
+  ]
+};
+
+type UpdateCall = {
+  cmd: string;
+  args: {
+    input: { description: string | null; unreconcile?: boolean; splits: { guid?: string }[] };
+  };
+};
+
+async function openReconciledEdit(page: Page) {
+  await mockBackend(page, {
+    ...OPEN_BOOK,
+    fetch_transaction: { transaction: RECONCILED_TX, prevGuid: null, nextGuid: null },
+    update_transaction: null
+  });
+  await page.addInitScript(() => {
+    type Invoke = (cmd: string, args: unknown) => Promise<unknown>;
+    const internals = (window as unknown as Record<string, { invoke: Invoke }>).__TAURI_INTERNALS__;
+    const invoke = internals.invoke;
+    const calls: { cmd: string; args: unknown }[] = [];
+    Object.assign(window, { __calls: calls });
+    internals.invoke = (cmd: string, args: unknown) => {
+      calls.push({ cmd, args });
+      return invoke(cmd, args);
+    };
+  });
+  await page.goto('/transactions/tx-1/edit');
+  await expect(page.getByRole('heading', { name: 'Edit transaction' })).toBeVisible();
+}
+
+const updateCall = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { __calls: UpdateCall[] }).__calls.find(
+      (c) => c.cmd === 'update_transaction'
+    )
+  );
+
+test('renaming a reconciled transaction saves without asking to unreconcile', async ({ page }) => {
+  await openReconciledEdit(page);
+  await page.getByRole('combobox', { name: 'Description' }).fill('Corner shop');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+
+  await expect
+    .poll(async () => (await updateCall(page))?.args.input.description)
+    .toBe('Corner shop');
+  const call = await updateCall(page);
+  expect(call?.args.input.unreconcile).toBe(false);
+  expect(call?.args.input.splits.map((s) => s.guid)).toEqual(['s-bank', 's-food']);
+  await expect(page.getByRole('heading', { name: 'Save and unreconcile?' })).toHaveCount(0);
+});
+
+test('changing a reconciled split amount asks to unreconcile first', async ({ page }) => {
+  await openReconciledEdit(page);
+  await page.getByRole('textbox', { name: /Bank amount/ }).fill('-40');
+  await page.getByRole('textbox', { name: /Groceries amount/ }).fill('40');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+
+  const dialog = page.getByRole('dialog', { name: 'Save and unreconcile?' });
+  await expect(dialog).toContainText('1 cleared or reconciled split');
+  expect(await updateCall(page)).toBeUndefined();
+  await dialog.getByRole('button', { name: 'Save anyway' }).click();
+  await expect.poll(async () => (await updateCall(page))?.args.input.unreconcile).toBe(true);
+});

@@ -130,7 +130,8 @@
     const idx = splits.findIndex((s) => s.key === key);
     if (idx < 0) return;
     const src = splits[idx];
-    const copy: SplitDraft = { ...src, key: makeKey() };
+    // A copy is a new split, not a second edit of the stored one.
+    const copy: SplitDraft = { ...src, key: makeKey(), guid: undefined };
     splits = [...splits.slice(0, idx + 1), copy, ...splits.slice(idx + 1)];
   }
 
