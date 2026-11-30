@@ -7,6 +7,7 @@ use tauri::State;
 use crate::db::{run_blocking, AppState};
 use crate::fx;
 use crate::tree;
+use crate::units::{Units, VALUE_UNITS};
 use crate::utils;
 
 #[derive(Debug, Serialize, specta::Type)]
@@ -17,8 +18,8 @@ pub struct ProfitLossRow {
     pub account_description: Option<String>,
     pub account_code: Option<String>,
     pub indent: i32,
-    pub current_amount: f64,
-    pub previous_amount: f64,
+    pub current_amount: Units,
+    pub previous_amount: Units,
     pub change_pct: Option<f64>,
 }
 
@@ -32,14 +33,14 @@ pub struct ProfitLossReport {
     pub report_currency: String,
     pub income_rows: Vec<ProfitLossRow>,
     pub income_root_guid: Option<String>,
-    pub total_income: f64,
-    pub total_income_prev: f64,
+    pub total_income: Units,
+    pub total_income_prev: Units,
     pub expense_rows: Vec<ProfitLossRow>,
     pub expense_root_guid: Option<String>,
-    pub total_expenses: f64,
-    pub total_expenses_prev: f64,
-    pub net_income: f64,
-    pub net_income_prev: f64,
+    pub total_expenses: Units,
+    pub total_expenses_prev: Units,
+    pub net_income: Units,
+    pub net_income_prev: Units,
     pub net_income_change_pct: Option<f64>,
     pub missing_fx: Vec<String>,
 }
@@ -52,7 +53,7 @@ struct RawAccountBalance {
     account_type: String,
     parent_guid: Option<String>,
     placeholder: bool,
-    balance: f64,
+    balance: Units,
 }
 
 pub(crate) struct AccountMeta {
@@ -154,7 +155,7 @@ fn augment_pnl_rows(
                             account_type: m.account_type.clone(),
                             parent_guid: m.parent_guid.clone(),
                             placeholder: m.placeholder,
-                            balance: 0.0,
+                            balance: Units::ZERO,
                         },
                     );
                 }
@@ -207,7 +208,7 @@ pub(crate) struct MonthlyBucket {
     placeholder: bool,
     commodity: Option<String>,
     month: String,
-    raw: f64,
+    raw: Units,
 }
 
 /// Per-account activity per calendar month within `[date_from, date_to]`
@@ -219,7 +220,7 @@ pub(crate) fn fetch_monthly_buckets(
     date_from: &str,
     date_to: &str,
 ) -> Result<Vec<MonthlyBucket>, AppError> {
-    let amount = utils::signed_amount_expr(utils::RAW_AMOUNT, "a.account_type");
+    let amount = utils::signed_amount_expr(VALUE_UNITS, "a.account_type");
     let visible_now = utils::VISIBLE_NOW_EXPR;
     let mut stmt = conn.prepare(&format!(
         "SELECT a.guid, a.name, a.description, a.code, a.account_type, a.parent_guid,
@@ -266,7 +267,7 @@ pub(crate) struct ConvertedBucket {
     placeholder: bool,
     commodity: Option<String>,
     pub(crate) month: String,
-    pub(crate) amount: f64,
+    pub(crate) amount: Units,
 }
 
 /// Convert buckets at month-end rates via a single `FxHistory` load (one rate
@@ -283,7 +284,7 @@ pub(crate) fn convert_buckets(
     let mut maps: HashMap<String, HashMap<String, f64>> = HashMap::new();
     let mut out = Vec::with_capacity(buckets.len());
     for b in buckets {
-        if b.raw == 0.0 {
+        if b.raw.is_zero() {
             continue;
         }
         if !maps.contains_key(&b.month) {
@@ -292,7 +293,7 @@ pub(crate) fn convert_buckets(
         }
         let fx_at = &maps[&b.month];
         let amount = match b.commodity.as_deref() {
-            Some(m) => fx::convert_tracked(b.raw, m, &report, fx_at, Some(&mut missing)),
+            Some(m) => fx::convert_units_tracked(b.raw, m, &report, fx_at, Some(&mut missing)),
             None => b.raw,
         };
         out.push(ConvertedBucket {
@@ -323,7 +324,7 @@ fn roll_up_buckets(buckets: &[ConvertedBucket]) -> Vec<RawAccountBalance> {
         account_type: &'a str,
         parent_guid: Option<&'a str>,
         placeholder: bool,
-        total: f64,
+        total: Units,
     }
     let mut map: HashMap<&str, Acc> = HashMap::new();
     for b in buckets {
@@ -334,7 +335,7 @@ fn roll_up_buckets(buckets: &[ConvertedBucket]) -> Vec<RawAccountBalance> {
             account_type: b.account_type.as_str(),
             parent_guid: b.parent_guid.as_deref(),
             placeholder: b.placeholder,
-            total: 0.0,
+            total: Units::ZERO,
         });
         entry.total += b.amount;
     }
@@ -361,14 +362,14 @@ fn walk_tree<T>(
     guid: &str,
     indent: i32,
     result: &mut Vec<T>,
-    push_row: &impl Fn(&RawAccountBalance, i32, f64) -> T,
+    push_row: &impl Fn(&RawAccountBalance, i32, Units) -> T,
     visited: &mut HashSet<String>,
-) -> f64 {
+) -> Units {
     if !visited.insert(guid.to_string()) {
-        return 0.0;
+        return Units::ZERO;
     }
     let Some(r) = rows_by_guid.get(guid) else {
-        return 0.0;
+        return Units::ZERO;
     };
     // Pre-order: parents precede children so the frontend can rebuild the
     // tree in one forward pass (`report-tree.ts:buildTree` contract). Children
@@ -397,7 +398,7 @@ fn walk_tree<T>(
 fn build_tree<R>(
     rows: &[RawAccountBalance],
     account_types: &[&str],
-    push_row: impl Fn(&RawAccountBalance, i32, f64) -> R,
+    push_row: impl Fn(&RawAccountBalance, i32, Units) -> R,
 ) -> Vec<R> {
     let index = build_tree_adjacency(rows, account_types);
     let rows_by_guid: HashMap<&str, &RawAccountBalance> =
@@ -420,11 +421,12 @@ fn build_tree<R>(
 
 /// Percent change for P&L rows. `None` when both periods are zero; a new
 /// account with no prior balance reports 100% (matches the frontend
-/// `changePct` in `pnl-utils.ts` — keep the two in sync).
-pub(crate) fn pnl_change_pct(current: f64, previous: f64) -> Option<f64> {
-    if previous != 0.0 {
-        Some((current - previous) / previous * 100.0)
-    } else if current != 0.0 {
+/// `changePct` in `pnl-utils.ts` — keep the two in sync). A ratio is
+/// display-only, so it may be a float.
+pub(crate) fn pnl_change_pct(current: Units, previous: Units) -> Option<f64> {
+    if !previous.is_zero() {
+        Some((current - previous).percent_of(previous))
+    } else if !current.is_zero() {
         Some(100.0)
     } else {
         None
@@ -482,8 +484,8 @@ pub(crate) fn resolve_pnl_prev_window(
     })
 }
 
-fn merge_prev_amount(mut r: ProfitLossRow, prev_map: &HashMap<String, f64>) -> ProfitLossRow {
-    r.previous_amount = *prev_map.get(&r.account_guid).unwrap_or(&0.0);
+fn merge_prev_amount(mut r: ProfitLossRow, prev_map: &HashMap<String, Units>) -> ProfitLossRow {
+    r.previous_amount = prev_map.get(&r.account_guid).copied().unwrap_or_default();
     r.change_pct = pnl_change_pct(r.current_amount, r.previous_amount);
     r
 }
@@ -493,7 +495,7 @@ fn merge_pnl_prev_amounts(
     current_rows: Vec<ProfitLossRow>,
     prev_rows: &[ProfitLossRow],
 ) -> Vec<ProfitLossRow> {
-    let mut prev_map: HashMap<String, f64> = HashMap::new();
+    let mut prev_map: HashMap<String, Units> = HashMap::new();
     for r in prev_rows {
         prev_map.insert(r.account_guid.clone(), r.current_amount);
     }
@@ -521,7 +523,7 @@ pub(crate) fn fetch_pnl_report_inner(
     }
     let current = fetch_pnl_window(conn, &date_from, &date_to)?;
 
-    let push_pnl = |r: &RawAccountBalance, indent: i32, total: f64| -> ProfitLossRow {
+    let push_pnl = |r: &RawAccountBalance, indent: i32, total: Units| -> ProfitLossRow {
         ProfitLossRow {
             account_guid: r.guid.clone(),
             account_name: r.name.clone(),
@@ -529,7 +531,7 @@ pub(crate) fn fetch_pnl_report_inner(
             account_code: r.code.clone(),
             indent,
             current_amount: total,
-            previous_amount: 0.0,
+            previous_amount: Units::ZERO,
             change_pct: None,
         }
     };
@@ -552,12 +554,12 @@ pub(crate) fn fetch_pnl_report_inner(
     let income_rows = build_tree(&current_rows, &["INCOME"], push_pnl);
     let expense_rows = build_tree(&current_rows, &["EXPENSE"], push_pnl);
 
-    let income_total: f64 = income_rows
+    let income_total: Units = income_rows
         .iter()
         .filter(|r| r.indent == 0)
         .map(|r| r.current_amount)
         .sum();
-    let expense_total: f64 = expense_rows
+    let expense_total: Units = expense_rows
         .iter()
         .filter(|r| r.indent == 0)
         .map(|r| r.current_amount)
@@ -593,12 +595,12 @@ pub(crate) fn fetch_pnl_report_inner(
     let income_rows = merge_pnl_prev_amounts(income_rows, &prev_income_rows);
     let expense_rows = merge_pnl_prev_amounts(expense_rows, &prev_expense_rows);
 
-    let income_prev_total: f64 = income_rows
+    let income_prev_total: Units = income_rows
         .iter()
         .filter(|r| r.indent == 0)
         .map(|r| r.previous_amount)
         .sum();
-    let expense_prev_total: f64 = expense_rows
+    let expense_prev_total: Units = expense_rows
         .iter()
         .filter(|r| r.indent == 0)
         .map(|r| r.previous_amount)
@@ -640,8 +642,8 @@ pub(crate) fn fetch_pnl_report_inner(
 #[serde(rename_all = "camelCase")]
 pub struct PnlTrendPoint {
     pub month: String,
-    pub income: f64,
-    pub expenses: f64,
+    pub income: Units,
+    pub expenses: Units,
 }
 
 /// Monthly income/expense totals over `[date_from, date_to]` for the P&L
@@ -662,7 +664,7 @@ fn fetch_pnl_trend_inner(
     }
     let buckets = fetch_monthly_buckets(conn, &date_from, &date_to)?;
     let (converted, _, _) = convert_buckets(conn, &buckets)?;
-    let mut per_month: HashMap<String, (f64, f64)> = HashMap::new();
+    let mut per_month: HashMap<String, (Units, Units)> = HashMap::new();
     for b in &converted {
         if b.account_type == "INCOME" {
             per_month.entry(b.month.clone()).or_default().0 += b.amount;
@@ -675,7 +677,7 @@ fn fetch_pnl_trend_inner(
     let mut points = Vec::with_capacity((end - start + 1).max(0) as usize);
     for m in start..=end {
         let month = utils::format_month(m);
-        let (income, expenses) = per_month.get(&month).copied().unwrap_or((0.0, 0.0));
+        let (income, expenses) = per_month.get(&month).copied().unwrap_or_default();
         points.push(PnlTrendPoint {
             month,
             income,
@@ -722,6 +724,13 @@ pub async fn fetch_pnl_trend(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::units::Units;
+
+    /// Exact units for a decimal literal.
+    fn u(text: &str) -> Units {
+        Units::parse_decimal(text).unwrap()
+    }
     use crate::db::init_db;
     use rusqlite::params;
 
@@ -879,13 +888,13 @@ mod tests {
             Some("2023-12-31"),
         )
         .unwrap();
-        assert_eq!(report.total_income, 2150.0);
+        assert_eq!(report.total_income, u("2150"));
         let consult = report
             .income_rows
             .iter()
             .find(|r| r.account_name == "Consulting")
             .expect("consulting line");
-        assert_eq!(consult.current_amount, 150.0);
+        assert_eq!(consult.current_amount, u("150"));
         assert!(report.missing_fx.is_empty());
     }
 
@@ -895,12 +904,12 @@ mod tests {
         let points = fetch_pnl_trend_inner(&conn, "2024-01-01", "2024-03-31").unwrap();
         assert_eq!(points.len(), 3);
         assert_eq!(points[0].month, "2024-01");
-        assert_eq!(points[0].income, 0.0);
-        assert_eq!(points[0].expenses, 0.0);
+        assert_eq!(points[0].income, u("0"));
+        assert_eq!(points[0].expenses, u("0"));
         assert_eq!(points[1].month, "2024-02");
-        assert_eq!(points[1].income, 2000.0);
+        assert_eq!(points[1].income, u("2000"));
         assert_eq!(points[2].month, "2024-03");
-        assert_eq!(points[2].expenses, 500.0);
+        assert_eq!(points[2].expenses, u("500"));
     }
 
     #[test]
@@ -911,10 +920,10 @@ mod tests {
 
     #[test]
     fn pnl_change_pct_matches_frontend_convention() {
-        assert_eq!(pnl_change_pct(150.0, 100.0), Some(50.0));
-        assert_eq!(pnl_change_pct(0.0, 0.0), None);
+        assert_eq!(pnl_change_pct(u("150"), u("100")), Some(50.0));
+        assert_eq!(pnl_change_pct(Units::ZERO, Units::ZERO), None);
         // New account with no prior balance reports 100%.
-        assert_eq!(pnl_change_pct(200.0, 0.0), Some(100.0));
+        assert_eq!(pnl_change_pct(u("200"), Units::ZERO), Some(100.0));
     }
 
     #[test]
@@ -929,16 +938,16 @@ mod tests {
         )
         .unwrap();
         // Salary 2000 in Feb, rent 500 in Mar; January has neither.
-        assert_eq!(report.total_income, 2000.0);
-        assert_eq!(report.total_expenses, 500.0);
-        assert_eq!(report.net_income, 1500.0);
-        assert_eq!(report.total_income_prev, 0.0);
-        assert_eq!(report.total_expenses_prev, 0.0);
-        assert_eq!(report.net_income_prev, 0.0);
+        assert_eq!(report.total_income, u("2000"));
+        assert_eq!(report.total_expenses, u("500"));
+        assert_eq!(report.net_income, u("1500"));
+        assert_eq!(report.total_income_prev, u("0"));
+        assert_eq!(report.total_expenses_prev, u("0"));
+        assert_eq!(report.net_income_prev, u("0"));
         assert_eq!(report.net_income_change_pct, Some(100.0));
         assert_eq!(report.income_rows.len(), 1);
-        assert_eq!(report.income_rows[0].current_amount, 2000.0);
-        assert_eq!(report.income_rows[0].previous_amount, 0.0);
+        assert_eq!(report.income_rows[0].current_amount, u("2000"));
+        assert_eq!(report.income_rows[0].previous_amount, u("0"));
         assert_eq!(report.income_rows[0].change_pct, Some(100.0));
         assert_eq!(report.expense_rows[0].change_pct, Some(100.0));
         assert_eq!(report.report_currency, "EUR");
@@ -1042,23 +1051,219 @@ mod tests {
         assert_eq!(report.income_rows.len(), 3);
         assert_eq!(report.income_rows[0].account_name, "Wages");
         assert_eq!(report.income_rows[0].indent, 0);
-        assert_eq!(report.income_rows[0].current_amount, 2000.0);
-        assert_eq!(report.income_rows[0].previous_amount, 500.0);
+        assert_eq!(report.income_rows[0].current_amount, u("2000"));
+        assert_eq!(report.income_rows[0].previous_amount, u("500"));
         // Name-sorted children: Bonus before Salary.
         assert_eq!(report.income_rows[1].account_name, "Bonus");
         assert_eq!(report.income_rows[1].indent, 1);
-        assert_eq!(report.income_rows[1].current_amount, 0.0);
-        assert_eq!(report.income_rows[1].previous_amount, 500.0);
+        assert_eq!(report.income_rows[1].current_amount, u("0"));
+        assert_eq!(report.income_rows[1].previous_amount, u("500"));
         assert_eq!(report.income_rows[2].account_name, "Salary");
         assert_eq!(report.income_rows[2].indent, 1);
-        assert_eq!(report.income_rows[2].current_amount, 2000.0);
-        assert_eq!(report.income_rows[2].previous_amount, 0.0);
-        assert_eq!(report.total_income, 2000.0);
-        assert_eq!(report.total_income_prev, 500.0);
+        assert_eq!(report.income_rows[2].current_amount, u("2000"));
+        assert_eq!(report.income_rows[2].previous_amount, u("0"));
+        assert_eq!(report.total_income, u("2000"));
+        assert_eq!(report.total_income_prev, u("500"));
         // Zero-only branches stay hidden.
         assert!(report
             .income_rows
             .iter()
             .all(|r| r.account_name != "Other Leaf" && r.account_name != "Other Top"));
+    }
+
+    /// Insert one transaction from `(account, value_num, value_denom)` splits.
+    fn insert_tx(conn: &Connection, guid: &str, date: &str, splits: &[(&str, i64, i64)]) {
+        conn.execute(
+            "INSERT INTO transactions (guid, post_date) VALUES (?1, ?2)",
+            params![guid, date],
+        )
+        .unwrap();
+        for (i, (account, num, denom)) in splits.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?4, ?5)",
+                params![format!("{guid}-{i}"), guid, account, num, denom],
+            )
+            .unwrap();
+        }
+    }
+
+    /// A EUR book whose amounts don't add up in floats: a salary of
+    /// 1,234.57 and groceries of 0.10, 0.20, 0.70 and 19.99 every month, plus
+    /// a quarterly fee imported as 1000/3 (rounded per split, the way account
+    /// balances read it). December 2023 seeds the opening balances.
+    fn setup_awkward_book() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO commodities (guid, mnemonic, namespace) VALUES ('c-eur', 'EUR', 'CURRENCY');
+             INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid) VALUES
+               ('root', 'Root', 'ROOT', NULL, 0, 'c-eur'),
+               ('checking', 'Checking', 'BANK', 'root', 0, 'c-eur'),
+               ('salary', 'Salary', 'INCOME', 'root', 0, 'c-eur'),
+               ('expenses', 'Expenses', 'EXPENSE', 'root', 1, 'c-eur'),
+               ('food', 'Food', 'EXPENSE', 'expenses', 0, 'c-eur'),
+               ('fees', 'Fees', 'EXPENSE', 'expenses', 0, 'c-eur');",
+        )
+        .unwrap();
+        let months = std::iter::once((2023, 12)).chain((1..=12).map(|m| (2024, m)));
+        for (year, month) in months {
+            let day = |d: u32| format!("{year:04}-{month:02}-{d:02}");
+            let tag = format!("{year}{month:02}");
+            insert_tx(
+                &conn,
+                &format!("pay-{tag}"),
+                &day(25),
+                &[("checking", 123_457, 100), ("salary", -123_457, 100)],
+            );
+            for (i, cents) in [10i64, 20, 70, 1_999].into_iter().enumerate() {
+                insert_tx(
+                    &conn,
+                    &format!("food-{tag}-{i}"),
+                    &day(3 + i as u32),
+                    &[("food", cents, 100), ("checking", -cents, 100)],
+                );
+            }
+            if month % 3 == 0 {
+                insert_tx(
+                    &conn,
+                    &format!("fee-{tag}"),
+                    &day(28),
+                    &[("fees", 1_000, 3), ("checking", -1_000, 3)],
+                );
+            }
+        }
+        conn
+    }
+
+    fn row_amounts(report: &ProfitLossReport) -> HashMap<String, Units> {
+        report
+            .income_rows
+            .iter()
+            .chain(&report.expense_rows)
+            .map(|r| (r.account_guid.clone(), r.current_amount))
+            .collect()
+    }
+
+    /// Account → balance over the whole valued tree.
+    fn balances(result: &crate::accounts::AccountsResult) -> HashMap<String, Units> {
+        fn walk(nodes: &[crate::accounts::AccountNode], out: &mut HashMap<String, Units>) {
+            for n in nodes {
+                out.insert(n.guid.clone(), n.balance);
+                walk(&n.children, out);
+            }
+        }
+        let mut out = HashMap::new();
+        walk(&result.trees, &mut out);
+        out
+    }
+
+    #[test]
+    fn a_years_pnl_equals_the_sum_of_its_months_exactly() {
+        let conn = setup_awkward_book();
+        // A USD expense converted at two different month-end rates: each
+        // month converts on its own, so the months still add up to the year.
+        conn.execute_batch(
+            "INSERT INTO commodities (guid, mnemonic, namespace) VALUES ('c-usd', 'USD', 'CURRENCY');
+             INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('travel', 'Travel', 'EXPENSE', 'expenses', 0, 'c-usd');
+             INSERT INTO prices (guid, commodity_guid, currency_guid, value_num, value_denom, date) VALUES
+               ('p-usd-feb', 'c-usd', 'c-eur', 9137, 10000, '2024-02-29'),
+               ('p-usd-jul', 'c-usd', 'c-eur', 9241, 10000, '2024-07-31');",
+        )
+        .unwrap();
+        for (tag, date) in [("feb", "2024-02-11"), ("jul", "2024-07-11")] {
+            insert_tx(
+                &conn,
+                &format!("trip-{tag}"),
+                date,
+                &[("travel", 3_333, 100), ("checking", -3_333, 100)],
+            );
+        }
+
+        let year = fetch_pnl_report_inner(&conn, "2024-01-01", "2024-12-31", None, None).unwrap();
+        let mut income = Units::ZERO;
+        let mut expenses = Units::ZERO;
+        let mut rows: HashMap<String, Units> = HashMap::new();
+        for month in 1..=12 {
+            let ym = format!("2024-{month:02}");
+            let (from, to) = (format!("{ym}-01"), utils::month_end(&ym).unwrap());
+            let r = fetch_pnl_report_inner(&conn, &from, &to, None, None).unwrap();
+            income += r.total_income;
+            expenses += r.total_expenses;
+            for (guid, amount) in row_amounts(&r) {
+                *rows.entry(guid).or_default() += amount;
+            }
+        }
+        assert_eq!(year.total_income, income);
+        assert_eq!(year.total_expenses, expenses);
+        assert_eq!(year.net_income, income - expenses);
+        assert_eq!(row_amounts(&year), rows);
+        assert_eq!(year.total_income, u("14814.84"));
+        // 33.33 USD at 0.9137 and at 0.9241, each rounded to the unit.
+        assert_eq!(rows["travel"], u("30.4536") + u("30.8003"));
+
+        let trend = fetch_pnl_trend_inner(&conn, "2024-01-01", "2024-12-31").unwrap();
+        assert_eq!(trend.iter().map(|p| p.income).sum::<Units>(), income);
+        assert_eq!(trend.iter().map(|p| p.expenses).sum::<Units>(), expenses);
+    }
+
+    #[test]
+    fn same_currency_totals_equal_account_balance_changes() {
+        let conn = setup_awkward_book();
+        let pnl = fetch_pnl_report_inner(&conn, "2024-01-01", "2024-12-31", None, None).unwrap();
+        let before = crate::accounts::accounts_as_of(&conn, Some("2023-12-31")).unwrap();
+        let after = crate::accounts::accounts_as_of(&conn, Some("2024-12-31")).unwrap();
+        let (b, a) = (balances(&before), balances(&after));
+        let change = |guid: &str| a[guid] - b[guid];
+        let rows = row_amounts(&pnl);
+        for leaf in ["salary", "food", "fees"] {
+            assert_eq!(rows[leaf], change(leaf), "{leaf}");
+        }
+        // Four 1000/3 fees, each read as 333.3333 like the account balance.
+        assert_eq!(rows["fees"], u("1333.3332"));
+        let type_change =
+            |t: &str| after.by_type[t].total_balance - before.by_type[t].total_balance;
+        assert_eq!(pnl.total_income, type_change("INCOME"));
+        assert_eq!(pnl.total_expenses, type_change("EXPENSE"));
+        assert_eq!(
+            pnl.net_income,
+            after.retained_earnings - before.retained_earnings
+        );
+        // Every flow goes through checking.
+        assert_eq!(pnl.net_income, change("checking"));
+    }
+
+    #[test]
+    fn spending_and_tax_match_the_cash_flow_report_to_the_unit() {
+        let conn = setup_awkward_book();
+        conn.execute_batch(
+            "INSERT INTO tax_roles (account_guid, role) VALUES
+               ('salary', 'employment_income'), ('fees', 'social_contributions');",
+        )
+        .unwrap();
+        let pnl = fetch_pnl_report_inner(&conn, "2024-01-01", "2024-12-31", None, None).unwrap();
+        let rows = row_amounts(&pnl);
+
+        let spending = crate::spending::fetch_spending_report_inner(
+            &conn,
+            &crate::spending::SpendingInput {
+                date_from: "2024-01-01".into(),
+                date_to: "2024-12-31".into(),
+                prev_date_from: None,
+                prev_date_to: None,
+                parent_guid: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(spending.total, pnl.total_expenses);
+        for c in &spending.categories {
+            assert_eq!(c.total, rows[&c.account_guid], "{}", c.account_name);
+            assert_eq!(c.monthly.iter().sum::<Units>(), c.total);
+        }
+
+        let tax = crate::tax::fetch_tax_summary_inner(&conn, 2024).unwrap();
+        assert_eq!(tax.employment_income.total, rows["salary"]);
+        assert_eq!(tax.social_contributions.total, rows["fees"]);
     }
 }

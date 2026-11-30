@@ -85,7 +85,7 @@
               </a>
             </div>
           </Table.Cell>
-          <Table.Cell class="py-2.5 text-right"><Amount value={line.amount} /></Table.Cell>
+          <Table.Cell class="py-2.5 text-right"><Amount units={line.amount} /></Table.Cell>
         </NavRow>
         <!-- eslint-enable svelte/no-navigation-without-resolve -->
       {:else}

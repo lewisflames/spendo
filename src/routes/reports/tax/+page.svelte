@@ -33,6 +33,7 @@
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { useUrlParams, yearParam } from '$lib/hooks/use-url-params.svelte';
   import { formatAllocPct, formatSessionCurrency as fmt, plural } from '$lib/utils/format.svelte';
+  import { fromUnits } from '$lib/utils/units';
 
   const meta = PAGE_META.tax;
   const thisYear = new Date().getFullYear();
@@ -158,12 +159,12 @@
           {/if}
 
           <div class="grid grid-cols-1 gap-6 @xl:grid-cols-2 @4xl:grid-cols-4">
-            <KpiCard title="Gross income" value={fmt(s.grossIncome)}>
+            <KpiCard title="Gross income" value={fmt(fromUnits(s.grossIncome))}>
               {#snippet icon()}
                 <Wallet aria-hidden="true" class="size-4 text-muted-foreground" />
               {/snippet}
             </KpiCard>
-            <KpiCard title="Income tax" value={fmt(s.incomeTax)}>
+            <KpiCard title="Income tax" value={fmt(fromUnits(s.incomeTax))}>
               {#snippet icon()}
                 <Landmark aria-hidden="true" class="size-4 text-muted-foreground" />
               {/snippet}
@@ -182,7 +183,7 @@
                 ? s.isPartial
                   ? 'Not filed yet'
                   : 'None'
-                : fmt(Math.abs(s.settlement.total))}
+                : fmt(Math.abs(fromUnits(s.settlement.total)))}
             >
               {#snippet icon()}
                 <ReceiptText aria-hidden="true" class="size-4 text-muted-foreground" />
@@ -202,7 +203,7 @@
               {#if s.exempt.lines.length > 0}
                 <p class="px-1 text-xs text-muted-foreground">
                   Left out as exempt: {s.exempt.lines.map((l) => l.accountName).join(', ')}
-                  ({fmt(s.exempt.total)}).
+                  ({fmt(fromUnits(s.exempt.total))}).
                 </p>
               {/if}
             </div>

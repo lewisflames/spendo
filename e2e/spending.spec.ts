@@ -1,3 +1,4 @@
+import { sumUnits, toUnits, ZERO_UNITS } from '../src/lib/utils/units';
 import { expect, mockBackend, test, type BackendMocks } from './fixtures';
 
 const BASE: BackendMocks = {
@@ -27,9 +28,9 @@ const category = (
   accountName,
   hasChildren: false,
   ownSplits: false,
-  monthly,
-  total: monthly.reduce((a, b) => a + b, 0),
-  previousTotal: 0,
+  monthly: monthly.map(toUnits),
+  total: sumUnits(monthly.map(toUnits)),
+  previousTotal: ZERO_UNITS,
   changePct: 100,
   ...extra
 });
@@ -44,10 +45,14 @@ const report = (overrides: Record<string, unknown> = {}) => ({
   months: ['2024-01', '2024-02'],
   categories: [
     category('rent', 'Rent', [800, 0]),
-    category('food', 'Food', [120, 30], { hasChildren: true, previousTotal: 90, changePct: 66.7 })
+    category('food', 'Food', [120, 30], {
+      hasChildren: true,
+      previousTotal: toUnits(90),
+      changePct: 66.7
+    })
   ],
-  total: 950,
-  totalPrev: 90,
+  total: toUnits(950),
+  totalPrev: toUnits(90),
   changePct: 955.6,
   missingFx: [],
   ...overrides
@@ -80,7 +85,7 @@ test('titles a drilled-down level after its category with a way back up', async 
         category('groceries', 'Groceries', [120, -20]),
         category('food', 'Food', [0, 10], { ownSplits: true })
       ],
-      total: 110
+      total: toUnits(110)
     })
   });
   await page.goto('/reports/spending?category=food&from=2024-01-01&to=2024-02-29');
@@ -95,7 +100,12 @@ test('titles a drilled-down level after its category with a way back up', async 
 test('shows an empty state when nothing was spent', async ({ page }) => {
   await mockBackend(page, {
     ...BASE,
-    fetch_spending_report: report({ categories: [], total: 0, totalPrev: 0, changePct: null })
+    fetch_spending_report: report({
+      categories: [],
+      total: ZERO_UNITS,
+      totalPrev: ZERO_UNITS,
+      changePct: null
+    })
   });
   await page.goto('/reports/spending?from=2024-01-01&to=2024-02-29');
 

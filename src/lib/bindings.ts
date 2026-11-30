@@ -750,7 +750,7 @@ export type DeductibleTotals = {
 	tagGuid: string,
 	tagName: string,
 	/**  Expense splits of the year's tagged transactions. */
-	total: number,
+	total: number & { readonly __brand: "Units" },
 	transactions: number,
 };
 
@@ -1071,8 +1071,8 @@ export type PnlPeriodId = "this_month" | "this_quarter" | "this_year" | "last_12
 
 export type PnlTrendPoint = {
 	month: string,
-	income: number,
-	expenses: number,
+	income: number & { readonly __brand: "Units" },
+	expenses: number & { readonly __brand: "Units" },
 };
 
 export type PortfolioData = {
@@ -1162,14 +1162,14 @@ export type ProfitLossReport = {
 	reportCurrency: string,
 	incomeRows: ProfitLossRow[],
 	incomeRootGuid: string | null,
-	totalIncome: number,
-	totalIncomePrev: number,
+	totalIncome: number & { readonly __brand: "Units" },
+	totalIncomePrev: number & { readonly __brand: "Units" },
 	expenseRows: ProfitLossRow[],
 	expenseRootGuid: string | null,
-	totalExpenses: number,
-	totalExpensesPrev: number,
-	netIncome: number,
-	netIncomePrev: number,
+	totalExpenses: number & { readonly __brand: "Units" },
+	totalExpensesPrev: number & { readonly __brand: "Units" },
+	netIncome: number & { readonly __brand: "Units" },
+	netIncomePrev: number & { readonly __brand: "Units" },
 	netIncomeChangePct: number | null,
 	missingFx: string[],
 };
@@ -1180,8 +1180,8 @@ export type ProfitLossRow = {
 	accountDescription: string | null,
 	accountCode: string | null,
 	indent: number,
-	currentAmount: number,
-	previousAmount: number,
+	currentAmount: number & { readonly __brand: "Units" },
+	previousAmount: number & { readonly __brand: "Units" },
 	changePct: number | null,
 };
 
@@ -1224,9 +1224,9 @@ export type RealizedGainsReport = {
 };
 
 export type RealizedTotals = {
-	gains: number,
-	losses: number,
-	net: number,
+	gains: number & { readonly __brand: "Units" },
+	losses: number & { readonly __brand: "Units" },
+	net: number & { readonly __brand: "Units" },
 	/**  Lots consumed by sales in the year. */
 	disposals: number,
 };
@@ -1427,9 +1427,9 @@ export type SpendingCategory = {
 	/**  The parent's own splits, shown beside its children. */
 	ownSplits: boolean,
 	/**  One amount per entry of `SpendingReport::months`. */
-	monthly: number[],
-	total: number,
-	previousTotal: number,
+	monthly: (number & { readonly __brand: "Units" })[],
+	total: number & { readonly __brand: "Units" },
+	previousTotal: number & { readonly __brand: "Units" },
 	changePct: number | null,
 };
 
@@ -1465,8 +1465,8 @@ export type SpendingReport = {
 	months: string[],
 	/**  Largest total first. */
 	categories: SpendingCategory[],
-	total: number,
-	totalPrev: number,
+	total: number & { readonly __brand: "Units" },
+	totalPrev: number & { readonly __brand: "Units" },
 	changePct: number | null,
 	missingFx: string[],
 };
@@ -1568,7 +1568,7 @@ export type TaxLine = {
 	accountGuid: string,
 	accountName: string,
 	accountCode: string | null,
-	amount: number,
+	amount: number & { readonly __brand: "Units" },
 };
 
 export type TaxRole = 
@@ -1595,7 +1595,7 @@ export type TaxRoleAssignment = {
 export type TaxSection = {
 	/**  Ordered by account code, then name. */
 	lines: TaxLine[],
-	total: number,
+	total: number & { readonly __brand: "Units" },
 };
 
 export type TaxSummary = {
@@ -1621,9 +1621,9 @@ export type TaxSummary = {
 	/**  Income accounts with activity this year and no tax role. */
 	untagged: TaxLine[],
 	/**  Employment + savings income + net realized gains when positive. */
-	grossIncome: number,
+	grossIncome: number & { readonly __brand: "Units" },
 	/**  Income tax: withholding on both bases plus the settlement. */
-	incomeTax: number,
+	incomeTax: number & { readonly __brand: "Units" },
 	effectiveRate: number | null,
 	missingFx: string[],
 };

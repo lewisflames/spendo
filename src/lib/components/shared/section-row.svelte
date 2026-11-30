@@ -1,6 +1,7 @@
 <script lang="ts">
   import * as Table from '$lib/components/ui/table';
   import Amount from '$lib/components/shared/amount.svelte';
+  import type { Units } from '$lib/utils/units';
 
   /**
    * Group row (Assets, Liabilities, …) inside a table body: a light band at
@@ -13,7 +14,8 @@
     columns
   }: {
     label: string;
-    total?: number;
+    /** Exact total, rendered in the last column. */
+    total?: Units;
     /** Total column count of the table. */
     columns: number;
   } = $props();
@@ -25,7 +27,7 @@
   </Table.Cell>
   {#if total !== undefined}
     <Table.Cell class="py-2 text-right">
-      <Amount value={total} weight="semibold" />
+      <Amount units={total} weight="semibold" />
     </Table.Cell>
   {/if}
 </Table.Row>
