@@ -766,9 +766,14 @@ function spendingReport() {
     reportCurrency: CURRENCY,
     path: [],
     months: SPENDING_MONTHS,
-    categories,
-    total,
-    totalPrev,
+    categories: categories.map((c) => ({
+      ...c,
+      monthly: c.monthly.map(toUnits),
+      total: toUnits(c.total),
+      previousTotal: toUnits(c.previousTotal)
+    })),
+    total: toUnits(total),
+    totalPrev: toUnits(totalPrev),
     changePct: round2(((total - totalPrev) / totalPrev) * 100),
     missingFx: []
   };
@@ -786,8 +791,8 @@ function pnlThisMonth() {
     accountDescription: null,
     accountCode: null,
     indent: 0,
-    currentAmount: current,
-    previousAmount: previous,
+    currentAmount: toUnits(current),
+    previousAmount: toUnits(previous),
     changePct: previous ? round2(((current - previous) / previous) * 100) : null
   });
   return {
@@ -798,16 +803,16 @@ function pnlThisMonth() {
     reportCurrency: CURRENCY,
     incomeRows: [row('inc-salary', 'Salary', SALARY, SALARY)],
     incomeRootGuid: 'acct-income',
-    totalIncome: incomeNow,
-    totalIncomePrev: incomePrev,
+    totalIncome: toUnits(incomeNow),
+    totalIncomePrev: toUnits(incomePrev),
     expenseRows: EXPENSES.map((c) =>
       row(c.guid, c.name, categorySpend(c, CURRENT_MONTH), categorySpend(c, prev))
     ),
     expenseRootGuid: 'acct-expenses',
-    totalExpenses: expensesNow,
-    totalExpensesPrev: expensesPrev,
-    netIncome: round2(incomeNow - expensesNow),
-    netIncomePrev: round2(incomePrev - expensesPrev),
+    totalExpenses: toUnits(expensesNow),
+    totalExpensesPrev: toUnits(expensesPrev),
+    netIncome: toUnits(incomeNow - expensesNow),
+    netIncomePrev: toUnits(incomePrev - expensesPrev),
     netIncomeChangePct: null,
     missingFx: []
   };
@@ -816,8 +821,8 @@ function pnlThisMonth() {
 function pnlTrend() {
   return monthsBetween('2025-11', CURRENT_MONTH).map((month) => ({
     month,
-    income: income(month),
-    expenses: totalSpend(month)
+    income: toUnits(income(month)),
+    expenses: toUnits(totalSpend(month))
   }));
 }
 

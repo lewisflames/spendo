@@ -1,4 +1,5 @@
 import type { SpendingCategory, SpendingReport } from '$lib/tauri';
+import { fromUnits, sumUnits, ZERO_UNITS } from '$lib/utils/units';
 
 /** Categorical slots in `app.css` (`--series-1…8`), validated in this order. */
 export const SERIES_SLOTS = 8;
@@ -47,7 +48,10 @@ export function buildSpendingSeries(categories: SpendingCategory[]): SpendingSer
   return series;
 }
 
-/** One row per month with a value per series key (Other summed). */
+/**
+ * One row per month with a value per series key (Other summed exactly, then
+ * turned into a decimal for the chart).
+ */
 export function buildSpendingRows(
   report: Pick<SpendingReport, 'months' | 'categories'>,
   series: SpendingSeries[]
@@ -56,7 +60,7 @@ export function buildSpendingRows(
   return report.months.map((month, i) => {
     const row: SpendingChartRow = { month };
     for (const s of series) {
-      row[s.key] = s.guids.reduce((sum, g) => sum + (byGuid.get(g)?.monthly[i] ?? 0), 0);
+      row[s.key] = fromUnits(sumUnits(s.guids.map((g) => byGuid.get(g)?.monthly[i] ?? ZERO_UNITS)));
     }
     return row;
   });

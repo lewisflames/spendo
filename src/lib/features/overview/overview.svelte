@@ -24,6 +24,7 @@
   import { fetchNetWorthTrend, fetchPnlReport, fetchPnlTrend, fetchTransactions } from '$lib/tauri';
   import { computePrevRange, todayStr } from '$lib/utils/date-utils.svelte';
   import { modKeyLabel } from '$lib/utils/platform';
+  import { fromUnits } from '$lib/utils/units';
   import { tooltip } from '$lib/attachments/tooltip';
   import {
     clampZero,
@@ -148,7 +149,7 @@
       </KpiCard>
       <KpiCard
         title="Income this month"
-        value={month.data ? fmt(clampZero(month.data.totalIncome)) : undefined}
+        value={month.data ? fmt(clampZero(fromUnits(month.data.totalIncome))) : undefined}
         loading={monthLoading}
         href={pnlMonthHref}
         linkLabel="Income this month, open cash flow"
@@ -159,7 +160,7 @@
       </KpiCard>
       <KpiCard
         title="Spending this month"
-        value={month.data ? fmt(clampZero(month.data.totalExpenses)) : undefined}
+        value={month.data ? fmt(clampZero(fromUnits(month.data.totalExpenses))) : undefined}
         loading={monthLoading}
         href={spendingMonthHref}
         linkLabel="Spending this month, open the spending report"
@@ -170,7 +171,7 @@
       </KpiCard>
       <KpiCard
         title="Net this month"
-        value={month.data ? fmt(clampZero(month.data.netIncome)) : undefined}
+        value={month.data ? fmt(clampZero(fromUnits(month.data.netIncome))) : undefined}
         valueClass={month.data ? signColor(month.data.netIncome) : ''}
         loading={monthLoading}
         href={pnlMonthHref}

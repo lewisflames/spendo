@@ -382,7 +382,10 @@ pub(crate) fn fetch_accounts_inner(conn: &Connection) -> Result<AccountsResult, 
 /// The valued account tree through `as_of` (inclusive). `None` is "now":
 /// latest cached prices and FX rates, exactly what the accounts page shows;
 /// a date values holdings and currencies as of that day.
-fn accounts_as_of(conn: &Connection, as_of: Option<&str>) -> Result<AccountsResult, AppError> {
+pub(crate) fn accounts_as_of(
+    conn: &Connection,
+    as_of: Option<&str>,
+) -> Result<AccountsResult, AppError> {
     let rows = load_account_rows(conn, as_of)?;
 
     let report_currency = fx::report_currency_or_empty(conn)?;

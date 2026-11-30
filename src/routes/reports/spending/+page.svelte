@@ -31,6 +31,7 @@
   import { useReportDateRange } from '$lib/hooks/use-report-date-range.svelte';
   import { useUrlParams } from '$lib/hooks/use-url-params.svelte';
   import { computePrevRange, PNL_PRESETS } from '$lib/utils/date-utils.svelte';
+  import { fromUnits, subUnits } from '$lib/utils/units';
 
   const meta = PAGE_META.spending;
 
@@ -102,10 +103,11 @@
       : []
   );
 
+  // An average is display-only, so it may be a float.
   let monthlyAverage = $derived(
-    report && report.months.length > 0 ? report.total / report.months.length : null
+    report && report.months.length > 0 ? fromUnits(report.total) / report.months.length : null
   );
-  let variance = $derived(report ? report.total - report.totalPrev : null);
+  let variance = $derived(report ? fromUnits(subUnits(report.total, report.totalPrev)) : null);
 </script>
 
 <svelte:head>
@@ -150,7 +152,7 @@
       {/if}
       <DimWrapper active={res.loading} class="flex flex-col gap-6">
         <div class="grid grid-cols-1 gap-6 @xl:grid-cols-2 @4xl:grid-cols-4">
-          <KpiCard title="Spent" value={fmt(report.total)}>
+          <KpiCard title="Spent" value={fmt(fromUnits(report.total))}>
             {#snippet icon()}
               <Wallet aria-hidden="true" class="size-4 text-muted-foreground" />
             {/snippet}
@@ -163,7 +165,7 @@
               <CalendarRange aria-hidden="true" class="size-4 text-muted-foreground" />
             {/snippet}
           </KpiCard>
-          <KpiCard title="Previous period" value={fmt(report.totalPrev)}>
+          <KpiCard title="Previous period" value={fmt(fromUnits(report.totalPrev))}>
             {#snippet icon()}
               <History aria-hidden="true" class="size-4 text-muted-foreground" />
             {/snippet}

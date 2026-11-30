@@ -2,12 +2,13 @@
   import * as Table from '$lib/components/ui/table';
   import { resolve } from '$app/paths';
   import {
-    formatSessionCurrency as fmt,
     formatSignedSessionCurrency,
     fmtPct,
     formatDateRange,
     signColor
   } from '$lib/utils/format.svelte';
+  import { subUnits, type Units } from '$lib/utils/units';
+  import Amount from '$lib/components/shared/amount.svelte';
   import NavRow from '$lib/components/shared/nav-row.svelte';
   import EmptyValue from '$lib/components/shared/empty-value.svelte';
   import { cn } from '$lib/utils';
@@ -62,7 +63,7 @@
 {#snippet pnlRows(rows: { node: PnLTreeNode; depth: number }[], positiveGood: boolean)}
   {#each rows as item (item.node.row.accountGuid)}
     {@const row = item.node.row}
-    {@const variance = row.currentAmount - row.previousAmount}
+    {@const variance = subUnits(row.currentAmount, row.previousAmount)}
     {@const isZeroVariance = variance === 0}
     {@const isZeroPct = row.changePct === null || row.changePct === 0}
     <NavRow
@@ -76,11 +77,11 @@
         description={row.accountDescription}
         code={row.accountCode}
       />
-      <Table.Cell class="py-2.5 text-right font-medium whitespace-nowrap tabular-nums">
-        {fmt(row.currentAmount)}
+      <Table.Cell class="py-2.5 text-right">
+        <Amount units={row.currentAmount} />
       </Table.Cell>
-      <Table.Cell class="py-2.5 text-right whitespace-nowrap text-muted-foreground tabular-nums">
-        {fmt(row.previousAmount)}
+      <Table.Cell class="py-2.5 text-right text-muted-foreground">
+        <Amount units={row.previousAmount} weight="normal" />
       </Table.Cell>
       <Table.Cell
         class={'py-2.5 text-right whitespace-nowrap tabular-nums ' +
@@ -89,7 +90,7 @@
         {#if isZeroVariance}
           <EmptyValue />
         {:else}
-          {formatSignedSessionCurrency(variance)}
+          <Amount units={variance} format={formatSignedSessionCurrency} weight="normal" />
         {/if}
       </Table.Cell>
       <Table.Cell
@@ -111,12 +112,12 @@
 {#snippet totalRow(
   label: string,
   guid: string | null,
-  current: number,
-  previous: number,
+  current: Units,
+  previous: Units,
   positiveGood: boolean,
   footer = false
 )}
-  {@const variance = current - previous}
+  {@const variance = subUnits(current, previous)}
   {@const pct = changePct(current, previous)}
   {@const isZeroVariance = variance === 0}
   {@const isZeroPct = pct === null || pct === 0}
@@ -140,9 +141,11 @@
         {label}
       {/if}
     </Table.Cell>
-    <Table.Cell class="py-2.5 text-right whitespace-nowrap tabular-nums">{fmt(current)}</Table.Cell>
-    <Table.Cell class="py-2.5 text-right whitespace-nowrap text-muted-foreground tabular-nums">
-      {fmt(previous)}
+    <Table.Cell class="py-2.5 text-right">
+      <Amount units={current} weight="semibold" />
+    </Table.Cell>
+    <Table.Cell class="py-2.5 text-right text-muted-foreground">
+      <Amount units={previous} weight="semibold" />
     </Table.Cell>
     <Table.Cell
       class={cn(
@@ -153,7 +156,7 @@
       {#if isZeroVariance}
         <EmptyValue />
       {:else}
-        {formatSignedSessionCurrency(variance)}
+        <Amount units={variance} format={formatSignedSessionCurrency} weight="semibold" />
       {/if}
     </Table.Cell>
     <Table.Cell

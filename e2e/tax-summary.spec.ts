@@ -1,5 +1,5 @@
 import type { TaxSummary } from '../src/lib/tauri';
-import { ZERO_UNITS } from '../src/lib/utils/units';
+import { sumUnits, toUnits, ZERO_UNITS } from '../src/lib/utils/units';
 import { accountsResult, type BackendMocks, expect, mockBackend, test } from './fixtures';
 
 const BASE: BackendMocks = {
@@ -24,13 +24,13 @@ const line = (accountGuid: string, accountName: string, accountCode: string, amo
   accountGuid,
   accountName,
   accountCode,
-  amount
+  amount: toUnits(amount)
 });
 const section = (...lines: ReturnType<typeof line>[]) => ({
   lines,
-  total: lines.reduce((sum, l) => sum + l.amount, 0)
+  total: sumUnits(lines.map((l) => l.amount))
 });
-const empty = { lines: [], total: 0 };
+const empty = { lines: [], total: ZERO_UNITS };
 
 const SUMMARY: TaxSummary = {
   year: 2025,
@@ -46,11 +46,11 @@ const SUMMARY: TaxSummary = {
   savingsWithholding: section(line('dep-irpf', 'deposits-irpf', '5610', 108.43)),
   settlement: section(line('settle', 'irpf-settlement', '5670', 77.43)),
   exempt: section(line('gifts', 'gifts', '4200', 240)),
-  realized: { gains: 120, losses: -20, net: 100, disposals: 2 },
-  deductible: { tagGuid: 'g-tax', tagName: 'Deductible', total: 150, transactions: 2 },
+  realized: { gains: toUnits(120), losses: toUnits(-20), net: toUnits(100), disposals: 2 },
+  deductible: { tagGuid: 'g-tax', tagName: 'Deductible', total: toUnits(150), transactions: 2 },
   untagged: [line('other', 'Side gigs', '4900', 300)],
-  grossIncome: 33195.67,
-  incomeTax: 5638.46,
+  grossIncome: toUnits(33195.67),
+  incomeTax: toUnits(5638.46),
   effectiveRate: 0.1698,
   missingFx: []
 };
@@ -92,7 +92,7 @@ test('offers to set up roles when nothing is tagged yet', async ({ page }) => {
       savingsWithholding: empty,
       settlement: empty,
       exempt: empty,
-      realized: { gains: 0, losses: 0, net: 0, disposals: 0 },
+      realized: { gains: ZERO_UNITS, losses: ZERO_UNITS, net: ZERO_UNITS, disposals: 0 },
       deductible: null
     },
     fetch_tax_roles: [],

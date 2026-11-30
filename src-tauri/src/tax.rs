@@ -18,6 +18,7 @@ use tauri::State;
 use crate::db::{run_blocking, with_tx_err, AppError, AppState};
 use crate::fx;
 use crate::reports::{self, AccountMeta};
+use crate::units::{Units, VALUE_UNITS};
 use crate::{portfolio, settings, tags, utils};
 
 /// Years between a tax year and the postings that settle its return.
@@ -98,7 +99,7 @@ pub struct TaxLine {
     pub account_guid: String,
     pub account_name: String,
     pub account_code: Option<String>,
-    pub amount: f64,
+    pub amount: Units,
 }
 
 #[derive(Debug, Default, Serialize, PartialEq, specta::Type)]
@@ -106,15 +107,15 @@ pub struct TaxLine {
 pub struct TaxSection {
     /// Ordered by account code, then name.
     pub lines: Vec<TaxLine>,
-    pub total: f64,
+    pub total: Units,
 }
 
 #[derive(Debug, Serialize, PartialEq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RealizedTotals {
-    pub gains: f64,
-    pub losses: f64,
-    pub net: f64,
+    pub gains: Units,
+    pub losses: Units,
+    pub net: Units,
     /// Lots consumed by sales in the year.
     pub disposals: i64,
 }
@@ -125,7 +126,7 @@ pub struct DeductibleTotals {
     pub tag_guid: String,
     pub tag_name: String,
     /// Expense splits of the year's tagged transactions.
-    pub total: f64,
+    pub total: Units,
     pub transactions: i64,
 }
 
@@ -155,9 +156,9 @@ pub struct TaxSummary {
     /// Income accounts with activity this year and no tax role.
     pub untagged: Vec<TaxLine>,
     /// Employment + savings income + net realized gains when positive.
-    pub gross_income: f64,
+    pub gross_income: Units,
     /// Income tax: withholding on both bases plus the settlement.
-    pub income_tax: f64,
+    pub income_tax: Units,
     pub effective_rate: Option<f64>,
     pub missing_fx: Vec<String>,
 }
@@ -252,7 +253,7 @@ fn save_tax_roles_inner(
 
 /// Converted activity per account for one calendar year.
 struct YearActivity {
-    by_account: HashMap<String, f64>,
+    by_account: HashMap<String, Units>,
     missing_fx: Vec<String>,
     report_currency: String,
 }
@@ -267,9 +268,9 @@ fn year_activity(conn: &Connection, year: i32) -> Result<YearActivity, AppError>
     // through FX and warn about rates that can never exist.
     buckets.retain(|b| b.account_type == "INCOME" || b.account_type == "EXPENSE");
     let (converted, missing, report) = reports::convert_buckets(conn, &buckets)?;
-    let mut by_account: HashMap<String, f64> = HashMap::new();
+    let mut by_account: HashMap<String, Units> = HashMap::new();
     for b in converted {
-        *by_account.entry(b.guid).or_insert(0.0) += b.amount;
+        *by_account.entry(b.guid).or_default() += b.amount;
     }
     Ok(YearActivity {
         by_account,
@@ -278,7 +279,7 @@ fn year_activity(conn: &Connection, year: i32) -> Result<YearActivity, AppError>
     })
 }
 
-fn line(guid: &str, amount: f64, meta: &HashMap<String, AccountMeta>) -> TaxLine {
+fn line(guid: &str, amount: Units, meta: &HashMap<String, AccountMeta>) -> TaxLine {
     let m = meta.get(guid);
     TaxLine {
         account_guid: guid.to_string(),
@@ -320,7 +321,7 @@ fn deductible_totals(
     tag_guid: &str,
     year: i32,
     missing: &mut HashSet<String>,
-) -> Result<(f64, i64), AppError> {
+) -> Result<(Units, i64), AppError> {
     let from = format!("{year:04}-01-01");
     let to = format!("{year:04}-12-31");
     let visible_now = utils::VISIBLE_NOW_EXPR;
@@ -337,26 +338,26 @@ fn deductible_totals(
          LEFT JOIN commodities c ON c.guid = a.commodity_guid
          WHERE a.account_type = 'EXPENSE' AND {window} AND {tagged}
          GROUP BY c.mnemonic, strftime('%Y-%m', t.post_date)",
-        amount = utils::signed_amount_expr(utils::RAW_AMOUNT, "a.account_type"),
+        amount = utils::signed_amount_expr(VALUE_UNITS, "a.account_type"),
     ))?;
     let rows = stmt
         .query_map(params![tag_guid, from, to], |row| {
             Ok((
                 row.get::<_, Option<String>>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, f64>(2)?,
+                row.get::<_, Units>(2)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
     let report = fx::report_currency_or_empty(conn)?;
     let history = fx::FxHistory::load(conn)?;
-    let mut total = 0.0;
+    let mut total = Units::ZERO;
     for (commodity, month, raw) in rows {
         total += match commodity.as_deref() {
             Some(m) => {
                 let fx_at = history.map_for_date(&utils::month_end(&month)?);
-                fx::convert_tracked(raw, m, &report, &fx_at, Some(missing))
+                fx::convert_units_tracked(raw, m, &report, &fx_at, Some(missing))
             }
             None => raw,
         };
@@ -429,7 +430,7 @@ pub(crate) fn fetch_tax_summary_inner(
     let mut by_role: HashMap<TaxRole, Vec<TaxLine>> = HashMap::new();
     let mut untagged = Vec::new();
     for (guid, amount) in &current.by_account {
-        if amount.abs() < 1e-9 {
+        if amount.is_zero() {
             continue;
         }
         match effective_role(guid, &roles, &meta) {
@@ -450,8 +451,7 @@ pub(crate) fn fetch_tax_summary_inner(
         .by_account
         .iter()
         .filter(|(guid, amount)| {
-            amount.abs() >= 1e-9
-                && effective_role(guid, &roles, &meta) == Some(TaxRole::TaxSettlement)
+            !amount.is_zero() && effective_role(guid, &roles, &meta) == Some(TaxRole::TaxSettlement)
         })
         .map(|(guid, amount)| line(guid, *amount, &meta))
         .collect();
@@ -459,10 +459,14 @@ pub(crate) fn fetch_tax_summary_inner(
     let mut take = |role: TaxRole| section(by_role.remove(&role).unwrap_or_default());
 
     let gains = portfolio::realized_gains_inner(conn, year)?;
+    // Lot gains are market estimates: round each total to the nearest unit
+    // and derive the net from the rounded parts, so it adds up exactly.
+    let realized_gains = Units::from_f64(gains.total_gains);
+    let realized_losses = Units::from_f64(gains.total_losses);
     let realized = RealizedTotals {
-        gains: gains.total_gains,
-        losses: gains.total_losses,
-        net: gains.net_gain,
+        gains: realized_gains,
+        losses: realized_losses,
+        net: realized_gains + realized_losses,
         disposals: gains.rows.len() as i64,
     };
 
@@ -491,9 +495,11 @@ pub(crate) fn fetch_tax_summary_inner(
     let exempt = take(TaxRole::Exempt);
     let settlement = section(settlement_lines);
 
-    let gross_income = employment_income.total + savings_income.total + realized.net.max(0.0);
+    let gross_income =
+        employment_income.total + savings_income.total + realized.net.max(Units::ZERO);
     let income_tax = employment_withholding.total + savings_withholding.total + settlement.total;
-    let effective_rate = (gross_income > 0.0).then(|| income_tax / gross_income);
+    let effective_rate =
+        (gross_income > Units::ZERO).then(|| income_tax.raw() as f64 / gross_income.raw() as f64);
     let this_year: i32 = chrono::Datelike::year(&chrono::Local::now().date_naive());
 
     let mut missing_fx: Vec<String> = missing.into_iter().collect();
@@ -673,8 +679,9 @@ mod tests {
         conn
     }
 
-    fn close(a: f64, b: f64) -> bool {
-        (a - b).abs() < 1e-6
+    /// Exact units for a decimal literal.
+    fn u(text: &str) -> Units {
+        Units::parse_decimal(text).unwrap()
     }
 
     #[test]
@@ -682,22 +689,22 @@ mod tests {
         let conn = setup();
         let s = fetch_tax_summary_inner(&conn, 2025).unwrap();
 
-        assert!(close(s.employment_income.total, 4_521.24));
-        assert!(close(s.employment_withholding.total, 769.06));
-        assert!(close(s.social_contributions.total, 345.52));
-        assert!(close(s.savings_income.total, 6.94));
+        assert_eq!(s.employment_income.total, u("4521.24"));
+        assert_eq!(s.employment_withholding.total, u("769.06"));
+        assert_eq!(s.social_contributions.total, u("345.52"));
+        assert_eq!(s.savings_income.total, u("6.94"));
         assert_eq!(s.savings_income.lines[0].account_name, "revolut");
-        assert!(close(s.savings_withholding.total, 1.32));
-        assert!(close(s.exempt.total, 50.0));
+        assert_eq!(s.savings_withholding.total, u("1.32"));
+        assert_eq!(s.exempt.total, u("50"));
         // The 2026-06-30 payment settles 2025; the 2025-06-30 one doesn't.
         assert_eq!(s.settlement_year, 2026);
-        assert!(close(s.settlement.total, 77.43));
-        assert!(close(s.income_tax, 769.06 + 1.32 + 77.43));
-        assert!(close(s.gross_income, 4_521.24 + 6.94));
-        assert!(close(
-            s.effective_rate.unwrap(),
-            s.income_tax / s.gross_income
-        ));
+        assert_eq!(s.settlement.total, u("77.43"));
+        assert_eq!(s.income_tax, u("769.06") + u("1.32") + u("77.43"));
+        assert_eq!(s.gross_income, u("4521.24") + u("6.94"));
+        assert_eq!(
+            s.effective_rate,
+            Some(s.income_tax.raw() as f64 / s.gross_income.raw() as f64)
+        );
         // Untagged income is flagged; expenses never are.
         assert_eq!(s.untagged.len(), 1);
         assert_eq!(s.untagged[0].account_name, "other");
@@ -716,8 +723,8 @@ mod tests {
         )
         .unwrap();
         let s = fetch_tax_summary_inner(&conn, 2023).unwrap();
-        assert!(close(s.settlement.total, -401.52));
-        assert!(close(s.income_tax, -401.52));
+        assert_eq!(s.settlement.total, u("-401.52"));
+        assert_eq!(s.income_tax, u("-401.52"));
         assert_eq!(s.effective_rate, None, "no income recorded for 2023");
     }
 
@@ -734,7 +741,7 @@ mod tests {
         let s = fetch_tax_summary_inner(&conn, 2025).unwrap();
         let d = s.deductible.unwrap();
         assert_eq!(d.tag_name, "deductible");
-        assert!(close(d.total, 20.0));
+        assert_eq!(d.total, u("20"));
         assert_eq!(d.transactions, 1);
 
         // A deleted tag reads as unset instead of failing the page.
@@ -791,7 +798,7 @@ mod tests {
         )
         .unwrap();
         let s = fetch_tax_summary_inner(&conn, 2099).unwrap();
-        assert_eq!(s.employment_income.total, 0.0);
+        assert_eq!(s.employment_income.total, Units::ZERO);
         assert!(!s.years.contains(&2099));
     }
 }

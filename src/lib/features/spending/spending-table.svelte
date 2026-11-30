@@ -8,6 +8,7 @@
   import { fmtPct, formatAllocPct, signColor } from '$lib/utils/format.svelte';
   import { ChevronRight } from '@lucide/svelte';
   import type { SpendingCategory } from '$lib/tauri';
+  import type { Units } from '$lib/utils/units';
   import { categoryLabel, OTHER_COLOR, sharePct } from './spending-utils';
 
   let {
@@ -21,8 +22,8 @@
     categories: SpendingCategory[];
     /** Swatch per category GUID, matching the chart. */
     colors: Map<string, string>;
-    total: number;
-    totalPrev: number;
+    total: Units;
+    totalPrev: Units;
     changePct: number | null;
     /** Drill-down link for categories with children, the account ledger otherwise. */
     hrefFor: (c: SpendingCategory) => string;
@@ -91,9 +92,9 @@
             </div>
           {/if}
         </Table.Cell>
-        <Table.Cell class="py-2.5 text-right"><Amount value={c.total} /></Table.Cell>
+        <Table.Cell class="py-2.5 text-right"><Amount units={c.total} /></Table.Cell>
         <Table.Cell class="py-2.5 text-right text-muted-foreground"
-          ><Amount value={c.previousTotal} /></Table.Cell
+          ><Amount units={c.previousTotal} /></Table.Cell
         >
         <Table.Cell class="py-2.5 text-right">{@render change(c.changePct)}</Table.Cell>
       </NavRow>
@@ -104,9 +105,9 @@
       <Table.Cell colspan={2} class="py-2.5 text-xs font-semibold tracking-wider uppercase"
         >Total</Table.Cell
       >
-      <Table.Cell class="py-2.5 text-right"><Amount value={total} weight="semibold" /></Table.Cell>
+      <Table.Cell class="py-2.5 text-right"><Amount units={total} weight="semibold" /></Table.Cell>
       <Table.Cell class="py-2.5 text-right"
-        ><Amount value={totalPrev} weight="semibold" /></Table.Cell
+        ><Amount units={totalPrev} weight="semibold" /></Table.Cell
       >
       <Table.Cell class="py-2.5 text-right">{@render change(changePct)}</Table.Cell>
     </Table.Row>

@@ -10,6 +10,7 @@ use crate::portfolio::{realized_gains_inner, RealizedGainRow};
 use crate::settings::{CsvDelimiter, ExportDateFormat};
 use crate::tax::{fetch_tax_summary_inner, TaxSection, TaxSummary};
 use crate::tree;
+use crate::units::Units;
 use crate::utils;
 
 /// One CSV row per split (multi-split layout). Transaction-level fields
@@ -650,12 +651,14 @@ pub async fn export_realized_gains_csv(
 /// summary page shows.
 fn tax_summary_cells(s: &TaxSummary) -> Vec<Vec<String>> {
     let currency = &s.report_currency;
-    let row = |section: &str, account: &str, code: &str, amount: f64| {
+    // Whole cents, rounded in integers: `Units` prints exactly two decimals
+    // once it has no sub-cent digits.
+    let row = |section: &str, account: &str, code: &str, amount: Units| {
         vec![
             section.to_string(),
             account.to_string(),
             code.to_string(),
-            format!("{amount:.2}"),
+            Units::from_cents(amount.round_to_cents()).to_string(),
             currency.clone(),
         ]
     };

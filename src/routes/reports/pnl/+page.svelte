@@ -26,6 +26,7 @@
   import { ReportPeriodPicker as DateRangePicker } from '$lib/components/shared/report-period-picker';
   import { buildTree, flattenAll } from '$lib/features/reports/report-tree';
   import { savingsRate } from '$lib/features/pnl/pnl-utils';
+  import { fromUnits, subUnits } from '$lib/utils/units';
 
   const meta = PAGE_META.pnl;
 
@@ -68,7 +69,7 @@
   // the header cards can never drift from row math (same `pnl_change_pct`).
   let prevNetIncome = $derived(pnlData ? pnlData.netIncomePrev : null);
   let netVariance = $derived(
-    pnlData && prevNetIncome !== null ? pnlData.netIncome - prevNetIncome : null
+    pnlData && prevNetIncome !== null ? subUnits(pnlData.netIncome, prevNetIncome) : null
   );
   let isZeroVariance = $derived(netVariance === null || netVariance === 0);
   let rate = $derived(pnlData ? savingsRate(pnlData.totalIncome, pnlData.netIncome) : null);
@@ -104,7 +105,7 @@
       >
         <KpiCard
           title="Net income"
-          value={pnlData ? fmt(pnlData.netIncome) : EMPTY_DASH}
+          value={pnlData ? fmt(fromUnits(pnlData.netIncome)) : EMPTY_DASH}
           valueClass={pnlData ? signColor(pnlData.netIncome) : ''}
           loading={!pnlData && (res.loading || dbBootstrapping.value)}
         >
@@ -124,7 +125,7 @@
         </KpiCard>
         <KpiCard
           title="Previous period"
-          value={pnlData && prevNetIncome !== null ? fmt(prevNetIncome) : EMPTY_DASH}
+          value={pnlData && prevNetIncome !== null ? fmt(fromUnits(prevNetIncome)) : EMPTY_DASH}
           loading={!pnlData && (res.loading || dbBootstrapping.value)}
         >
           {#snippet icon()}
@@ -136,7 +137,7 @@
           value={pnlData && netVariance !== null
             ? isZeroVariance
               ? EMPTY_DASH
-              : formatSignedSessionCurrency(netVariance)
+              : formatSignedSessionCurrency(fromUnits(netVariance))
             : EMPTY_DASH}
           valueClass={pnlData && netVariance !== null && !isZeroVariance
             ? signColor(netVariance)

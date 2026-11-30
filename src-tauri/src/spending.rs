@@ -10,6 +10,7 @@ use tauri::State;
 
 use crate::db::{run_blocking, AppError, AppState};
 use crate::reports::{self, AccountMeta, ConvertedBucket};
+use crate::units::Units;
 use crate::utils;
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -37,9 +38,9 @@ pub struct SpendingCategory {
     /// The parent's own splits, shown beside its children.
     pub own_splits: bool,
     /// One amount per entry of `SpendingReport::months`.
-    pub monthly: Vec<f64>,
-    pub total: f64,
-    pub previous_total: f64,
+    pub monthly: Vec<Units>,
+    pub total: Units,
+    pub previous_total: Units,
     pub change_pct: Option<f64>,
 }
 
@@ -65,8 +66,8 @@ pub struct SpendingReport {
     pub months: Vec<String>,
     /// Largest total first.
     pub categories: Vec<SpendingCategory>,
-    pub total: f64,
-    pub total_prev: f64,
+    pub total: Units,
+    pub total_prev: Units,
     pub change_pct: Option<f64>,
     pub missing_fx: Vec<String>,
 }
@@ -149,8 +150,8 @@ fn group_buckets(
     buckets: &[ConvertedBucket],
     level: &Level,
     meta: &HashMap<String, AccountMeta>,
-) -> HashMap<String, HashMap<String, f64>> {
-    let mut out: HashMap<String, HashMap<String, f64>> = HashMap::new();
+) -> HashMap<String, HashMap<String, Units>> {
+    let mut out: HashMap<String, HashMap<String, Units>> = HashMap::new();
     let mut resolved: HashMap<&str, Option<String>> = HashMap::new();
     for b in buckets {
         if b.account_type != "EXPENSE" {
@@ -189,7 +190,7 @@ fn window_months(date_from: &str, date_to: &str) -> Result<Vec<String>, AppError
     Ok((start..=end).map(utils::format_month).collect())
 }
 
-fn fetch_spending_report_inner(
+pub(crate) fn fetch_spending_report_inner(
     conn: &Connection,
     input: &SpendingInput,
 ) -> Result<SpendingReport, AppError> {
@@ -259,13 +260,19 @@ fn fetch_spending_report_inner(
         .filter_map(|guid| {
             let m = meta.get(guid)?;
             let per_month = current.get(guid);
-            let monthly: Vec<f64> = months
+            let monthly: Vec<Units> = months
                 .iter()
-                .map(|month| per_month.and_then(|p| p.get(month)).copied().unwrap_or(0.0))
+                .map(|month| {
+                    per_month
+                        .and_then(|p| p.get(month))
+                        .copied()
+                        .unwrap_or_default()
+                })
                 .collect();
-            let total: f64 = monthly.iter().sum();
-            let previous_total: f64 = prev.get(guid).map(|p| p.values().sum()).unwrap_or(0.0);
-            if total == 0.0 && previous_total == 0.0 {
+            let total: Units = monthly.iter().sum();
+            let previous_total: Units =
+                prev.get(guid).map(|p| p.values().sum()).unwrap_or_default();
+            if total.is_zero() && previous_total.is_zero() {
                 return None;
             }
             let own_splits = level.parent.as_deref() == Some(guid.as_str());
@@ -283,13 +290,13 @@ fn fetch_spending_report_inner(
         .collect();
     categories.sort_by(|a, b| {
         b.total
-            .total_cmp(&a.total)
-            .then(b.previous_total.total_cmp(&a.previous_total))
+            .cmp(&a.total)
+            .then(b.previous_total.cmp(&a.previous_total))
             .then_with(|| a.account_name.cmp(&b.account_name))
     });
 
-    let total: f64 = categories.iter().map(|c| c.total).sum();
-    let total_prev: f64 = categories.iter().map(|c| c.previous_total).sum();
+    let total: Units = categories.iter().map(|c| c.total).sum();
+    let total_prev: Units = categories.iter().map(|c| c.previous_total).sum();
     let mut missing_fx: Vec<String> = missing_cur
         .into_iter()
         .chain(missing_prev)
@@ -329,6 +336,13 @@ pub async fn fetch_spending_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::units::Units;
+
+    /// Exact units for a decimal literal.
+    fn u(text: &str) -> Units {
+        Units::parse_decimal(text).unwrap()
+    }
     use crate::db::init_db;
     use rusqlite::params;
 
@@ -418,13 +432,13 @@ mod tests {
         );
         let food = find(&r, "food");
         // 120 groceries in Jan; 40 dining + 10 own − 20 refund in Feb.
-        assert_eq!(food.monthly, vec![120.0, 30.0]);
+        assert_eq!(food.monthly, vec![u("120"), u("30")]);
         assert!(food.has_children && !food.own_splits);
-        assert_eq!(r.total, 950.0);
+        assert_eq!(r.total, u("950"));
         // Two-month default previous window: Nov–Dec 2023.
         assert_eq!(r.prev_date_from, "2023-11-01");
-        assert_eq!(food.previous_total, 90.0);
-        assert_eq!(r.total_prev, 90.0);
+        assert_eq!(food.previous_total, u("90"));
+        assert_eq!(r.total_prev, u("90"));
     }
 
     #[test]
@@ -435,12 +449,12 @@ mod tests {
                 .unwrap();
         assert_eq!(r.path.len(), 1);
         assert_eq!(r.path[0].account_name, "Food");
-        assert_eq!(find(&r, "groceries").monthly, vec![120.0, -20.0]);
-        assert_eq!(find(&r, "dining").total, 40.0);
+        assert_eq!(find(&r, "groceries").monthly, vec![u("120"), u("-20")]);
+        assert_eq!(find(&r, "dining").total, u("40"));
         let own = find(&r, "food");
         assert!(own.own_splits && !own.has_children);
-        assert_eq!(own.total, 10.0);
-        assert_eq!(r.total, 150.0, "matches the Food total one level up");
+        assert_eq!(own.total, u("10"));
+        assert_eq!(r.total, u("150"), "matches the Food total one level up");
     }
 
     #[test]
@@ -451,8 +465,8 @@ mod tests {
                 .unwrap();
         // March has no spending; February (the default previous window) does.
         let groceries = find(&r, "groceries");
-        assert_eq!(groceries.total, 0.0);
-        assert_eq!(groceries.previous_total, -20.0);
+        assert_eq!(groceries.total, u("0"));
+        assert_eq!(groceries.previous_total, u("-20"));
         assert_eq!(r.months, vec!["2024-03"]);
     }
 
@@ -489,7 +503,7 @@ mod tests {
         let r =
             fetch_spending_report_inner(&conn, &input("2024-01-01", "2024-02-29", None)).unwrap();
         assert!(r.missing_fx.is_empty(), "got {:?}", r.missing_fx);
-        assert_eq!(r.total, 950.0);
+        assert_eq!(r.total, u("950"));
     }
 
     #[test]

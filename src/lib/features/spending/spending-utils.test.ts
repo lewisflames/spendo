@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SpendingCategory } from '$lib/tauri';
+import { sumUnits, toUnits } from '$lib/utils/units';
 import {
   buildSpendingRows,
   buildSpendingSeries,
@@ -10,17 +11,25 @@ import {
   sharePct
 } from './spending-utils';
 
-const cat = (guid: string, monthly: number[], extra: Partial<SpendingCategory> = {}) => ({
-  accountGuid: guid,
-  accountName: guid.toUpperCase(),
-  hasChildren: false,
-  ownSplits: false,
-  monthly,
-  total: monthly.reduce((a, b) => a + b, 0),
-  previousTotal: 0,
-  changePct: null,
-  ...extra
-});
+/** A category from decimal monthly amounts. */
+const cat = (
+  guid: string,
+  monthly: number[],
+  extra: Partial<SpendingCategory> = {}
+): SpendingCategory => {
+  const units = monthly.map(toUnits);
+  return {
+    accountGuid: guid,
+    accountName: guid.toUpperCase(),
+    hasChildren: false,
+    ownSplits: false,
+    monthly: units,
+    total: sumUnits(units),
+    previousTotal: toUnits(0),
+    changePct: null,
+    ...extra
+  };
+};
 
 describe('buildSpendingSeries', () => {
   it('gives each category its own slot while they fit', () => {
@@ -46,7 +55,10 @@ describe('buildSpendingSeries', () => {
   });
 
   it('leaves out categories with no activity in the window', () => {
-    const series = buildSpendingSeries([cat('a', [5]), cat('prev', [0], { previousTotal: 9 })]);
+    const series = buildSpendingSeries([
+      cat('a', [5]),
+      cat('prev', [0], { previousTotal: toUnits(9) })
+    ]);
     expect(series.flatMap((s) => s.guids)).toEqual(['a']);
   });
 });
@@ -58,6 +70,16 @@ describe('buildSpendingRows', () => {
     const rows = buildSpendingRows({ months: ['2024-01', '2024-02'], categories: cats }, series);
     expect(rows[0]).toMatchObject({ month: '2024-01', c0: 9, [OTHER_KEY]: 2 + 1 });
     expect(rows[1][OTHER_KEY]).toBe(2);
+  });
+
+  it('adds folded cents exactly before charting them', () => {
+    const cats = Array.from({ length: 10 }, (_, i) => cat(`k${i}`, [i < 7 ? 100 : 0.1]));
+    const rows = buildSpendingRows(
+      { months: ['2024-01'], categories: cats },
+      buildSpendingSeries(cats)
+    );
+    // 0.1 + 0.1 + 0.1 in floats is 0.30000000000000004.
+    expect(rows[0][OTHER_KEY]).toBe(0.3);
   });
 });
 

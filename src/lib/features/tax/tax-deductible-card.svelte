@@ -85,7 +85,7 @@
     {#if d}
       <div class="flex items-baseline justify-between gap-3">
         <span class="font-medium">{plural(d.transactions, 'transaction')} in {summary.year}</span>
-        <Amount value={d.total} weight="semibold" />
+        <Amount units={d.total} weight="semibold" />
       </div>
       {#if listHref}
         <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
