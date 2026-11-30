@@ -1,3 +1,4 @@
+import { toUnits } from '../src/lib/utils/units';
 import { type BackendMocks, expect, mockBackend, pnlReport, test } from './fixtures';
 
 const COPY = {
@@ -12,7 +13,7 @@ const tx = (guid: string, description: string, amount: number) => ({
   postDate: '2026-11-20',
   description,
   payee: null,
-  amount,
+  amount: toUnits(amount),
   accounts: ['Bank', 'Groceries']
 });
 

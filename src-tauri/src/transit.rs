@@ -4,7 +4,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::db::{run_blocking, AppError, AppState};
-use crate::transactions::VALUE_DENOM;
+use crate::units::{Units, VALUE_UNITS};
 use crate::utils;
 
 /// Two legs of one transfer through the clearing account must land within
@@ -19,7 +19,7 @@ pub struct OpenLeg {
     pub tx_guid: String,
     pub post_date: String,
     pub description: Option<String>,
-    pub amount: f64,
+    pub amount: Units,
     /// The other side of this transaction (its largest other split).
     pub counter_account: Option<String>,
     pub days_open: i64,
@@ -34,14 +34,14 @@ pub struct TransitCheck {
     /// Oldest first.
     pub open_legs: Vec<OpenLeg>,
     /// Sum of the open legs: the clearing balance, since pairs cancel out.
-    pub open_total: f64,
+    pub open_total: Units,
 }
 
 struct Leg {
     leg: OpenLeg,
     date: NaiveDate,
-    /// Value in `VALUE_DENOM` units, so pairs compare exactly.
-    value: i64,
+    /// Same as `leg.amount`; pairs compare exactly.
+    value: Units,
 }
 
 /// Pair legs oldest first: each leg cancels the earliest still-open leg of
@@ -88,13 +88,13 @@ fn fetch_transit_check_inner(
             account_guid: None,
             account_name: None,
             open_legs: Vec::new(),
-            open_total: 0.0,
+            open_total: Units::ZERO,
         });
     };
 
     let sql = format!(
         "SELECT t.guid, substr(t.post_date, 1, 10), t.description,
-                CAST(ROUND(s.value_num * {VALUE_DENOM}.0 / s.value_denom) AS INTEGER),
+                {VALUE_UNITS},
                 (SELECT a.name FROM splits o JOIN accounts a ON a.guid = o.account_guid
                   WHERE o.tx_guid = s.tx_guid AND o.account_guid <> s.account_guid
                   ORDER BY abs(o.value_num * 1.0 / o.value_denom) DESC, o.guid LIMIT 1)
@@ -109,7 +109,7 @@ fn fetch_transit_check_inner(
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
             row.get::<_, Option<String>>(2)?,
-            row.get::<_, i64>(3)?,
+            row.get::<_, Units>(3)?,
             row.get::<_, Option<String>>(4)?,
         ))
     })?;
@@ -123,7 +123,7 @@ fn fetch_transit_check_inner(
                 tx_guid,
                 post_date,
                 description,
-                amount: value as f64 / VALUE_DENOM as f64,
+                amount: value,
                 counter_account,
                 days_open: (today - date).num_days(),
             },
@@ -132,7 +132,7 @@ fn fetch_transit_check_inner(
         });
     }
     let open = unmatched(legs, MATCH_WINDOW_DAYS);
-    let open_total = open.iter().map(|l| l.value).sum::<i64>() as f64 / VALUE_DENOM as f64;
+    let open_total = open.iter().map(|l| l.value).sum();
     Ok(TransitCheck {
         account_guid: Some(guid),
         account_name: Some(name),
@@ -212,10 +212,10 @@ mod tests {
         let open: Vec<&str> = check.open_legs.iter().map(|l| l.tx_guid.as_str()).collect();
         assert_eq!(open, ["out-4", "in-4", "out-3"]);
         let out3 = &check.open_legs[2];
-        assert_eq!(out3.amount, 1130.41);
+        assert_eq!(out3.amount, Units::new(11_304_100));
         assert_eq!(out3.counter_account.as_deref(), Some("Santander"));
         assert_eq!(out3.days_open, 24);
-        assert_eq!(check.open_total, 1130.41);
+        assert_eq!(check.open_total, Units::new(11_304_100));
     }
 
     #[test]
@@ -226,7 +226,7 @@ mod tests {
         leg(&conn, "c", "2026-09-02", -5_000, "broker");
         let check = fetch_transit_check_inner(&conn, d("2026-09-03")).unwrap();
         assert_eq!(check.open_legs.len(), 1);
-        assert_eq!(check.open_total, 50.0);
+        assert_eq!(check.open_total, Units::new(500_000));
     }
 
     #[test]

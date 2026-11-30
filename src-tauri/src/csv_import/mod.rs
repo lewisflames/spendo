@@ -8,6 +8,7 @@ use tauri::State;
 use crate::db::{ensure_same_book, run_blocking, run_io, with_tx_err, AppError, AppState};
 use crate::import_rules;
 use crate::transactions;
+use crate::units::Units;
 use crate::utils;
 
 mod decode;
@@ -134,7 +135,7 @@ pub struct CsvPreviewRow {
     pub raw: Vec<String>,
     pub post_date: Option<String>,
     pub description: Option<String>,
-    pub amount: Option<f64>,
+    pub amount: Option<Units>,
     pub valid: bool,
     pub duplicate: bool,
     /// Category this row will post against (import-rule match or the fallback
@@ -173,7 +174,7 @@ struct ParsedRow {
     raw: Vec<String>,
     post_date: Option<String>,
     description: Option<String>,
-    amount: Option<f64>,
+    amount: Option<Units>,
     value_num: Option<i64>,
     num: Option<String>,
     notes: Option<String>,
@@ -215,10 +216,10 @@ impl ParsedRow {
 
     /// Attach the parsed amount to an error row; `value_num` mirrors `amount`
     /// so hashes match the valid path.
-    fn with_amount(self, amount: f64, num: Option<String>, notes: Option<String>) -> Self {
+    fn with_amount(self, amount: Units, num: Option<String>, notes: Option<String>) -> Self {
         Self {
             amount: Some(amount),
-            value_num: Some(amount_to_value_num(amount)),
+            value_num: Some(amount.raw()),
             num,
             notes,
             ..self
@@ -241,7 +242,7 @@ fn parse_amount_cell(
     use_pair: bool,
     mapping: &CsvMapping,
     dot_is_thousands: bool,
-) -> Result<f64, AppError> {
+) -> Result<Units, AppError> {
     if use_pair {
         let d_raw = cell_at(cells, mapping.debit_col);
         let c_raw = cell_at(cells, mapping.credit_col);
@@ -253,30 +254,30 @@ fn parse_amount_cell(
             ));
         }
         let d = if d_empty {
-            0.0
+            Units::ZERO
         } else {
             parse_csv_amount(&d_raw, dot_is_thousands)?
         };
         let c = if c_empty {
-            0.0
+            Units::ZERO
         } else {
             parse_csv_amount(&c_raw, dot_is_thousands)?
         };
         // `0.00` in the unused column means "unused"; only nonzero in both
         // columns is ambiguous, and an all-zero pair carries no amount.
-        if d == 0.0 && c == 0.0 {
+        if d.is_zero() && c.is_zero() {
             return Err(AppError::Validation(
                 "Amount is required (debit or credit)".to_string(),
             ));
         }
-        if d != 0.0 && c != 0.0 {
+        if !d.is_zero() && !c.is_zero() {
             return Err(AppError::Validation(
                 "Enter either debit or credit, not both".to_string(),
             ));
         }
         // Debit counts as money out of the target, credit as money in —
         // magnitudes only, so `-50` and `50` in Debit both read as −50.
-        if d != 0.0 {
+        if !d.is_zero() {
             Ok(-d.abs())
         } else {
             Ok(c.abs())
@@ -284,7 +285,7 @@ fn parse_amount_cell(
     } else {
         let a_raw = cell_at(cells, mapping.amount_col);
         let amount = parse_csv_amount(&a_raw, dot_is_thousands)?;
-        if amount == 0.0 {
+        if amount.is_zero() {
             return Err(AppError::Validation(
                 "Amounts can't be zero. Skip the row or add a value".to_string(),
             ));
@@ -441,7 +442,7 @@ fn parse_file_rows(
             post_date: Some(post_date),
             description: Some(description),
             amount: Some(amount),
-            value_num: Some(amount_to_value_num(amount)),
+            value_num: Some(amount.raw()),
             num,
             notes,
             offset_guid: Some(offset),
@@ -459,7 +460,7 @@ struct StagedRow {
     description: String,
     num: Option<String>,
     notes: Option<String>,
-    amount: f64,
+    amount: Units,
     offset_guid: String,
 }
 
@@ -979,35 +980,53 @@ mod tests {
         assert_eq!(sniff_delimiter(text), ',');
     }
 
+    /// Exact units for an amount in cents.
+    fn u(cents: i64) -> Units {
+        Units::from_cents(cents)
+    }
+
     #[test]
     fn parse_amount_handles_decimal_comma_and_thousands() {
         for raw in ["1.234,56", "1,234.56", "1234,56"] {
-            assert!(
-                (parse_csv_amount(raw, false).unwrap() - 1234.56).abs() < 1e-9,
-                "{raw}"
-            );
+            assert_eq!(parse_csv_amount(raw, false).unwrap(), u(123_456), "{raw}");
         }
-        assert!((parse_csv_amount("(50.00)", false).unwrap() + 50.0).abs() < 1e-9);
-        assert!((parse_csv_amount("$1,234.00", false).unwrap() - 1234.0).abs() < 1e-9);
+        assert_eq!(parse_csv_amount("(50.00)", false).unwrap(), u(-5_000));
+        assert_eq!(parse_csv_amount("$1,234.00", false).unwrap(), u(123_400));
         // Continental convention: lone dots group thousands.
-        assert!((parse_csv_amount("1.234", true).unwrap() - 1234.0).abs() < 1e-9);
-        assert!((parse_csv_amount("1.234.567", true).unwrap() - 1_234_567.0).abs() < 1e-9);
+        assert_eq!(parse_csv_amount("1.234", true).unwrap(), u(123_400));
+        assert_eq!(parse_csv_amount("1.234.567", true).unwrap(), u(123_456_700));
         // Two-digit fractions are never thousands groups; default stays decimal.
-        assert!((parse_csv_amount("1.23", true).unwrap() - 1.23).abs() < 1e-9);
-        assert!((parse_csv_amount("1.234", false).unwrap() - 1.234).abs() < 1e-9);
+        assert_eq!(parse_csv_amount("1.23", true).unwrap(), u(123));
+        assert_eq!(
+            parse_csv_amount("1.234", false).unwrap(),
+            Units::new(12_340)
+        );
+    }
+
+    #[test]
+    fn parse_amount_is_exact_and_keeps_four_decimals() {
+        assert_eq!(parse_csv_amount("0.1", false).unwrap(), Units::new(1_000));
+        assert_eq!(parse_csv_amount("-0.0001", false).unwrap(), Units::new(-1));
+        assert_eq!(
+            parse_csv_amount("999.999.999,99", false).unwrap(),
+            u(99_999_999_999)
+        );
+        let err = parse_csv_amount("1.23456", false).unwrap_err();
+        assert!(err.to_string().contains("too many decimals"), "{err}");
+        assert!(parse_csv_amount("1000000000.01", false).is_err());
     }
 
     #[test]
     fn parse_amount_normalizes_typographic_minus() {
         // `−` (U+2212) used to be dropped, flipping a debit into a credit.
-        assert!((parse_csv_amount("\u{2212}50.00", false).unwrap() + 50.0).abs() < 1e-9);
-        assert!((parse_csv_amount("\u{2013}12,50", false).unwrap() + 12.5).abs() < 1e-9);
+        assert_eq!(parse_csv_amount("\u{2212}50.00", false).unwrap(), u(-5_000));
+        assert_eq!(parse_csv_amount("\u{2013}12,50", false).unwrap(), u(-1_250));
     }
 
     #[test]
     fn parse_amount_rejects_empty_and_keeps_zero_for_callers() {
         assert!(parse_csv_amount("", false).is_err());
-        assert_eq!(parse_csv_amount("0.00", false).unwrap(), 0.0);
+        assert_eq!(parse_csv_amount("0.00", false).unwrap(), Units::ZERO);
     }
 
     #[test]
@@ -1080,11 +1099,11 @@ mod tests {
         // Bank exports often write 0.00 in the unused column.
         assert_eq!(
             parse_amount_cell(&cells("0.00", "50.00"), true, &mapping, false).unwrap(),
-            50.0
+            u(5_000)
         );
         assert_eq!(
             parse_amount_cell(&cells("50.00", "0.00"), true, &mapping, false).unwrap(),
-            -50.0
+            u(-5_000)
         );
         // Both zero carries no amount; both nonzero stays ambiguous.
         assert!(parse_amount_cell(&cells("0.00", "0.00"), true, &mapping, false).is_err());

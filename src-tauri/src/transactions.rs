@@ -7,7 +7,7 @@ use crate::fx;
 use crate::payees::{self, PayeeRef};
 use crate::sql;
 use crate::tags::{self, TagRef};
-use crate::units::Units;
+use crate::units::{Quantity, Units, QUANTITY_UNITS, VALUE_UNITS};
 use crate::utils;
 use crate::utils::opt_text;
 use crate::utils::{SortDir, TxSortKey};
@@ -22,7 +22,7 @@ pub const QUANTITY_DENOM: i64 = 100_000_000;
 /// One split as entered in the manual editor. `amount` is the raw native
 /// amount exactly as displayed in the detail view (debits/credits sum to
 /// zero); `quantity` defaults to `amount` for cash accounts and carries share
-/// counts for investments.
+/// counts for investments. Both are exact integers, so nothing is rounded.
 #[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SplitInput {
@@ -33,9 +33,9 @@ pub struct SplitInput {
     #[serde(default)]
     pub guid: Option<String>,
     pub account_guid: String,
-    pub amount: f64,
+    pub amount: Units,
     #[serde(default)]
-    pub quantity: Option<f64>,
+    pub quantity: Option<Quantity>,
     #[serde(default)]
     pub memo: Option<String>,
 }
@@ -76,7 +76,7 @@ pub struct SplitInfo {
     pub guid: String,
     pub account_guid: String,
     pub account_name: String,
-    pub amount: f64,
+    pub amount: Units,
     pub memo: Option<String>,
 }
 
@@ -86,7 +86,7 @@ struct SplitData {
     info: SplitInfo,
     /// Raw signed quantity (`quantity_num/denom`) — share counts for
     /// investment accounts; equals `amount` for plain currency accounts.
-    quantity: f64,
+    quantity: Quantity,
     reconciled: bool,
     /// Reconcile state ('n' new, 'c' cleared, 'y' reconciled).
     reconcile_state: Option<String>,
@@ -106,7 +106,8 @@ impl SplitData {
             account_guid: self.info.account_guid.clone(),
             account_name: self.info.account_name.clone(),
             amount: self.info.amount,
-            quantity: self.quantity,
+            quantity: (self.quantity != Quantity::from_units(self.info.amount))
+                .then_some(self.quantity),
             commodity: self.commodity.clone(),
             memo: self.info.memo.clone(),
             reconciled: self.reconciled,
@@ -123,8 +124,10 @@ pub struct SplitDetail {
     pub guid: String,
     pub account_guid: String,
     pub account_name: String,
-    pub amount: f64,
-    pub quantity: f64,
+    pub amount: Units,
+    /// `None` when the quantity equals the amount (a split in its account's
+    /// currency), so only share counts and foreign-currency amounts cross IPC.
+    pub quantity: Option<Quantity>,
     pub commodity: Option<String>,
     pub memo: Option<String>,
     pub reconciled: bool,
@@ -142,7 +145,7 @@ pub struct TransactionRow {
     pub num: Option<String>,
     pub notes: Option<String>,
     pub splits: Vec<SplitInfo>,
-    pub total_amount: f64,
+    pub total_amount: Units,
     pub tags: Vec<TagRef>,
     pub payee: Option<PayeeRef>,
 }
@@ -156,7 +159,7 @@ pub struct TransactionDetail {
     pub num: Option<String>,
     pub notes: Option<String>,
     pub splits: Vec<SplitDetail>,
-    pub total_amount: f64,
+    pub total_amount: Units,
     /// Number of attached receipts/documents. Cheap COUNT so the editor can
     /// warn that deleting the transaction deletes them permanently.
     pub attachment_count: i64,
@@ -234,49 +237,32 @@ fn validate_post_date(post_date: &str) -> Result<String, AppError> {
     Ok(normalized)
 }
 
-/// A split amount as exact [`Units`], with the same checks as saving it.
-pub(crate) fn split_units(amount: f64) -> Result<Units, AppError> {
-    Ok(Units::new(to_value_rational(amount)?.0))
-}
+/// Largest whole amount a split may hold.
+const MAX_SPLIT_AMOUNT: i64 = 1_000_000_000;
 
-fn to_value_rational(amount: f64) -> Result<(i64, i64), AppError> {
-    if !amount.is_finite() {
-        return Err(AppError::Validation(
-            "Split amounts need to be real numbers".to_string(),
-        ));
-    }
-    if amount.abs() > 1_000_000_000.0 {
+/// A split amount checked for size, the only thing left to validate now that
+/// amounts arrive as exact [`Units`].
+pub(crate) fn split_units(amount: Units) -> Result<Units, AppError> {
+    if amount.raw().unsigned_abs() > (MAX_SPLIT_AMOUNT * Units::SCALE) as u64 {
         return Err(AppError::Validation(
             "That split amount is huge. Keep it under 1,000,000,000".to_string(),
         ));
     }
-    let scaled = amount * VALUE_DENOM as f64;
-    let rounded = scaled.round();
-    // Reject instead of silently rounding: the caller's balance check validates
-    // the doubles, so per-leg rounding could persist an unbalanced transaction.
-    // The tolerance covers f64 error at the 1e9 upper bound.
-    let tolerance = 1e-6 + scaled.abs() * f64::EPSILON * 4.0;
-    if (scaled - rounded).abs() > tolerance {
-        return Err(AppError::Validation(
-            "That amount has too many decimals (4 max)".to_string(),
-        ));
-    }
-    Ok((rounded as i64, VALUE_DENOM))
+    Ok(amount)
 }
 
-fn to_quantity_rational(qty: f64) -> Result<(i64, i64), AppError> {
-    if !qty.is_finite() {
-        return Err(AppError::Validation(
-            "Share counts need to be real numbers".to_string(),
-        ));
+/// The quantity a split stores: the one entered, or its amount. An entered
+/// quantity stays within [`Quantity::MAX_ABS`], which the frontend carries
+/// exactly; one derived from the amount is bounded by the amount's limit and
+/// never crosses IPC (see [`SplitDetail::quantity`]).
+fn split_input_quantity(s: &SplitInput) -> Result<Quantity, AppError> {
+    match s.quantity {
+        Some(qty) if !qty.in_range() => Err(AppError::Validation(
+            "That quantity is huge. Keep it under 90,000,000".to_string(),
+        )),
+        Some(qty) => Ok(qty),
+        None => Ok(Quantity::from_units(s.amount)),
     }
-    if qty.abs() > 1_000_000_000.0 {
-        return Err(AppError::Validation(
-            "That share count is huge. Keep it under 1,000,000,000".to_string(),
-        ));
-    }
-    let num = (qty * QUANTITY_DENOM as f64).round() as i64;
-    Ok((num, QUANTITY_DENOM))
 }
 
 /// Shared validation for create/update: ≥2 splits, accounts exist and are not
@@ -383,19 +369,10 @@ pub(crate) fn validate_tx_body_with(
                 "Split {n}: placeholder accounts just group things. Pick a real one"
             )));
         }
-        if !s.amount.is_finite() {
-            return Err(AppError::Validation(format!("Split {n}: enter an amount")));
-        }
         // Balance on the stored integers, so what passes here sums to exactly
         // zero on disk.
-        sum += split_units(s.amount)?;
-        if let Some(q) = s.quantity {
-            if !q.is_finite() {
-                return Err(AppError::Validation(format!(
-                    "Split {n}: enter the share count as a number"
-                )));
-            }
-        }
+        sum += split_units(s.amount).map_err(|e| prefix_split(n, e))?;
+        split_input_quantity(s).map_err(|e| prefix_split(n, e))?;
         if let Some(ref memo) = s.memo {
             if memo.len() > 500 {
                 return Err(AppError::Validation(format!(
@@ -434,6 +411,21 @@ pub(crate) fn validate_tx_body_with(
     Ok(())
 }
 
+/// Name the split a validation error is about.
+fn prefix_split(n: usize, e: AppError) -> AppError {
+    match e {
+        AppError::Validation(msg) => {
+            let mut chars = msg.chars();
+            let first = chars
+                .next()
+                .map(|c| c.to_lowercase().to_string())
+                .unwrap_or_default();
+            AppError::Validation(format!("Split {n}: {first}{}", chars.as_str()))
+        }
+        other => other,
+    }
+}
+
 /// Shared transaction-list WHERE builder. `param_offset` reserves leading
 /// placeholder indices already used by the surrounding query. Date window and
 /// search come from `sql::push_tx_date_search`; date bounds are validated so a
@@ -466,7 +458,7 @@ fn build_filter_conditions(
 /// Per-transaction split rows plus the FX-converted transaction total.
 type SplitMaps = (
     std::collections::HashMap<String, Vec<SplitData>>,
-    std::collections::HashMap<String, f64>,
+    std::collections::HashMap<String, Units>,
 );
 
 /// Report currency + FX history shared by one list/detail command (loading the
@@ -511,7 +503,7 @@ fn fetch_splits_for_txns_with(
 
     let mut map: std::collections::HashMap<String, Vec<SplitData>> =
         std::collections::HashMap::new();
-    let mut totals: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+    let mut totals: std::collections::HashMap<String, Units> = std::collections::HashMap::new();
 
     for chunk in guids.chunks(MAX_IN_PARAMS) {
         let sql = format!(
@@ -535,16 +527,16 @@ fn fetch_splits_for_txns_with(
                       ABS(CAST(s.value_num AS REAL) / CAST(s.value_denom AS REAL)) DESC,
                       signed_amount ASC,
                       s.guid ASC",
-            utils::RAW_AMOUNT,
-            utils::signed_amount_expr(utils::RAW_AMOUNT, "a.account_type"),
-            utils::QUANTITY_AMOUNT,
+            VALUE_UNITS,
+            utils::signed_amount_expr(VALUE_UNITS, "a.account_type"),
+            QUANTITY_UNITS,
             sql::in_clause(chunk.len())
         );
 
         let mut stmt = conn.prepare(&sql)?;
         let param_refs = sql::string_param_refs(chunk);
 
-        let rows: Vec<(String, SplitData, f64, String)> = stmt
+        let rows: Vec<(String, SplitData, Units, String)> = stmt
             .query_map(param_refs.as_slice(), |row| {
                 Ok((
                     row.get::<_, String>(1)?, // tx_guid
@@ -563,7 +555,7 @@ fn fetch_splits_for_txns_with(
                         account_code: row.get::<_, Option<String>>(13)?,
                         reconcile_state: row.get::<_, Option<String>>(12)?,
                     },
-                    row.get::<_, f64>(6)?,    // signed_amount
+                    row.get::<_, Units>(6)?,  // signed_amount
                     row.get::<_, String>(7)?, // post_date
                 ))
             })?
@@ -577,7 +569,7 @@ fn fetch_splits_for_txns_with(
             totals.entry(tx_guid.clone()).or_insert_with(|| {
                 let fx_at = fx_history.map_for_date(&post_date);
                 let currency = split.commodity.as_deref().unwrap_or(report_currency);
-                fx::convert(signed_amount, currency, report_currency, &fx_at)
+                fx::convert_units(signed_amount, currency, report_currency, &fx_at)
             });
             map.entry(tx_guid).or_default().push(split);
         }
@@ -618,7 +610,7 @@ fn map_tx_rows_with(
                 .get(&r.guid)
                 .map(|v| v.iter().map(|d| d.info.clone()).collect())
                 .unwrap_or_default(),
-            total_amount: total_map.get(&r.guid).copied().unwrap_or(0.0),
+            total_amount: total_map.get(&r.guid).copied().unwrap_or(Units::ZERO),
             guid: r.guid,
             post_date: r.post_date,
             description: r.description,
@@ -637,8 +629,8 @@ fn fetch_tx_totals(
     where_clause: &str,
     params: &[Box<dyn rusqlite::types::ToSql>],
     ctx: &FxContext,
-) -> Result<Vec<(String, f64)>, AppError> {
-    let signed = utils::signed_amount_expr(utils::RAW_AMOUNT, "a.account_type");
+) -> Result<Vec<(String, Units)>, AppError> {
+    let signed = utils::signed_amount_expr(VALUE_UNITS, "a.account_type");
     let sql = format!(
         "SELECT guid, post_date, signed_amount, commodity FROM (
              SELECT t.guid, t.post_date,
@@ -658,7 +650,7 @@ fn fetch_tx_totals(
     );
     let mut stmt = conn.prepare(&sql)?;
     let refs = sql::param_refs(params);
-    let rows: Vec<(String, String, Option<f64>, Option<String>)> = stmt
+    let rows: Vec<(String, String, Option<Units>, Option<String>)> = stmt
         .query_map(refs.as_slice(), |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?
@@ -667,12 +659,12 @@ fn fetch_tx_totals(
     Ok(rows
         .into_iter()
         .map(|(guid, post_date, signed_amount, commodity)| {
-            let amount = signed_amount.unwrap_or(0.0);
+            let amount = signed_amount.unwrap_or(Units::ZERO);
             let currency = commodity.as_deref().unwrap_or(&ctx.report_currency);
             let fx_at = ctx.history.map_for_date(&post_date);
             (
                 guid,
-                fx::convert(amount, currency, &ctx.report_currency, &fx_at),
+                fx::convert_units(amount, currency, &ctx.report_currency, &fx_at),
             )
         })
         .collect())
@@ -706,7 +698,7 @@ fn fetch_transactions_inner(
 
         let ascending = sort_dir == Some(SortDir::Asc);
         totals.sort_by(|a, b| {
-            let cmp = a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0));
+            let cmp = a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0));
             if ascending {
                 cmp
             } else {
@@ -953,7 +945,7 @@ fn fetch_transaction_inner(
             .get(&base.guid)
             .map(|v| v.iter().map(|d| d.to_detail()).collect())
             .unwrap_or_default(),
-        total_amount: total_map.get(&base.guid).copied().unwrap_or(0.0),
+        total_amount: total_map.get(&base.guid).copied().unwrap_or(Units::ZERO),
         attachment_count,
     };
 
@@ -987,24 +979,23 @@ pub async fn fetch_transaction(
 /// quantity_denom)`.
 type StoredAmounts = (i64, i64, i64, i64);
 
-/// Convert every leg and require the stored (scaled integer) values to sum to
-/// zero. `validate_tx_body_with` already checks the same integers; this
+/// Encode every leg at the fixed denominators and require the values to sum
+/// to zero. `validate_tx_body_with` already checks the same integers; this
 /// guards callers that skip it.
 fn stored_amounts(splits: &[SplitInput]) -> Result<Vec<StoredAmounts>, AppError> {
     let converted: Vec<StoredAmounts> = splits
         .iter()
         .map(|s| {
-            let (value_num, value_denom) = to_value_rational(s.amount)?;
-            let qty = s.quantity.unwrap_or(s.amount);
-            let (quantity_num, quantity_denom) = to_quantity_rational(qty)?;
-            Ok((value_num, value_denom, quantity_num, quantity_denom))
+            let value = split_units(s.amount)?;
+            let qty = split_input_quantity(s)?;
+            Ok((value.raw(), VALUE_DENOM, qty.raw(), QUANTITY_DENOM))
         })
         .collect::<Result<Vec<_>, AppError>>()?;
     if converted.len() > 1 {
         let sum: i64 = converted.iter().map(|(num, _, _, _)| *num).sum();
         if sum != 0 {
             return Err(AppError::Validation(
-                "Splits are out of balance after rounding. Please adjust the amounts".to_string(),
+                "Splits are out of balance. Debits should equal credits".to_string(),
             ));
         }
     }
@@ -1101,14 +1092,16 @@ fn stored_splits(conn: &Connection, tx_guid: &str) -> Result<Vec<StoredSplit>, A
     Ok(rows)
 }
 
-/// Equal fractions whatever their denominators: imported books store other
-/// ones than [`VALUE_DENOM`].
-fn same_fraction(a: (i64, i64), b: (i64, i64)) -> bool {
-    i128::from(a.0) * i128::from(b.1) == i128::from(b.0) * i128::from(a.1)
-}
-
-fn same_amounts(a: StoredAmounts, b: StoredAmounts) -> bool {
-    same_fraction((a.0, a.1), (b.0, b.1)) && same_fraction((a.2, a.3), (b.2, b.3))
+/// Whether the edit form sent a stored split's amounts back unchanged.
+/// Imported books store other denominators than [`VALUE_DENOM`] (a third, or
+/// more quantity decimals), which reach the form rounded the way reads round
+/// them, so an untouched split compares equal after that rounding and keeps
+/// its stored fraction.
+fn same_amounts(stored: StoredAmounts, input: StoredAmounts) -> bool {
+    // `input` is at the fixed denominators, which are the scales.
+    let (value_num, value_denom, quantity_num, quantity_denom) = stored;
+    Units::from_fraction(value_num, value_denom).raw() == input.0
+        && Quantity::from_fraction(quantity_num, quantity_denom).raw() == input.2
 }
 
 /// What an update does to each split, matched by GUID.
@@ -1921,14 +1914,14 @@ mod tests {
                 SplitInput {
                     guid: None,
                     account_guid: "checking".to_string(),
-                    amount: -42.10,
+                    amount: Units::from_cents(-4_210),
                     quantity: None,
                     memo: None,
                 },
                 SplitInput {
                     guid: None,
                     account_guid: "groceries".to_string(),
-                    amount: 42.10,
+                    amount: Units::from_cents(4_210),
                     quantity: None,
                     memo: Some("food".to_string()),
                 },
@@ -1946,11 +1939,12 @@ mod tests {
             .expect("tx exists");
         assert_eq!(detail.transaction.splits.len(), 2);
         assert_eq!(detail.transaction.post_date, "2024-03-01");
-        // Raw amounts round-trip with fixed-denominator precision.
-        let mut amounts: Vec<f64> = detail.transaction.splits.iter().map(|s| s.amount).collect();
-        amounts.sort_by(|a, b| a.total_cmp(b));
-        assert!((amounts[0] + 42.10).abs() < 1e-6);
-        assert!((amounts[1] - 42.10).abs() < 1e-6);
+        let mut amounts: Vec<Units> = detail.transaction.splits.iter().map(|s| s.amount).collect();
+        amounts.sort();
+        assert_eq!(
+            amounts,
+            [Units::from_cents(-4_210), Units::from_cents(4_210)]
+        );
     }
 
     #[test]
@@ -1970,25 +1964,113 @@ mod tests {
 
         let guid = create_transaction_inner(&conn, balanced_input()).unwrap();
         let detail = fetch_transaction_inner(&conn, &guid).unwrap().unwrap();
-        assert!((detail.transaction.total_amount + 42.10).abs() < 1e-6);
+        assert_eq!(detail.transaction.total_amount, Units::from_cents(-4_210));
 
         // Same transaction, splits inserted in reverse order: same total sign.
         let mut reversed = balanced_input();
         reversed.splits.reverse();
         let guid2 = create_transaction_inner(&conn, reversed).unwrap();
         let detail2 = fetch_transaction_inner(&conn, &guid2).unwrap().unwrap();
-        assert!((detail2.transaction.total_amount + 42.10).abs() < 1e-6);
+        assert_eq!(detail2.transaction.total_amount, Units::from_cents(-4_210));
+    }
+
+    fn split(account: &str, amount: Units, quantity: Option<Quantity>) -> SplitInput {
+        SplitInput {
+            guid: None,
+            account_guid: account.to_string(),
+            amount,
+            quantity,
+            memo: None,
+        }
+    }
+
+    /// Amounts and quantities are stored and read back as the exact integers
+    /// the form sent: `0.10 + 0.20` is `0.30`, and 8-decimal share counts
+    /// survive up to the largest allowed quantity.
+    #[test]
+    fn split_amounts_and_quantities_round_trip_exactly() {
+        let conn = setup_two_accounts();
+        conn.execute(
+            "INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('fund', 'Fund', 'MUTUAL', 'root', 0, 'c-eur')",
+            [],
+        )
+        .unwrap();
+        let max_quantity = Quantity::new(Quantity::MAX_ABS * Quantity::SCALE - 1);
+        let mut input = balanced_input();
+        input.splits = vec![
+            split("groceries", Units::new(1_000), None),
+            split("groceries", Units::new(2_000), None),
+            split("fund", Units::new(1), Some(Quantity::new(12_345_678))),
+            split("fund", Units::new(1), Some(max_quantity)),
+            split("checking", Units::new(-3_002), None),
+        ];
+        let guid = create_transaction_inner(&conn, input).unwrap();
+        let detail = fetch_transaction_inner(&conn, &guid).unwrap().unwrap();
+        let mut got: Vec<(String, Units, Option<Quantity>)> = detail
+            .transaction
+            .splits
+            .iter()
+            .map(|s| (s.account_guid.clone(), s.amount, s.quantity))
+            .collect();
+        got.sort();
+        let row = |a: &str, units: i64, q| (a.to_string(), Units::new(units), q);
+        // Quantities equal to the amount stay off the wire.
+        assert_eq!(
+            got,
+            [
+                row("checking", -3_002, None),
+                row("fund", 1, Some(Quantity::new(12_345_678))),
+                row("fund", 1, Some(max_quantity)),
+                row("groceries", 1_000, None),
+                row("groceries", 2_000, None),
+            ]
+        );
+        let stored: i64 = conn
+            .query_row(
+                "SELECT SUM(value_num) FROM splits WHERE tx_guid = ?1 AND account_guid = 'groceries'",
+                params![guid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, 3_000);
     }
 
     #[test]
-    fn value_rational_rejects_sub_minor_unit_amounts() {
-        // Regression: the old drift check could never fire, so `0.12345678`
-        // was silently stored as `0.1235`.
-        assert!(to_value_rational(0.12345678).is_err());
-        assert_eq!(to_value_rational(0.1234).unwrap(), (1234, VALUE_DENOM));
-        assert_eq!(to_value_rational(-42.1).unwrap(), (-421_000, VALUE_DENOM));
-        // Near the upper bound, f64 error must not cause false rejections.
-        assert!(to_value_rational(999_999_999.999_9).is_ok());
+    fn oversized_amounts_and_quantities_are_rejected() {
+        let conn = setup_two_accounts();
+        let limit = Units::new(1_000_000_000 * Units::SCALE);
+        let mut input = balanced_input();
+        input.splits = vec![
+            split("groceries", limit, None),
+            split("checking", -limit, None),
+        ];
+        assert!(validate_tx_input(&conn, &input).is_ok());
+
+        let over = limit + Units::new(1);
+        input.splits = vec![
+            split("groceries", over, None),
+            split("checking", -over, None),
+        ];
+        let err = validate_tx_input(&conn, &input).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Split 1: that split amount is huge. Keep it under 1,000,000,000"
+        );
+
+        let too_many = Quantity::new(Quantity::MAX_ABS * Quantity::SCALE + 1);
+        input.splits = vec![
+            split("groceries", Units::new(1), Some(too_many)),
+            split("checking", Units::new(-1), None),
+        ];
+        let err = validate_tx_input(&conn, &input).unwrap_err();
+        assert!(err.to_string().contains("quantity is huge"), "{err}");
+        // A quantity derived from a large amount only has the amount's limit.
+        input.splits = vec![
+            split("groceries", limit, None),
+            split("checking", -limit, None),
+        ];
+        assert!(validate_tx_input(&conn, &input).is_ok());
     }
 
     /// Regression: malformed filter dates used to make `date(?, '+1 day')`
@@ -2050,7 +2132,7 @@ mod tests {
         let conn = setup_two_accounts();
         // Unbalanced.
         let mut bad = balanced_input();
-        bad.splits[1].amount = 42.11;
+        bad.splits[1].amount = Units::from_cents(4_211);
         assert!(create_transaction_inner(&conn, bad).is_err());
         // Placeholder account.
         let mut bad = balanced_input();
@@ -2088,8 +2170,8 @@ mod tests {
         let guid = create_transaction_inner(&conn, balanced_input()).expect("create runs");
         let mut edited = balanced_input();
         edited.description = Some("Edited".to_string());
-        edited.splits[0].amount = -10.0;
-        edited.splits[1].amount = 10.0;
+        edited.splits[0].amount = Units::from_cents(-1_000);
+        edited.splits[1].amount = Units::from_cents(1_000);
         update_transaction_inner(&conn, &guid, edited).expect("update runs");
         let detail = fetch_transaction_inner(&conn, &guid)
             .expect("query runs")
@@ -2217,7 +2299,10 @@ mod tests {
         .unwrap();
         assert_eq!(amount_page_1.total_pages, 2);
         assert_eq!(amount_page_1.transactions[0].guid, "t1");
-        assert_eq!(amount_page_1.transactions[0].total_amount, 50.0);
+        assert_eq!(
+            amount_page_1.transactions[0].total_amount,
+            Units::from_cents(5_000)
+        );
         let amount_page_2 = fetch_transactions_inner(
             &conn,
             2,
@@ -2228,7 +2313,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(amount_page_2.transactions[0].guid, "t2");
-        assert_eq!(amount_page_2.transactions[0].total_amount, -15.0);
+        assert_eq!(
+            amount_page_2.transactions[0].total_amount,
+            Units::from_cents(-1_500)
+        );
     }
 
     #[test]
@@ -2310,7 +2398,7 @@ mod tests {
         let mut edited = balanced_input();
         edited.unreconcile = true;
         // Break the balance check so the save fails before writing anything.
-        edited.splits[0].amount = -1.0;
+        edited.splits[0].amount = Units::from_cents(-100);
         update_transaction_inner(&conn, &guid, edited).unwrap_err();
 
         let locks: i64 = conn
@@ -2429,6 +2517,40 @@ mod tests {
         assert_eq!(split_rows(&conn, &guid), before);
     }
 
+    /// An imported fraction finer than a unit reaches the form rounded; sent
+    /// back untouched, it keeps its stored fraction and reconcile state.
+    #[test]
+    fn untouched_imported_fraction_is_kept() {
+        let conn = setup_two_accounts();
+        let guid = reconciled_tx(&conn);
+        conn.execute(
+            "UPDATE splits SET value_num = CASE WHEN value_num < 0 THEN -1 ELSE 1 END,
+                    value_denom = 3,
+                    quantity_num = CASE WHEN value_num < 0 THEN -1 ELSE 1 END,
+                    quantity_denom = 3
+             WHERE tx_guid = ?1",
+            params![guid],
+        )
+        .unwrap();
+        let before = split_rows(&conn, &guid);
+        let detail = fetch_transaction_inner(&conn, &guid).unwrap().unwrap();
+        let mut input = input_for(&conn, &guid);
+        for s in &mut input.splits {
+            let shown = detail
+                .transaction
+                .splits
+                .iter()
+                .find(|d| Some(&d.guid) == s.guid.as_ref())
+                .unwrap();
+            s.amount = shown.amount;
+            s.quantity = shown.quantity;
+        }
+        assert_eq!(input.splits[0].amount, Units::new(-3_333));
+
+        update_transaction_inner(&conn, &guid, input).expect("edit runs");
+        assert_eq!(split_rows(&conn, &guid), before);
+    }
+
     #[test]
     fn changing_one_split_amount_resets_only_that_split() {
         let conn = setup_two_accounts();
@@ -2445,11 +2567,11 @@ mod tests {
         // Groceries 42.10 becomes 40.00 + a new 2.10 household split; the
         // reconciled checking side is untouched.
         let mut edited = input_for(&conn, &guid);
-        edited.splits[1].amount = 40.0;
+        edited.splits[1].amount = Units::from_cents(4_000);
         edited.splits.push(SplitInput {
             guid: None,
             account_guid: "household".to_string(),
-            amount: 2.10,
+            amount: Units::from_cents(210),
             quantity: None,
             memo: None,
         });
@@ -3121,7 +3243,7 @@ mod tests {
         }
 
         /// Up to 10M per leg with any of the 4 allowed decimals, plus the
-        /// balancing leg, as the editor sends them (decimal `f64`s).
+        /// balancing leg, as the editor sends them (exact `Units`).
         fn balanced_splits() -> impl Strategy<Value = Vec<SplitInput>> {
             prop::collection::vec(
                 (0..ACCOUNTS.len(), -100_000_000_000i64..=100_000_000_000),
@@ -3135,7 +3257,7 @@ mod tests {
                     .map(|(account, units)| SplitInput {
                         guid: None,
                         account_guid: ACCOUNTS[account].0.to_string(),
-                        amount: units as f64 / Units::SCALE as f64,
+                        amount: Units::new(units),
                         quantity: None,
                         memo: None,
                     })

@@ -58,6 +58,7 @@
   import { modKeyLabel } from '$lib/utils/platform';
   import { isIsoDate, today as sharedToday, todayStr } from '$lib/utils/date-utils.svelte';
   import { formatDate, plural } from '$lib/utils/format.svelte';
+  import { unitsToDecimal, type Units } from '$lib/utils/units';
   import { flattenAccountsForPicker } from '$lib/features/accounts/account-picker-utils';
   import { unsavedChanges } from '$lib/stores/unsaved-changes.svelte';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
@@ -90,7 +91,7 @@
      * missing amount leaves that split blank. */
     prefill?: {
       description: string;
-      splits: { accountGuid: string; amount?: number; memo?: string }[];
+      splits: { accountGuid: string; amount?: Units; memo?: string }[];
     } | null;
     title: string;
     headerDescription: string;
@@ -125,7 +126,7 @@
       const drafts = prefill.splits.map((s) => ({
         ...makeSplitDraft(nextKey()),
         accountGuid: s.accountGuid,
-        amount: s.amount === undefined ? '' : String(s.amount),
+        amount: s.amount === undefined ? '' : unitsToDecimal(s.amount),
         memo: s.memo ?? ''
       }));
       while (drafts.length < 2) drafts.push(makeSplitDraft(nextKey()));

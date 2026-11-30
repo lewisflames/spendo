@@ -27,6 +27,7 @@
     sessionCurrency
   } from '$lib/utils/format.svelte';
   import { errMsg } from '$lib/utils/error';
+  import { fromQuantity, quantityFromUnits } from '$lib/utils/quantity';
   import { statusFor } from '$lib/utils/reconcile';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import DimWrapper from '$lib/components/shared/dim-wrapper.svelte';
@@ -85,12 +86,13 @@
   /**
    * Native-unit line for a split ("10 AAPL", "-50 USD"): the raw quantity
    * differs from the signed report-currency amount whenever the account’s
-   * commodity is not the report currency unit (shares, FX).
+   * commodity is not the report currency unit (shares, FX). The backend sends
+   * no quantity when it equals the amount.
    */
   function quantityLine(split: SplitDetail): string | null {
-    if (split.quantity === 0) return null;
-    if (Math.abs(Math.abs(split.quantity) - Math.abs(split.amount)) < 1e-6) return null;
-    const n = formatNumber(Math.abs(split.quantity));
+    if (split.quantity === null || split.quantity === 0) return null;
+    if (Math.abs(split.quantity) === Math.abs(quantityFromUnits(split.amount))) return null;
+    const n = formatNumber(Math.abs(fromQuantity(split.quantity)));
     return split.commodity ? `${n} ${split.commodity}` : n;
   }
 </script>
@@ -171,7 +173,7 @@
         {/if}
         <div class="flex flex-col gap-0.5">
           <dt class="text-xs text-muted-foreground">Total</dt>
-          <dd><Amount value={d.totalAmount} tone /></dd>
+          <dd><Amount units={d.totalAmount} tone /></dd>
         </div>
         <div class="flex flex-col gap-0.5">
           <dt class="text-xs text-muted-foreground">Reconciled</dt>
@@ -232,7 +234,7 @@
                 </Table.Cell>
                 <Table.Cell class="py-2.5 text-right">
                   <Amount
-                    value={split.amount}
+                    units={split.amount}
                     format={(n) => formatSplitAmount(n, currency)}
                     tone
                   />

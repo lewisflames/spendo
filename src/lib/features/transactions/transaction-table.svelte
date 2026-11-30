@@ -76,7 +76,7 @@
   }
 
   function totalOf(txn: TransactionRow | DetailTransaction): number {
-    return isDetail(txn) ? fromUnits(txn.amount) : (txn as TransactionRow).totalAmount;
+    return fromUnits(isDetail(txn) ? txn.amount : (txn as TransactionRow).totalAmount);
   }
 
   // Date is fixed in the account ledger; only the all-transactions table can hide it.

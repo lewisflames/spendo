@@ -548,12 +548,18 @@ function tx(
         guid: `${guid}-a`,
         accountGuid: from,
         accountName: ACCOUNT_NAMES[from],
-        amount: -amount,
+        amount: toUnits(-amount),
         memo: null
       },
-      { guid: `${guid}-b`, accountGuid: to, accountName: ACCOUNT_NAMES[to], amount, memo: null }
+      {
+        guid: `${guid}-b`,
+        accountGuid: to,
+        accountName: ACCOUNT_NAMES[to],
+        amount: toUnits(amount),
+        memo: null
+      }
     ],
-    totalAmount: inflow ? amount : -amount,
+    totalAmount: toUnits(inflow ? amount : -amount),
     tags: [],
     payee: null,
     ...extra

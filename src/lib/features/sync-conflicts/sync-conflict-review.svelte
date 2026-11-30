@@ -196,8 +196,8 @@
                       {/each}
                     </div>
                   </Table.Cell>
-                  <Table.Cell class="py-2.5 text-right"><Amount value={b.amount} /></Table.Cell>
-                  <Table.Cell class="py-2.5 text-right"><Amount value={c.amount} /></Table.Cell>
+                  <Table.Cell class="py-2.5 text-right"><Amount units={b.amount} /></Table.Cell>
+                  <Table.Cell class="py-2.5 text-right"><Amount units={c.amount} /></Table.Cell>
                 </Table.Row>
               {/each}
             </Table.Body>

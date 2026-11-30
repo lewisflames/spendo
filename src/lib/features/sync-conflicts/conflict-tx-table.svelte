@@ -50,7 +50,7 @@
             <EmptyValue />
           {/if}
         </Table.Cell>
-        <Table.Cell class="py-2.5 text-right"><Amount value={tx.amount} /></Table.Cell>
+        <Table.Cell class="py-2.5 text-right"><Amount units={tx.amount} /></Table.Cell>
       </Table.Row>
     {/each}
   </Table.Body>

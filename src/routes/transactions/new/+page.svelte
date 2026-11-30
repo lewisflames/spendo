@@ -12,6 +12,7 @@
   import { fetchHoldingDetail, fetchTransaction } from '$lib/tauri';
   import { openTransaction } from '$lib/utils/navigation';
   import { todayStr } from '$lib/utils/date-utils.svelte';
+  import { ZERO_UNITS } from '$lib/utils/units';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
 
   let duplicateGuid = $derived(page.url.searchParams.get('duplicate'));
@@ -57,7 +58,9 @@
       mnemonic: d.holding.mnemonic,
       description: `${d.holding.mnemonic} dividend`,
       splits: [
-        ...(account ? [{ accountGuid: account.accountGuid, amount: 0, memo: 'Dividend' }] : []),
+        ...(account
+          ? [{ accountGuid: account.accountGuid, amount: ZERO_UNITS, memo: 'Dividend' }]
+          : []),
         { accountGuid: d.dividendAccounts[0]?.accountGuid ?? '' },
         { accountGuid: '' }
       ]

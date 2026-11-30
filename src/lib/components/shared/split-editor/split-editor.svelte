@@ -22,6 +22,8 @@
   } from '@lucide/svelte';
   import type { PickerAccount } from '$lib/features/accounts/account-picker-utils';
   import { formatSessionCurrency } from '$lib/utils/format.svelte';
+  import { fromUnits, negUnits, type Units } from '$lib/utils/units';
+  import { fromQuantity } from '$lib/utils/quantity';
   import {
     autoFillIndex,
     formatDraftAmount,
@@ -29,6 +31,7 @@
     isInvestmentAccountType,
     makeSplitDraft,
     parseAmount,
+    parseQuantity,
     remainderFor,
     splitBalance,
     splitErrors,
@@ -147,7 +150,7 @@
   function negateAmount(s: SplitDraft) {
     const n = parseAmount(s.amount);
     if (n === null) return;
-    s.amount = formatDraftAmount(-n);
+    s.amount = formatDraftAmount(negUnits(n));
   }
 
   function fillRemainder(i: number) {
@@ -182,9 +185,9 @@
   function unitPrice(s: SplitDraft): string | null {
     if (!s.showQuantity) return null;
     const amount = parseAmount(s.amount);
-    const quantity = parseAmount(s.quantity);
-    if (amount === null || quantity === null || Math.abs(quantity) < 1e-9) return null;
-    return `@ ${formatSessionCurrency(Math.abs(amount / quantity))}`;
+    const quantity = parseQuantity(s.quantity);
+    if (amount === null || quantity === null || quantity === 0) return null;
+    return `@ ${formatSessionCurrency(Math.abs(fromUnits(amount) / fromQuantity(quantity)))}`;
   }
 
   function hideQuantity(s: SplitDraft) {
@@ -326,7 +329,7 @@
         >
           {#if autoFill >= 0 && autoFillAmount !== null}
             <span class="tabular-nums">
-              Row {autoFill + 1} balances at {formatSessionCurrency(autoFillAmount)}
+              Row {autoFill + 1} balances at {formatSessionCurrency(fromUnits(autoFillAmount))}
             </span>
             <Button
               type="button"
@@ -342,7 +345,7 @@
             <span>Balanced</span>
           {:else if balance !== null}
             <span class="text-destructive tabular-nums">
-              Off by {formatSessionCurrency(Math.abs(balance))}
+              Off by {formatSessionCurrency(Math.abs(fromUnits(balance)))}
             </span>
           {:else if showErrors}
             Add an amount to every split.
@@ -355,7 +358,7 @@
   </Card.Content>
 </Card.Root>
 
-{#snippet rowMenu(s: SplitDraft, i: number, label: string, remainder: number | null)}
+{#snippet rowMenu(s: SplitDraft, i: number, label: string, remainder: Units | null)}
   <DropdownMenu.Root>
     <DropdownMenu.Trigger>
       {#snippet child({ props })}
