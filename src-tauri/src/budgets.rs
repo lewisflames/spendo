@@ -871,8 +871,8 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-             VALUES (?1, ?2, ?3, ?4, 100, ?4, 100)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+             VALUES (?1, ?2, ?3, ?4 * 100, ?4 * 1000000)",
             params![format!("s-{tag}"), tag, account, num],
         )
         .unwrap();

@@ -175,7 +175,7 @@ struct ParsedRow {
     post_date: Option<String>,
     description: Option<String>,
     amount: Option<Units>,
-    value_num: Option<i64>,
+    value_units: Option<i64>,
     num: Option<String>,
     notes: Option<String>,
     /// Category for this row: an import-rule match, else the fallback offset.
@@ -205,7 +205,7 @@ impl ParsedRow {
             post_date,
             description: Some(description.to_string()),
             amount: None,
-            value_num: None,
+            value_units: None,
             num: None,
             notes: None,
             offset_guid: None,
@@ -214,12 +214,12 @@ impl ParsedRow {
         }
     }
 
-    /// Attach the parsed amount to an error row; `value_num` mirrors `amount`
+    /// Attach the parsed amount to an error row; `value_units` mirrors `amount`
     /// so hashes match the valid path.
     fn with_amount(self, amount: Units, num: Option<String>, notes: Option<String>) -> Self {
         Self {
             amount: Some(amount),
-            value_num: Some(amount.raw()),
+            value_units: Some(amount.raw()),
             num,
             notes,
             ..self
@@ -442,7 +442,7 @@ fn parse_file_rows(
             post_date: Some(post_date),
             description: Some(description),
             amount: Some(amount),
-            value_num: Some(amount.raw()),
+            value_units: Some(amount.raw()),
             num,
             notes,
             offset_guid: Some(offset),
@@ -483,7 +483,7 @@ fn duplicate_flags(rows: &[ParsedRow], existing: &HashMap<String, i64>) -> HashM
         }
         let hash = csv_row_hash(
             row.post_date.as_deref().unwrap_or(""),
-            row.value_num.unwrap_or(0),
+            row.value_units.unwrap_or(0),
             row.description.as_deref().unwrap_or(""),
         );
         let duplicate = match remaining.get_mut(&hash) {

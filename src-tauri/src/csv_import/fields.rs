@@ -359,12 +359,12 @@ pub(super) fn validate_accounts(
     Ok(())
 }
 
-/// Stable duplicate key: `date | value_num (4dp) | lower(trim(desc))`.
-pub(super) fn csv_row_hash(post_date: &str, value_num: i64, description: &str) -> String {
+/// Stable duplicate key: `date | value_units | lower(trim(desc))`.
+pub(super) fn csv_row_hash(post_date: &str, value_units: i64, description: &str) -> String {
     let normalized = format!(
         "{}|{}|{}",
         post_date,
-        value_num,
+        value_units,
         description.trim().to_lowercase()
     );
     utils::hex_digest(Sha256::digest(normalized.as_bytes()))
@@ -382,7 +382,7 @@ pub(super) fn load_existing_counts(
 ) -> Result<HashMap<String, i64>, AppError> {
     let mut stmt = conn
         .prepare(
-            "SELECT substr(t.post_date, 1, 10), s.value_num, COALESCE(t.description, ''), COUNT(*)
+            "SELECT substr(t.post_date, 1, 10), s.value_units, COALESCE(t.description, ''), COUNT(*)
              FROM splits s JOIN transactions t ON t.guid = s.tx_guid
              WHERE s.account_guid = ?1
                AND substr(t.post_date, 1, 10) BETWEEN ?2 AND ?3
@@ -392,16 +392,16 @@ pub(super) fn load_existing_counts(
     let rows = stmt
         .query_map(params![target_guid, min_date, max_date], |row| {
             let date: String = row.get(0)?;
-            let value_num: i64 = row.get(1)?;
+            let value_units: i64 = row.get(1)?;
             let desc: String = row.get(2)?;
             let count: i64 = row.get(3)?;
-            Ok((date, value_num, desc, count))
+            Ok((date, value_units, desc, count))
         })
         .map_err(AppError::from)?;
     let mut out = HashMap::new();
     for row in rows {
-        let (date, value_num, desc, count) = row.map_err(AppError::from)?;
-        out.insert(csv_row_hash(&date, value_num, &desc), count);
+        let (date, value_units, desc, count) = row.map_err(AppError::from)?;
+        out.insert(csv_row_hash(&date, value_units, &desc), count);
     }
     Ok(out)
 }

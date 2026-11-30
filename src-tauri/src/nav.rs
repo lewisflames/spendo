@@ -88,14 +88,14 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom, reconcile_state)
-             VALUES (?1, ?2, 'checking', 100, 100, 100, 100, ?3)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units, reconcile_state)
+             VALUES (?1, ?2, 'checking', 10000, 100000000, ?3)",
             params![format!("s-{tag}"), tag, reconcile_state],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom, reconcile_state)
-             VALUES (?1, ?2, 'groceries', -100, 100, -100, 100, NULL)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units, reconcile_state)
+             VALUES (?1, ?2, 'groceries', -10000, -100000000, NULL)",
             params![format!("s2-{tag}"), tag],
         )
         .unwrap();

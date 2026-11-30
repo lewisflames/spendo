@@ -646,8 +646,8 @@ mod tests {
             .unwrap();
             for (i, (account, value)) in splits.iter().enumerate() {
                 conn.execute(
-                    "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-                     VALUES (?1, ?2, ?3, ?4, 100, ?4, 100)",
+                    "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+                     VALUES (?1, ?2, ?3, ?4 * 100, ?4 * 1000000)",
                     params![format!("{guid}-{i}"), guid, account, value],
                 )
                 .unwrap();
@@ -717,9 +717,9 @@ mod tests {
         let conn = setup();
         conn.execute_batch(
             "INSERT INTO transactions (guid, post_date) VALUES ('ret23', '2024-04-16');
-             INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom) VALUES
-               ('ret23-0', 'ret23', 'bank', 40152, 100, 40152, 100),
-               ('ret23-1', 'ret23', 'settle', -40152, 100, -40152, 100);",
+             INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units) VALUES
+               ('ret23-0', 'ret23', 'bank', 4015200, 40152000000),
+               ('ret23-1', 'ret23', 'settle', -4015200, -40152000000);",
         )
         .unwrap();
         let s = fetch_tax_summary_inner(&conn, 2023).unwrap();
@@ -778,9 +778,9 @@ mod tests {
              INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid) VALUES
                ('etf', 'ibkr-iwda', 'STOCK', 'root', 0, 'c-etf');
              INSERT INTO transactions (guid, post_date) VALUES ('buy', '2025-04-01');
-             INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom) VALUES
-               ('buy-0', 'buy', 'bank', -10000, 100, -10000, 100),
-               ('buy-1', 'buy', 'etf', 10000, 100, 100, 100);",
+             INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units) VALUES
+               ('buy-0', 'buy', 'bank', -1000000, -10000000000),
+               ('buy-1', 'buy', 'etf', 1000000, 100000000);",
         )
         .unwrap();
         let s = fetch_tax_summary_inner(&conn, 2025).unwrap();
@@ -792,9 +792,9 @@ mod tests {
         let conn = setup();
         conn.execute_batch(
             "INSERT INTO transactions (guid, post_date) VALUES ('fut', '2099-01-01');
-             INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom) VALUES
-               ('fut-0', 'fut', 'bank', 100000, 100, 100000, 100),
-               ('fut-1', 'fut', 'payroll', -100000, 100, -100000, 100);",
+             INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units) VALUES
+               ('fut-0', 'fut', 'bank', 10000000, 100000000000),
+               ('fut-1', 'fut', 'payroll', -10000000, -100000000000);",
         )
         .unwrap();
         let s = fetch_tax_summary_inner(&conn, 2099).unwrap();

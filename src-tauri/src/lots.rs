@@ -4,8 +4,8 @@
 //! Lots are derived on every request, never stored, so they can't go stale
 //! after an import or a bulk edit.
 
-/// Share amounts below this are treated as zero (float dust from
-/// `quantity_num / quantity_denom`).
+/// Share amounts below this are treated as zero (float dust from summing
+/// share counts as `f64`).
 const SHARE_EPS: f64 = 1e-9;
 
 /// Money amounts below this count as zero when telling a stock split (no

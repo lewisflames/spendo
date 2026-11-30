@@ -692,7 +692,7 @@ fn load_page_splits(
              FROM splits s
              JOIN accounts a ON a.guid = s.account_guid
              WHERE s.tx_guid IN ({})
-             ORDER BY s.tx_guid, ABS(s.value_num) DESC",
+             ORDER BY s.tx_guid, ABS(s.value_units) DESC",
             VALUE_UNITS,
             sql::in_clause(chunk.len()),
         );
@@ -1004,8 +1004,8 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-             VALUES (?1, ?2, ?3, ?4, 100, ?4, 100)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+             VALUES (?1, ?2, ?3, ?4 * 100, ?4 * 1000000)",
             params![format!("s-{tag}"), tag, account, value_num],
         )
         .unwrap();
@@ -1324,9 +1324,9 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom) VALUES
-             ('s-aapl', 't-aapl', 'broker', 100000, 100, 10, 1),
-             ('s-xyz', 't-xyz', 'vault', 70000, 100, 5, 1)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units) VALUES
+             ('s-aapl', 't-aapl', 'broker', 10000000, 1000000000),
+             ('s-xyz', 't-xyz', 'vault', 7000000, 500000000)",
             [],
         )
         .unwrap();

@@ -270,9 +270,9 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom, memo)
-             VALUES ('s1', 't1', 'gro', 5000, 100, 5000, 100, 'food'),
-                    ('s2', 't1', 'chk', -5000, 100, -5000, 100, NULL)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units, memo)
+             VALUES ('s1', 't1', 'gro', 500000, 5000000000, 'food'),
+                    ('s2', 't1', 'chk', -500000, -5000000000, NULL)",
             [],
         )
         .unwrap();
@@ -283,8 +283,8 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-             VALUES ('s3', 't2', 'gro', 100, 100, 100, 100)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+             VALUES ('s3', 't2', 'gro', 10000, 100000000)",
             [],
         )
         .unwrap();
@@ -295,8 +295,8 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-             VALUES ('s4', 't3', 'brk', 100000, 100, 10, 1)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+             VALUES ('s4', 't3', 'brk', 10000000, 1000000000)",
             [],
         )
         .unwrap();

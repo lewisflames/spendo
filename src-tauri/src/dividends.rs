@@ -352,8 +352,8 @@ mod tests {
         .unwrap();
         for (i, (account, shares, value)) in legs.iter().enumerate() {
             conn.execute(
-                "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-                 VALUES (?1, ?2, ?3, ?4, 1, ?5, 1)",
+                "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+                 VALUES (?1, ?2, ?3, ?4 * 10000, ?5 * 100000000)",
                 params![format!("{tx}-{i}"), tx, account, value, shares],
             )
             .unwrap();

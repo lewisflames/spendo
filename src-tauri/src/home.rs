@@ -302,8 +302,8 @@ mod tests {
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-                 VALUES (?1, ?2, 'checking', ?3, 100, ?3, 100)",
+                "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+                 VALUES (?1, ?2, 'checking', ?3 * 100, ?3 * 1000000)",
                 params![format!("s-{tag}"), tag, value],
             )
             .unwrap();
@@ -343,8 +343,8 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-             VALUES ('s-card', 't-card', 'card', -4_000, 100, -4_000, 100)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+             VALUES ('s-card', 't-card', 'card', -400000, -4000000000)",
             [],
         )
         .unwrap();
@@ -361,8 +361,8 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-             VALUES ('s-future', 't-future', 'checking', 99_000, 100, 99_000, 100)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+             VALUES ('s-future', 't-future', 'checking', 9900000, 99000000000)",
             [],
         )
         .unwrap();
@@ -380,8 +380,8 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-             VALUES (?1, ?2, ?3, ?4, 100, ?5, 100)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+             VALUES (?1, ?2, ?3, ?4 * 100, ?5 * 1000000)",
             params![format!("s-{tag}"), tag, account, value, qty],
         )
         .unwrap();

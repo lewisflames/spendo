@@ -97,7 +97,7 @@ fn fetch_transit_check_inner(
                 {VALUE_UNITS},
                 (SELECT a.name FROM splits o JOIN accounts a ON a.guid = o.account_guid
                   WHERE o.tx_guid = s.tx_guid AND o.account_guid <> s.account_guid
-                  ORDER BY abs(o.value_num * 1.0 / o.value_denom) DESC, o.guid LIMIT 1)
+                  ORDER BY abs(o.value_units) DESC, o.guid LIMIT 1)
          FROM splits s JOIN transactions t ON t.guid = s.tx_guid
          WHERE s.account_guid = ?1 AND {}
          ORDER BY t.post_date, t.guid, s.guid",
@@ -183,10 +183,9 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom,
-                                 quantity_num, quantity_denom)
-             VALUES (?1 || '-t', ?1, 'transit', ?2, 100, ?2, 100),
-                    (?1 || '-o', ?1, ?3, -?2, 100, -?2, 100)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+             VALUES (?1 || '-t', ?1, 'transit', ?2 * 100, ?2 * 1000000),
+                    (?1 || '-o', ?1, ?3, -?2 * 100, -?2 * 1000000)",
             params![tx, amount_cents, other],
         )
         .unwrap();

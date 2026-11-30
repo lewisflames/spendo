@@ -12,13 +12,6 @@ use crate::utils;
 use crate::utils::opt_text;
 use crate::utils::{SortDir, TxSortKey};
 
-/// Fixed denominators for manual-entry rational storage. `commodities` carries
-/// no SCU/fraction column, so per-commodity precision is out of scope for the
-/// MVP: 4dp covers all fiat + sub-cent FX rounding, 8dp covers fractional
-/// shares.
-pub const VALUE_DENOM: i64 = 10_000;
-pub const QUANTITY_DENOM: i64 = 100_000_000;
-
 /// One split as entered in the manual editor. `amount` is the raw native
 /// amount exactly as displayed in the detail view (debits/credits sum to
 /// zero); `quantity` defaults to `amount` for cash accounts and carries share
@@ -84,10 +77,9 @@ pub struct SplitInfo {
 #[derive(Debug, Clone)]
 struct SplitData {
     info: SplitInfo,
-    /// Raw signed quantity (`quantity_num/denom`) — share counts for
+    /// Raw signed quantity (`quantity_units`) — share counts for
     /// investment accounts; equals `amount` for plain currency accounts.
     quantity: Quantity,
-    reconciled: bool,
     /// Reconcile state ('n' new, 'c' cleared, 'y' reconciled).
     reconcile_state: Option<String>,
     /// Description of the split's account (falls back to its name in the UI).
@@ -110,7 +102,6 @@ impl SplitData {
                 .then_some(self.quantity),
             commodity: self.commodity.clone(),
             memo: self.info.memo.clone(),
-            reconciled: self.reconciled,
             reconcile_state: self.reconcile_state.clone(),
             account_description: self.account_description.clone(),
             account_code: self.account_code.clone(),
@@ -130,7 +121,6 @@ pub struct SplitDetail {
     pub quantity: Option<Quantity>,
     pub commodity: Option<String>,
     pub memo: Option<String>,
-    pub reconciled: bool,
     pub reconcile_state: Option<String>,
     pub account_description: Option<String>,
     pub account_code: Option<String>,
@@ -514,7 +504,6 @@ fn fetch_splits_for_txns_with(
                     t.post_date,
                     c.mnemonic as commodity,
                     {} as quantity,
-                    s.reconciled,
                     a.description as account_description,
                     s.reconcile_state,
                     a.code as account_code
@@ -524,7 +513,7 @@ fn fetch_splits_for_txns_with(
              JOIN transactions t ON t.guid = s.tx_guid
              WHERE s.tx_guid IN ({})
              ORDER BY s.tx_guid,
-                      ABS(CAST(s.value_num AS REAL) / CAST(s.value_denom AS REAL)) DESC,
+                      ABS(s.value_units) DESC,
                       signed_amount ASC,
                       s.guid ASC",
             VALUE_UNITS,
@@ -550,10 +539,9 @@ fn fetch_splits_for_txns_with(
                         },
                         commodity: row.get::<_, Option<String>>(8)?,
                         quantity: row.get(9)?,
-                        reconciled: row.get::<_, i64>(10)? != 0,
-                        account_description: row.get::<_, Option<String>>(11)?,
-                        account_code: row.get::<_, Option<String>>(13)?,
-                        reconcile_state: row.get::<_, Option<String>>(12)?,
+                        account_description: row.get::<_, Option<String>>(10)?,
+                        account_code: row.get::<_, Option<String>>(12)?,
+                        reconcile_state: row.get::<_, Option<String>>(11)?,
                     },
                     row.get::<_, Units>(6)?,  // signed_amount
                     row.get::<_, String>(7)?, // post_date
@@ -975,12 +963,10 @@ pub async fn fetch_transaction(
 
 // ── Manual editor: create / update / delete ─────────────────────────────────
 
-/// A split's amounts as stored: `(value_num, value_denom, quantity_num,
-/// quantity_denom)`.
-type StoredAmounts = (i64, i64, i64, i64);
+/// A split's amounts as stored: `(value_units, quantity_units)`.
+type StoredAmounts = (Units, Quantity);
 
-/// Encode every leg at the fixed denominators and require the values to sum
-/// to zero. `validate_tx_body_with` already checks the same integers; this
+/// Check every leg's amounts and require the values to sum to zero. `validate_tx_body_with` already checks the same integers; this
 /// guards callers that skip it.
 fn stored_amounts(splits: &[SplitInput]) -> Result<Vec<StoredAmounts>, AppError> {
     let converted: Vec<StoredAmounts> = splits
@@ -988,12 +974,12 @@ fn stored_amounts(splits: &[SplitInput]) -> Result<Vec<StoredAmounts>, AppError>
         .map(|s| {
             let value = split_units(s.amount)?;
             let qty = split_input_quantity(s)?;
-            Ok((value.raw(), VALUE_DENOM, qty.raw(), QUANTITY_DENOM))
+            Ok((value, qty))
         })
         .collect::<Result<Vec<_>, AppError>>()?;
     if converted.len() > 1 {
-        let sum: i64 = converted.iter().map(|(num, _, _, _)| *num).sum();
-        if sum != 0 {
+        let sum: Units = converted.iter().map(|(value, _)| *value).sum();
+        if !sum.is_zero() {
             return Err(AppError::Validation(
                 "Splits are out of balance. Debits should equal credits".to_string(),
             ));
@@ -1012,21 +998,18 @@ fn insert_converted_splits(
     // the connection-level cache), instead of re-preparing per leg.
     let mut insert = conn.prepare_cached(
         "INSERT INTO splits
-              (guid, tx_guid, account_guid, value_num, value_denom,
-               quantity_num, quantity_denom, reconcile_state, reconciled, memo)
-              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'n', 0, ?8)",
+              (guid, tx_guid, account_guid, value_units, quantity_units, reconcile_state, memo)
+              VALUES (?1, ?2, ?3, ?4, ?5, 'n', ?6)",
     )?;
     let mut guids = Vec::with_capacity(splits.len());
-    for (s, (value_num, value_denom, quantity_num, quantity_denom)) in splits {
+    for (s, (value, quantity)) in splits {
         let split_guid = uuid::Uuid::new_v4().to_string();
         insert.execute(params![
             split_guid,
             tx_guid,
             s.account_guid,
-            value_num,
-            value_denom,
-            quantity_num,
-            quantity_denom,
+            value,
+            quantity,
             opt_text(&s.memo),
         ])?;
         guids.push(split_guid);
@@ -1035,7 +1018,7 @@ fn insert_converted_splits(
 }
 
 /// `pub(crate)` for `schedules.rs` (posting a due occurrence reuses the exact
-/// manual-entry split encoding: fixed denominators, `'n'` reconcile state).
+/// manual-entry split encoding: exact units, `'n'` reconcile state).
 pub(crate) fn insert_split_rows(
     conn: &Connection,
     tx_guid: &str,
@@ -1074,7 +1057,7 @@ struct StoredSplit {
 
 fn stored_splits(conn: &Connection, tx_guid: &str) -> Result<Vec<StoredSplit>, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT guid, account_guid, value_num, value_denom, quantity_num, quantity_denom,
+        "SELECT guid, account_guid, value_units, quantity_units,
                 memo, COALESCE(reconcile_state IN ('c', 'y'), 0)
          FROM splits WHERE tx_guid = ?1",
     )?;
@@ -1083,31 +1066,19 @@ fn stored_splits(conn: &Connection, tx_guid: &str) -> Result<Vec<StoredSplit>, A
             Ok(StoredSplit {
                 guid: row.get(0)?,
                 account_guid: row.get(1)?,
-                amounts: (row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?),
-                memo: row.get(6)?,
-                locked: row.get(7)?,
+                amounts: (row.get(2)?, row.get(3)?),
+                memo: row.get(4)?,
+                locked: row.get(5)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
 }
 
-/// Whether the edit form sent a stored split's amounts back unchanged.
-/// Imported books store other denominators than [`VALUE_DENOM`] (a third, or
-/// more quantity decimals), which reach the form rounded the way reads round
-/// them, so an untouched split compares equal after that rounding and keeps
-/// its stored fraction.
-fn same_amounts(stored: StoredAmounts, input: StoredAmounts) -> bool {
-    // `input` is at the fixed denominators, which are the scales.
-    let (value_num, value_denom, quantity_num, quantity_denom) = stored;
-    Units::from_fraction(value_num, value_denom).raw() == input.0
-        && Quantity::from_fraction(quantity_num, quantity_denom).raw() == input.2
-}
-
 /// What an update does to each split, matched by GUID.
 struct SplitPlan<'a> {
-    /// Same account and amounts: only the memo may change. Reconcile state,
-    /// statement batch and stored fractions stay.
+    /// Same account and amounts: only the memo may change. Reconcile state and
+    /// statement batch stay.
     kept: Vec<(&'a StoredSplit, &'a SplitInput)>,
     /// Account or amounts changed: rewritten and reset to `'n'`.
     changed: Vec<(&'a StoredSplit, &'a SplitInput, StoredAmounts)>,
@@ -1140,10 +1111,7 @@ fn plan_split_changes<'a>(
         // adds the other rows.
         let old = input.guid.as_deref().and_then(|g| unmatched.remove(g));
         match old {
-            Some(old)
-                if old.account_guid == input.account_guid
-                    && same_amounts(old.amounts, new_amounts) =>
-            {
+            Some(old) if old.account_guid == input.account_guid && old.amounts == new_amounts => {
                 plan.kept.push((old, input));
             }
             Some(old) => plan.changed.push((old, input, new_amounts)),
@@ -1172,18 +1140,15 @@ fn apply_split_plan(conn: &Connection, tx_guid: &str, plan: &SplitPlan) -> Resul
             )?;
         }
     }
-    for (old, input, (value_num, value_denom, quantity_num, quantity_denom)) in &plan.changed {
+    for (old, input, (value, quantity)) in &plan.changed {
         conn.execute(
-            "UPDATE splits SET account_guid = ?1, value_num = ?2, value_denom = ?3,
-                    quantity_num = ?4, quantity_denom = ?5, memo = ?6,
-                    reconcile_state = 'n', reconciled = 0
-             WHERE guid = ?7",
+            "UPDATE splits SET account_guid = ?1, value_units = ?2, quantity_units = ?3,
+                    memo = ?4, reconcile_state = 'n'
+             WHERE guid = ?5",
             params![
                 input.account_guid,
-                value_num,
-                value_denom,
-                quantity_num,
-                quantity_denom,
+                value,
+                quantity,
                 opt_text(&input.memo),
                 old.guid,
             ],
@@ -1834,8 +1799,8 @@ mod tests {
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-                 VALUES (?1, ?2, 'checking', ?3, 100, ?3, 100)",
+                "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+                 VALUES (?1, ?2, 'checking', ?3 * 100, ?3 * 1000000)",
                 params![format!("s-{tag}"), tag, value],
             )
             .unwrap();
@@ -1955,7 +1920,7 @@ mod tests {
         assert_eq!(validate_post_date(&today).unwrap(), today);
     }
 
-    /// Regression: the total used an unstable `ABS(value_num)` tie-break, so a
+    /// Regression: the total used an unstable magnitude-only tie-break, so a
     /// balanced purchase could total +42.10 (income-colored) depending on the
     /// order its splits were inserted.
     #[test]
@@ -2028,7 +1993,7 @@ mod tests {
         );
         let stored: i64 = conn
             .query_row(
-                "SELECT SUM(value_num) FROM splits WHERE tx_guid = ?1 AND account_guid = 'groceries'",
+                "SELECT SUM(value_units) FROM splits WHERE tx_guid = ?1 AND account_guid = 'groceries'",
                 params![guid],
                 |r| r.get(0),
             )
@@ -2204,8 +2169,8 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-             VALUES ('s-t3', 't3', 'checking', 100, 100, 100, 100)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+             VALUES ('s-t3', 't3', 'checking', 10000, 100000000)",
             [],
         )
         .unwrap();
@@ -2346,7 +2311,7 @@ mod tests {
         let conn = setup_two_accounts();
         let guid = create_transaction_inner(&conn, balanced_input()).unwrap();
         conn.execute(
-            "UPDATE splits SET reconcile_state = 'y', reconciled = 1 WHERE tx_guid = ?1",
+            "UPDATE splits SET reconcile_state = 'y' WHERE tx_guid = ?1",
             params![guid],
         )
         .unwrap();
@@ -2365,20 +2330,11 @@ mod tests {
         );
         for split in &detail.transaction.splits {
             assert_eq!(split.reconcile_state.as_deref(), Some("n"));
-            assert!(!split.reconciled);
         }
-        let cached: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM splits WHERE tx_guid = ?1 AND reconciled != 0",
-                params![guid],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(cached, 0);
 
         // Delete takes the same confirmation flag.
         conn.execute(
-            "UPDATE splits SET reconcile_state = 'c', reconciled = 1 WHERE tx_guid = ?1",
+            "UPDATE splits SET reconcile_state = 'c' WHERE tx_guid = ?1",
             params![guid],
         )
         .unwrap();
@@ -2390,7 +2346,7 @@ mod tests {
         let conn = setup_two_accounts();
         let guid = create_transaction_inner(&conn, balanced_input()).unwrap();
         conn.execute(
-            "UPDATE splits SET reconcile_state = 'y', reconciled = 1 WHERE tx_guid = ?1",
+            "UPDATE splits SET reconcile_state = 'y' WHERE tx_guid = ?1",
             params![guid],
         )
         .unwrap();
@@ -2411,17 +2367,17 @@ mod tests {
         assert_eq!(locks, 2);
     }
 
-    /// `(guid, account, value_num, reconcile_state, reconciled)` per split,
-    /// ordered by account.
-    fn split_rows(conn: &Connection, tx_guid: &str) -> Vec<(String, String, i64, String, i64)> {
+    /// `(guid, account, value_units, reconcile_state)` per split, ordered by
+    /// account.
+    fn split_rows(conn: &Connection, tx_guid: &str) -> Vec<(String, String, i64, String)> {
         let mut stmt = conn
             .prepare(
-                "SELECT guid, account_guid, value_num, reconcile_state, reconciled
+                "SELECT guid, account_guid, value_units, reconcile_state
                  FROM splits WHERE tx_guid = ?1 ORDER BY account_guid",
             )
             .unwrap();
         stmt.query_map(params![tx_guid], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })
         .unwrap()
         .collect::<Result<_, _>>()
@@ -2432,7 +2388,7 @@ mod tests {
     fn reconciled_tx(conn: &Connection) -> String {
         let guid = create_transaction_inner(conn, balanced_input()).unwrap();
         conn.execute(
-            "UPDATE splits SET reconcile_state = 'y', reconciled = 1 WHERE tx_guid = ?1",
+            "UPDATE splits SET reconcile_state = 'y' WHERE tx_guid = ?1",
             params![guid],
         )
         .unwrap();
@@ -2500,58 +2456,6 @@ mod tests {
     }
 
     #[test]
-    fn same_amount_in_another_denominator_counts_as_unchanged() {
-        let conn = setup_two_accounts();
-        let guid = reconciled_tx(&conn);
-        // As an imported book stores it: cents instead of 1/10000.
-        conn.execute(
-            "UPDATE splits SET value_num = value_num / 100, value_denom = 100,
-                    quantity_num = quantity_num / 1000000, quantity_denom = 100
-             WHERE tx_guid = ?1",
-            params![guid],
-        )
-        .unwrap();
-        let before = split_rows(&conn, &guid);
-
-        update_transaction_inner(&conn, &guid, input_for(&conn, &guid)).expect("edit runs");
-        assert_eq!(split_rows(&conn, &guid), before);
-    }
-
-    /// An imported fraction finer than a unit reaches the form rounded; sent
-    /// back untouched, it keeps its stored fraction and reconcile state.
-    #[test]
-    fn untouched_imported_fraction_is_kept() {
-        let conn = setup_two_accounts();
-        let guid = reconciled_tx(&conn);
-        conn.execute(
-            "UPDATE splits SET value_num = CASE WHEN value_num < 0 THEN -1 ELSE 1 END,
-                    value_denom = 3,
-                    quantity_num = CASE WHEN value_num < 0 THEN -1 ELSE 1 END,
-                    quantity_denom = 3
-             WHERE tx_guid = ?1",
-            params![guid],
-        )
-        .unwrap();
-        let before = split_rows(&conn, &guid);
-        let detail = fetch_transaction_inner(&conn, &guid).unwrap().unwrap();
-        let mut input = input_for(&conn, &guid);
-        for s in &mut input.splits {
-            let shown = detail
-                .transaction
-                .splits
-                .iter()
-                .find(|d| Some(&d.guid) == s.guid.as_ref())
-                .unwrap();
-            s.amount = shown.amount;
-            s.quantity = shown.quantity;
-        }
-        assert_eq!(input.splits[0].amount, Units::new(-3_333));
-
-        update_transaction_inner(&conn, &guid, input).expect("edit runs");
-        assert_eq!(split_rows(&conn, &guid), before);
-    }
-
-    #[test]
     fn changing_one_split_amount_resets_only_that_split() {
         let conn = setup_two_accounts();
         conn.execute(
@@ -2591,10 +2495,7 @@ mod tests {
         let groceries = after.iter().find(|r| r.1 == "groceries").unwrap();
         let old_groceries = before.iter().find(|r| r.1 == "groceries").unwrap();
         assert_eq!(groceries.0, old_groceries.0, "edited split keeps its GUID");
-        assert_eq!(
-            (groceries.2, groceries.3.as_str(), groceries.4),
-            (400_000, "n", 0)
-        );
+        assert_eq!((groceries.2, groceries.3.as_str()), (400_000, "n"));
         let household = after.iter().find(|r| r.1 == "household").unwrap();
         assert_eq!((household.2, household.3.as_str()), (21_000, "n"));
 
@@ -2632,7 +2533,7 @@ mod tests {
 
         // An unlocked split moves freely.
         conn.execute(
-            "UPDATE splits SET reconcile_state = 'n', reconciled = 0
+            "UPDATE splits SET reconcile_state = 'n'
              WHERE tx_guid = ?1 AND account_guid = 'groceries'",
             params![guid],
         )
@@ -2666,7 +2567,7 @@ mod tests {
 
     fn lock_tx(conn: &Connection, tx_guid: &str, account: &str) {
         conn.execute(
-            "UPDATE splits SET reconcile_state = 'y', reconciled = 1
+            "UPDATE splits SET reconcile_state = 'y'
              WHERE tx_guid = ?1 AND account_guid = ?2",
             params![tx_guid, account],
         )

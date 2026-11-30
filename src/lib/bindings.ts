@@ -1483,7 +1483,6 @@ export type SplitDetail = {
 	quantity: number & { readonly __brand: "Quantity" } | null,
 	commodity: string | null,
 	memo: string | null,
-	reconciled: boolean,
 	reconcileState: string | null,
 	accountDescription: string | null,
 	accountCode: string | null,

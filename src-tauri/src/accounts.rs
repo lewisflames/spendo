@@ -712,10 +712,10 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom) VALUES
-             ('s-cash', 't-cash', 'checking', 50000, 100, 50000, 100),
-             ('s-aapl', 't-aapl', 'broker', 100000, 100, 10, 1),
-             ('s-xyz', 't-xyz', 'vault', 70000, 100, 5, 1)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units) VALUES
+             ('s-cash', 't-cash', 'checking', 5000000, 50000000000),
+             ('s-aapl', 't-aapl', 'broker', 10000000, 1000000000),
+             ('s-xyz', 't-xyz', 'vault', 7000000, 500000000)",
             [],
         )
         .unwrap();
@@ -797,8 +797,8 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-             VALUES ('s-future', 't-future', 'checking', 10000, 100, 10000, 100)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+             VALUES ('s-future', 't-future', 'checking', 1000000, 10000000000)",
             [],
         )
         .unwrap();

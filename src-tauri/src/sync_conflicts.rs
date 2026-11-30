@@ -14,7 +14,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::db::{self, AppError, AppState};
-use crate::units::Units;
+use crate::units::{Quantity, Units};
 
 const MARKER: &str = ".sync-conflict-";
 
@@ -161,8 +161,8 @@ fn resolve_conflict(book: &Path, file_name: &str) -> Result<SyncConflictCopy, Ap
     Ok(copy)
 }
 
-/// A split's comparable content: account, reduced value, reduced quantity, memo.
-type SplitKey = (String, (i64, i64), (i64, i64), String);
+/// A split's comparable content: account, value, quantity, memo.
+type SplitKey = (String, Units, Quantity, String);
 
 /// Everything compared for one transaction.
 #[derive(Debug, Default, PartialEq)]
@@ -173,29 +173,12 @@ struct TxSnap {
     notes: Option<String>,
     payee: Option<String>,
     tags: Vec<String>,
-    /// (account, reduced value, reduced quantity, memo), sorted.
+    /// (account, value, quantity, memo), sorted.
     splits: Vec<SplitKey>,
     /// Reconcile states in the order of `splits`.
     states: Vec<String>,
     amount: Units,
     accounts: Vec<String>,
-}
-
-fn reduce(num: i64, denom: i64) -> (i64, i64) {
-    fn gcd(a: i64, b: i64) -> i64 {
-        let (mut a, mut b) = (a.unsigned_abs(), b.unsigned_abs());
-        while b != 0 {
-            (a, b) = (b, a % b);
-        }
-        a as i64
-    }
-    let g = gcd(num, denom).max(1);
-    let (n, d) = (num / g, denom / g);
-    if d < 0 {
-        (-n, -d)
-    } else {
-        (n, d)
-    }
 }
 
 /// Read every transaction of a book (future-dated ones too: this compares
@@ -233,40 +216,50 @@ fn read_snapshot(conn: &Connection) -> Result<HashMap<String, TxSnap>, AppError>
     type SplitRow = (
         String,
         String,
-        i64,
-        i64,
-        i64,
-        i64,
         Option<String>,
         Option<String>,
+        Units,
+        Quantity,
     );
+    // Version 4 stores units; older copies GnuCash-style fractions, read
+    // rounded the way the v4 migration converts them.
+    let units_columns = conn
+        .prepare("SELECT 1 FROM pragma_table_info('splits') WHERE name = 'value_units'")?
+        .exists([])?;
     let mut per_tx: HashMap<String, Vec<(SplitKey, String)>> = HashMap::new();
-    let mut stmt = conn.prepare(
-        "SELECT tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom,
-                reconcile_state, memo
-         FROM splits",
-    )?;
+    let mut stmt = conn.prepare(if units_columns {
+        "SELECT tx_guid, account_guid, reconcile_state, memo, value_units, quantity_units
+         FROM splits"
+    } else {
+        "SELECT tx_guid, account_guid, reconcile_state, memo, value_num, value_denom,
+                quantity_num, quantity_denom
+         FROM splits"
+    })?;
     let rows = stmt.query_map([], |r| -> rusqlite::Result<SplitRow> {
-        Ok((
-            r.get(0)?,
-            r.get(1)?,
-            r.get(2)?,
-            r.get(3)?,
-            r.get(4)?,
-            r.get(5)?,
-            r.get(6)?,
-            r.get(7)?,
-        ))
+        let (value, quantity) = if units_columns {
+            (r.get(4)?, r.get(5)?)
+        } else {
+            let (vn, vd, qn, qd): (i64, i64, i64, i64) =
+                (r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?);
+            (
+                if vd == 0 {
+                    Units::ZERO
+                } else {
+                    Units::from_fraction(vn, vd)
+                },
+                if qd == 0 {
+                    Quantity::new(0)
+                } else {
+                    Quantity::from_fraction(qn, qd)
+                },
+            )
+        };
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, value, quantity))
     })?;
     for row in rows {
-        let (tx, account, vn, vd, qn, qd, state, memo) = row?;
+        let (tx, account, state, memo, value, quantity) = row?;
         per_tx.entry(tx).or_default().push((
-            (
-                account,
-                reduce(vn, vd),
-                reduce(qn, qd),
-                memo.unwrap_or_default(),
-            ),
+            (account, value, quantity, memo.unwrap_or_default()),
             state.unwrap_or_else(|| "n".to_string()),
         ));
     }
@@ -277,13 +270,7 @@ fn read_snapshot(conn: &Connection) -> Result<HashMap<String, TxSnap>, AppError>
         splits.sort();
         snap.amount = splits
             .iter()
-            .map(|((_, (n, d), ..), _)| {
-                if *d == 0 {
-                    Units::ZERO
-                } else {
-                    Units::from_fraction(*n, *d)
-                }
-            })
+            .map(|((_, value, ..), _)| *value)
             .filter(|v| *v > Units::ZERO)
             .sum();
         let mut accounts: Vec<String> = splits
@@ -488,13 +475,13 @@ mod tests {
                 ('t-same', '2026-01-01', 'Coffee'),
                 ('t-edit', '2026-01-02', 'Groceries'),
                 ('t-gone', '2026-01-03', 'Cinema');
-             INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom, reconcile_state) VALUES
-                ('s1', 't-same', 'a-food', 350, 100, 350, 100, 'n'),
-                ('s2', 't-same', 'a-bank', -350, 100, -350, 100, 'n'),
-                ('s3', 't-edit', 'a-food', 4000, 100, 4000, 100, 'n'),
-                ('s4', 't-edit', 'a-bank', -4000, 100, -4000, 100, 'n'),
-                ('s5', 't-gone', 'a-food', 1200, 100, 1200, 100, 'n'),
-                ('s6', 't-gone', 'a-bank', -1200, 100, -1200, 100, 'n');",
+             INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units, reconcile_state) VALUES
+                ('s1', 't-same', 'a-food', 35000, 350000000, 'n'),
+                ('s2', 't-same', 'a-bank', -35000, -350000000, 'n'),
+                ('s3', 't-edit', 'a-food', 400000, 4000000000, 'n'),
+                ('s4', 't-edit', 'a-bank', -400000, -4000000000, 'n'),
+                ('s5', 't-gone', 'a-food', 120000, 1200000000, 'n'),
+                ('s6', 't-gone', 'a-bank', -120000, -1200000000, 'n');",
         )
         .unwrap();
         conn
@@ -594,22 +581,19 @@ mod tests {
         // description, tag), and a reconcile-only change on another.
         copy.execute_batch(
             "INSERT INTO transactions (guid, post_date, description) VALUES ('t-new', '2026-01-05', 'Rent');
-             INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom) VALUES
-                ('s7', 't-new', 'a-rent', 90000, 100, 90000, 100),
-                ('s8', 't-new', 'a-bank', -90000, 100, -90000, 100);
+             INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units) VALUES
+                ('s7', 't-new', 'a-rent', 9000000, 90000000000),
+                ('s8', 't-new', 'a-bank', -9000000, -90000000000);
              DELETE FROM splits WHERE tx_guid = 't-gone';
              DELETE FROM transactions WHERE guid = 't-gone';
              UPDATE transactions SET description = 'Big groceries' WHERE guid = 't-edit';
-             UPDATE splits SET value_num = 45, value_denom = 1, quantity_num = 4500 WHERE guid = 's3';
-             UPDATE splits SET value_num = -45, value_denom = 1, quantity_num = -4500 WHERE guid = 's4';
+             UPDATE splits SET value_units = 450000, quantity_units = 4500000000 WHERE guid = 's3';
+             UPDATE splits SET value_units = -450000, quantity_units = -4500000000 WHERE guid = 's4';
              INSERT INTO tags (guid, name, created_at) VALUES ('g1', 'Holiday', '2026-01-01');
              INSERT INTO transaction_tags (tx_guid, tag_guid) VALUES ('t-edit', 'g1');
              UPDATE splits SET reconcile_state = 'c' WHERE guid = 's2';",
         )
         .unwrap();
-        // Equal fractions written differently are no change.
-        book.execute_batch("UPDATE splits SET value_num = 35, value_denom = 10 WHERE guid = 's1';")
-            .unwrap();
         drop(copy);
         let before = std::fs::read(&copy_path).unwrap();
         let modified = std::fs::metadata(&copy_path).unwrap().modified().unwrap();
@@ -696,6 +680,27 @@ mod tests {
         old.pragma_update(None, "user_version", 2).unwrap();
         let before = read_snapshot(&old).unwrap();
         assert_eq!(before["t-rent1"].payee.as_deref(), Some("Landlord"));
+
+        crate::migrations::migrate(&old, None).unwrap();
+        assert_eq!(read_snapshot(&old).unwrap(), before);
+    }
+
+    #[test]
+    fn copies_from_before_version_4_read_their_fractions_as_units() {
+        // Version 3 stored GnuCash-style fractions (thirds, 1/1000000); a copy
+        // saved then must compare the same as the book after its upgrade.
+        let old = Connection::open_in_memory().unwrap();
+        old.execute_batch(include_str!("migrations/fixtures/v3.sql"))
+            .unwrap();
+        old.pragma_update(None, "user_version", 3).unwrap();
+        let before = read_snapshot(&old).unwrap();
+        let thirds = &before["t-thirds"].splits;
+        assert!(
+            thirds
+                .iter()
+                .any(|(account, value, ..)| account == "a-food" && *value == Units::new(333_333)),
+            "{thirds:?}"
+        );
 
         crate::migrations::migrate(&old, None).unwrap();
         assert_eq!(read_snapshot(&old).unwrap(), before);

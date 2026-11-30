@@ -15,7 +15,6 @@ const stored = (guid: string, accountGuid: string, amount: Units, state: string)
   quantity: null,
   commodity: 'EUR',
   memo: null,
-  reconciled: state === 'y',
   reconcileState: state,
   accountDescription: null,
   accountCode: null

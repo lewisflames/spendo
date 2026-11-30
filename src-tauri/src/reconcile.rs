@@ -358,10 +358,9 @@ fn pending_split_updates(
 /// also checks the balance and promotes.
 fn apply_split_updates(conn: &Connection, pending: &[(String, String)]) -> Result<(), AppError> {
     for (guid, want) in pending {
-        let reconciled = if want == "c" { 1 } else { 0 };
         conn.execute(
-            "UPDATE splits SET reconcile_state = ?1, reconciled = ?2 WHERE guid = ?3",
-            params![want, reconciled, guid],
+            "UPDATE splits SET reconcile_state = ?1 WHERE guid = ?2",
+            params![want, guid],
         )?;
     }
     Ok(())
@@ -455,7 +454,7 @@ fn attach_counter_accounts(
              FROM splits s
              JOIN accounts a ON a.guid = s.account_guid
              WHERE s.tx_guid IN ({})
-             ORDER BY s.tx_guid, ABS(s.value_num) DESC",
+             ORDER BY s.tx_guid, ABS(s.value_units) DESC",
             sql::in_clause(chunk.len())
         ))?;
         let rows = stmt
@@ -649,7 +648,7 @@ fn finish_reconciliation_inner(
                 params![batch_guid, guid],
             )?;
             conn.execute(
-                "UPDATE splits SET reconcile_state = 'y', reconciled = 1 WHERE guid = ?1",
+                "UPDATE splits SET reconcile_state = 'y' WHERE guid = ?1",
                 params![guid],
             )?;
         }
@@ -689,10 +688,8 @@ fn reopen_last_reconciliation_inner(
     let reopened_count = guids.len() as i64;
     with_tx_err(conn, || -> Result<(), AppError> {
         for guid in &guids {
-            // `'c'` keeps the `reconciled = 1` convention used by
-            // `apply_split_updates`, so the editor still warns.
             conn.execute(
-                "UPDATE splits SET reconcile_state = 'c', reconciled = 1 WHERE guid = ?1",
+                "UPDATE splits SET reconcile_state = 'c' WHERE guid = ?1",
                 params![guid],
             )?;
         }
@@ -917,31 +914,16 @@ mod tests {
         conn
     }
 
-    fn add_split(
-        conn: &Connection,
-        tx: &str,
-        date: &str,
-        account: &str,
-        value_num: i64,
-        state: &str,
-    ) {
+    fn add_split(conn: &Connection, tx: &str, date: &str, account: &str, cents: i64, state: &str) {
         conn.execute(
             "INSERT INTO transactions (guid, post_date) VALUES (?1, ?2)",
             params![tx, date],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom,
-                                 quantity_num, quantity_denom, reconcile_state, reconciled)
-             VALUES (?1, ?2, ?3, ?4, 100, ?4, 100, ?5, ?6)",
-            params![
-                format!("s-{tx}"),
-                tx,
-                account,
-                value_num,
-                state,
-                if state == "c" || state == "y" { 1 } else { 0 },
-            ],
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units, reconcile_state)
+             VALUES (?1, ?2, ?3, ?4 * 100, ?4 * 1000000, ?5)",
+            params![format!("s-{tx}"), tx, account, cents, state],
         )
         .unwrap();
     }
@@ -1032,10 +1014,9 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom,
-                                 quantity_num, quantity_denom, reconcile_state, reconciled)
-             VALUES ('s-t9a', 't9', 'checking', -1_000, 100, -1_000, 100, 'n', 0),
-                    ('s-t9b', 't9', 'groceries', 1_000, 100, 1_000, 100, 'n', 0)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units, reconcile_state)
+             VALUES ('s-t9a', 't9', 'checking', -100000, -1000000000, 'n'),
+                    ('s-t9b', 't9', 'groceries', 100000, 1000000000, 'n')",
             [],
         )
         .unwrap();
@@ -1114,9 +1095,8 @@ mod tests {
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom,
-                                     quantity_num, quantity_denom, reconcile_state, reconciled)
-                 VALUES (?1, ?2, 'checking', ?3, 10000, ?3, 10000, 'c', 1)",
+                "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units, reconcile_state)
+                 VALUES (?1, ?2, 'checking', ?3, ?3 * 10000, 'c')",
                 params![format!("s-{tx}"), tx, num],
             )
             .unwrap();
