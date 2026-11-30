@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { decimalToUnits, fromUnits, negUnits, sumUnits, toUnits } from './units';
+import { fromQuantity, quantityFromUnits, quantityToDecimal, type Quantity } from './quantity';
+import {
+  decimalToUnits,
+  fromUnits,
+  negUnits,
+  sumUnits,
+  toUnits,
+  unitsToDecimal,
+  type Units
+} from './units';
 
 describe('units', () => {
   it('rounds decimals to the nearest unit without a negative zero', () => {
@@ -24,5 +33,25 @@ describe('units', () => {
     expect(decimalToUnits('.5')).toBeNull();
     expect(decimalToUnits('')).toBeNull();
     expect(decimalToUnits('9'.repeat(20))).toBeNull();
+  });
+
+  it('writes exact decimal text', () => {
+    expect(unitsToDecimal(toUnits(-42.1))).toBe('-42.1');
+    expect(unitsToDecimal(toUnits(7))).toBe('7');
+    expect(unitsToDecimal(toUnits(0))).toBe('0');
+    expect(unitsToDecimal(toUnits(-0.0001))).toBe('-0.0001');
+    expect(unitsToDecimal(1_234_567_891_234 as Units)).toBe('123456789.1234');
+    expect(decimalToUnits(unitsToDecimal(-12_345_678 as Units))).toBe(-12_345_678);
+  });
+});
+
+describe('quantity', () => {
+  it('converts amounts and writes eight decimals exactly', () => {
+    expect(quantityFromUnits(toUnits(-42.1))).toBe(-4_210_000_000);
+    expect(Object.is(quantityFromUnits(negUnits(toUnits(0))), -0)).toBe(false);
+    expect(quantityToDecimal(1_234_567_891 as Quantity)).toBe('12.34567891');
+    expect(quantityToDecimal(-1 as Quantity)).toBe('-0.00000001');
+    expect(quantityToDecimal(9_000_000_000_000_000 as Quantity)).toBe('90000000');
+    expect(fromQuantity(250_000_000 as Quantity)).toBe(2.5);
   });
 });

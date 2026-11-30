@@ -7,7 +7,7 @@ use tauri::State;
 use crate::db::{run_blocking, with_tx_err, AppError, AppState};
 use crate::sql;
 use crate::transactions::{self, SplitInput, TxInput};
-use crate::units::Units;
+use crate::units::{json_decimal, Quantity, Units};
 use crate::utils;
 use crate::utils::opt_text;
 
@@ -78,8 +78,8 @@ pub struct ScheduleInput {
 pub struct ScheduleSplit {
     pub account_guid: String,
     pub account_name: Option<String>,
-    pub amount: f64,
-    pub quantity: Option<f64>,
+    pub amount: Units,
+    pub quantity: Option<Quantity>,
     pub memo: Option<String>,
 }
 
@@ -134,14 +134,17 @@ pub struct AutoPostFailure {
 
 // ── Stored template ──────────────────────────────────────────────────────────
 
-/// `template_json` shape: a `TxInput` without `postDate` (camelCase, mirroring
-/// the IPC shapes so the editor can round-trip it).
+/// `template_json` shape: a `TxInput` without `postDate` (camelCase). Amounts
+/// stay decimal JSON numbers, as before they crossed IPC as [`Units`], so
+/// older versions keep reading the templates; they convert exactly both ways.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StoredSplit {
     pub(crate) account_guid: String,
-    pub(crate) amount: f64,
-    pub(crate) quantity: Option<f64>,
+    #[serde(with = "json_decimal::units")]
+    pub(crate) amount: Units,
+    #[serde(default, with = "json_decimal::quantity_opt")]
+    pub(crate) quantity: Option<Quantity>,
     pub(crate) memo: Option<String>,
 }
 
@@ -861,8 +864,7 @@ fn post_occurrence_at(conn: &Connection, guid: &str, today: &str) -> Result<Stri
             .map(|(s, amount)| SplitInput {
                 guid: None,
                 account_guid: s.account_guid.clone(),
-                // `TxInput` takes decimals; saving recovers these exact units.
-                amount: amount.to_f64(),
+                amount,
                 quantity: s.quantity,
                 memo: s.memo.clone(),
             })
@@ -1160,14 +1162,14 @@ mod tests {
                 SplitInput {
                     guid: None,
                     account_guid: "rent-exp".to_string(),
-                    amount: 1000.0,
+                    amount: Units::from_cents(100_000),
                     quantity: None,
                     memo: None,
                 },
                 SplitInput {
                     guid: None,
                     account_guid: "checking".to_string(),
-                    amount: -1000.0,
+                    amount: Units::from_cents(-100_000),
                     quantity: None,
                     memo: None,
                 },
@@ -1183,8 +1185,8 @@ mod tests {
         input.name = "Laptop depreciation".to_string();
         input.max_occurrences = Some(96);
         input.spread_total = true;
-        input.splits[0].amount = 1199.0;
-        input.splits[1].amount = -1199.0;
+        input.splits[0].amount = Units::from_cents(119_900);
+        input.splits[1].amount = Units::from_cents(-119_900);
         input
     }
 
@@ -1242,19 +1244,19 @@ mod tests {
             Err(AppError::Validation(_))
         ));
         let mut with_qty = spread_input();
-        with_qty.splits[0].quantity = Some(1.0);
+        with_qty.splits[0].quantity = Some(Quantity::new(Quantity::SCALE));
         assert!(matches!(
             create_schedule_inner(&conn, with_qty),
             Err(AppError::Validation(_))
         ));
         // Totals balance exactly, in whole cents.
         let mut sub_cent = spread_input();
-        sub_cent.splits[0].amount = 1199.005;
-        sub_cent.splits[1].amount = -1199.005;
+        sub_cent.splits[0].amount = Units::new(11_990_050);
+        sub_cent.splits[1].amount = Units::new(-11_990_050);
         let err = create_schedule_inner(&conn, sub_cent).unwrap_err();
         assert_eq!(err.to_string(), "Spread totals can't go below a cent");
         let mut off = spread_input();
-        off.splits[1].amount = -1198.99;
+        off.splits[1].amount = Units::from_cents(-119_899);
         let err = create_schedule_inner(&conn, off).unwrap_err();
         assert!(err.to_string().contains("out of balance by 0.01"), "{err}");
     }
@@ -1264,7 +1266,7 @@ mod tests {
         let conn = setup();
         let s = create_schedule_inner(&conn, spread_input()).unwrap();
         assert!(s.spread_total);
-        assert_eq!(s.splits[0].amount, 1199.0); // the editor sees the total
+        assert_eq!(s.splits[0].amount, Units::from_cents(119_900)); // the editor sees the total
         let totals = cents(&[1199.0, -1199.0]);
         assert_eq!(
             s.preview_amount,
@@ -1471,7 +1473,7 @@ mod tests {
 
         // Unbalanced template is rejected by the shared body validation.
         let mut bad = balanced_input();
-        bad.splits[0].amount = 999.0;
+        bad.splits[0].amount = Units::from_cents(99_900);
         assert!(create_schedule_inner(&conn, bad.clone()).is_err());
 
         // Unknown account is rejected too.
@@ -1682,5 +1684,41 @@ mod tests {
             serde_json::from_str(r#"{"description":"Rent","num":null,"notes":null,"splits":[]}"#)
                 .unwrap();
         assert_eq!(legacy.payee, None);
+    }
+
+    /// Templates keep decimal JSON numbers, so older versions still read them,
+    /// and both directions convert exactly, without `f64` in between.
+    #[test]
+    fn template_amounts_stay_decimal_json_and_convert_exactly() {
+        // As written before amounts were units: `f64` JSON, quantity optional.
+        let legacy: StoredTemplate = serde_json::from_str(
+            r#"{"description":null,"num":null,"notes":null,"splits":[
+                {"accountGuid":"a","amount":-0.30000000000000004,"quantity":null,"memo":null},
+                {"accountGuid":"b","amount":0.1,"quantity":12.34567891,"memo":null},
+                {"accountGuid":"c","amount":0.2,"memo":null}]}"#,
+        )
+        .unwrap();
+        let amounts: Vec<Units> = legacy.splits.iter().map(|s| s.amount).collect();
+        assert_eq!(
+            amounts,
+            [Units::new(-3_000), Units::new(1_000), Units::new(2_000)]
+        );
+        assert_eq!(
+            legacy.splits[1].quantity,
+            Some(Quantity::new(1_234_567_891))
+        );
+        assert_eq!(legacy.splits[2].quantity, None);
+
+        let mut template = legacy;
+        template.splits[1].quantity = Some(Quantity::new(8_999_999_999_999_999));
+        let json = serde_json::to_string(&template).unwrap();
+        assert!(json.contains(r#""amount":-0.3,"#), "{json}");
+        assert!(json.contains(r#""quantity":89999999.99999999,"#), "{json}");
+        let back: StoredTemplate = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            back.splits[1].quantity,
+            Some(Quantity::new(8_999_999_999_999_999))
+        );
+        assert_eq!(back.splits[0].amount, Units::new(-3_000));
     }
 }

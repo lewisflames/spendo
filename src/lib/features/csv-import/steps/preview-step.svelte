@@ -13,6 +13,7 @@
   import type { SvelteSet } from 'svelte/reactivity';
   import type { CsvPreviewResult } from '$lib/tauri';
   import { formatCurrency, formatDate, plural, sessionCurrency } from '$lib/utils/format.svelte';
+  import { fromUnits } from '$lib/utils/units';
 
   let {
     preview,
@@ -147,7 +148,7 @@
               </Table.Cell>
               <Table.Cell class="py-2.5 text-right tabular-nums">
                 {#if row.amount !== null}
-                  {formatCurrency(row.amount, currency)}
+                  {formatCurrency(fromUnits(row.amount), currency)}
                 {:else}
                   <EmptyValue />
                 {/if}

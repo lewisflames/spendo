@@ -14,6 +14,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::db::{self, AppError, AppState};
+use crate::units::Units;
 
 const MARKER: &str = ".sync-conflict-";
 
@@ -37,7 +38,7 @@ pub struct ConflictTx {
     pub description: Option<String>,
     pub payee: Option<String>,
     /// Sum of the positive split values: the size of the transaction.
-    pub amount: f64,
+    pub amount: Units,
     /// Names of the accounts its splits touch, sorted, without repeats.
     pub accounts: Vec<String>,
 }
@@ -176,7 +177,7 @@ struct TxSnap {
     splits: Vec<SplitKey>,
     /// Reconcile states in the order of `splits`.
     states: Vec<String>,
-    amount: f64,
+    amount: Units,
     accounts: Vec<String>,
 }
 
@@ -276,8 +277,14 @@ fn read_snapshot(conn: &Connection) -> Result<HashMap<String, TxSnap>, AppError>
         splits.sort();
         snap.amount = splits
             .iter()
-            .map(|((_, (n, d), ..), _)| if *d == 0 { 0.0 } else { *n as f64 / *d as f64 })
-            .filter(|v| *v > 0.0)
+            .map(|((_, (n, d), ..), _)| {
+                if *d == 0 {
+                    Units::ZERO
+                } else {
+                    Units::from_fraction(*n, *d)
+                }
+            })
+            .filter(|v| *v > Units::ZERO)
             .sum();
         let mut accounts: Vec<String> = splits
             .iter()
@@ -619,7 +626,7 @@ mod tests {
         assert_eq!(review.only_in_copy.len(), 1);
         let added = &review.only_in_copy[0];
         assert_eq!(added.guid, "t-new");
-        assert!((added.amount - 900.0).abs() < 1e-9);
+        assert_eq!(added.amount, Units::new(9_000_000));
         assert_eq!(added.accounts, ["Bank", "Rent"]);
 
         assert_eq!(
@@ -651,8 +658,8 @@ mod tests {
             ]
         );
         let edit = &review.changed[0];
-        assert!((edit.book.amount - 40.0).abs() < 1e-9);
-        assert!((edit.copy.amount - 45.0).abs() < 1e-9);
+        assert_eq!(edit.book.amount, Units::new(400_000));
+        assert_eq!(edit.copy.amount, Units::new(450_000));
         assert_eq!(review.unchanged, 0);
 
         // Not a byte or a timestamp changed, and no sidecar appeared.

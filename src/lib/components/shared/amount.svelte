@@ -1,7 +1,7 @@
 <script lang="ts">
   import { cn } from '$lib/utils';
   import { clampZero, formatSessionCurrency, signColor } from '$lib/utils/format.svelte';
-  import { fromUnits, type Units } from '$lib/utils/units';
+  import { fromUnits, type Decimal, type Units } from '$lib/utils/units';
 
   /**
    * One money value, rendered the same way everywhere: tabular digits, no
@@ -18,7 +18,7 @@
     weight = 'medium',
     class: className = ''
   }: {
-    value?: number;
+    value?: Decimal;
     units?: Units;
     format?: (n: number) => string;
     /** Tint positive/negative values (success/destructive). */

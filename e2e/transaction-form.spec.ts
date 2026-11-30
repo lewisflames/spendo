@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { ZERO_UNITS } from '../src/lib/utils/units';
+import { toUnits, ZERO_UNITS } from '../src/lib/utils/units';
 import { accountsResult, type BackendMocks, expect, mockBackend, test } from './fixtures';
 
 const account = (guid: string, name: string, accountType: string) => ({
@@ -184,8 +184,8 @@ const split = (
   guid,
   accountGuid,
   accountName,
-  amount,
-  quantity: amount,
+  amount: toUnits(amount),
+  quantity: null,
   commodity: 'EUR',
   memo: null,
   reconciled: reconcileState === 'y',
@@ -201,7 +201,7 @@ const RECONCILED_TX = {
   description: 'Weekly shop',
   num: null,
   notes: null,
-  totalAmount: 42.1,
+  totalAmount: toUnits(42.1),
   attachmentCount: 0,
   tags: [],
   payee: null,

@@ -1,5 +1,6 @@
 import { appSettings } from '$lib/stores/settings.svelte';
 import { dbSession } from '$lib/stores/db.svelte';
+import type { Decimal } from '$lib/utils/units';
 
 /* eslint-disable svelte/prefer-svelte-reactivity -- Date instances are ephemeral, locale read at call time */
 
@@ -67,16 +68,16 @@ export function fmtPct(n: number | null | undefined): string {
 }
 
 /** Snap float dust (e.g. -0.004 from FX math) to a clean zero for display. */
-export function clampZero(n: number): number {
+export function clampZero(n: Decimal): number {
   return Math.abs(n) < 0.005 ? 0 : n;
 }
 
-export function formatSignedCurrency(n: number, currency: string): string {
+export function formatSignedCurrency(n: Decimal, currency: string): string {
   return `${n > 0 ? '+' : ''}${formatCurrency(n, currency)}`;
 }
 
 /** Signed variant in the report currency (P&L variances, gain/loss). */
-export function formatSignedSessionCurrency(n: number): string {
+export function formatSignedSessionCurrency(n: Decimal): string {
   return formatSignedCurrency(n, sessionCurrency());
 }
 
@@ -84,18 +85,18 @@ export function formatSignedSessionCurrency(n: number): string {
  * Split amount for double-entry tables: an explicit '+' marks credits while
  * debits rely on the cell’s sign color.
  */
-export function formatSplitAmount(n: number, currency: string): string {
+export function formatSplitAmount(n: Decimal, currency: string): string {
   if (n === 0) return '0';
   const abs = formatCurrency(Math.abs(n), currency);
   return n > 0 ? `+${abs}` : abs;
 }
 
-export function formatNumber(n: number): string {
+export function formatNumber(n: Decimal): string {
   return cachedNumberFormat(appSettings.value.locale, {}).format(n);
 }
 
 /** Shares/quantities with exactly 2 fraction digits, locale-aware. */
-export function formatShares(n: number): string {
+export function formatShares(n: Decimal): string {
   return cachedNumberFormat(appSettings.value.locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
@@ -111,7 +112,7 @@ export function formatAllocPct(n: number): string {
   return `${formatted}%`;
 }
 
-export function formatCurrency(n: number, currency: string): string {
+export function formatCurrency(n: Decimal, currency: string): string {
   try {
     return cachedNumberFormat(appSettings.value.locale, {
       style: 'currency',
@@ -133,7 +134,7 @@ export function sessionCurrency(): string {
   return currency && /^[A-Za-z]{3}$/.test(currency) ? currency : 'EUR';
 }
 
-export function formatSessionCurrency(n: number): string {
+export function formatSessionCurrency(n: Decimal): string {
   return formatCurrency(n, sessionCurrency());
 }
 

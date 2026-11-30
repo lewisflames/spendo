@@ -1,5 +1,13 @@
 import type { SplitInput } from '$lib/tauri';
 import { INVESTMENT_ACCOUNT_TYPES } from '$lib/features/accounts/account-types';
+import {
+  QUANTITY_MAX_ABS,
+  QUANTITY_SCALE,
+  quantityFromUnits,
+  quantityToDecimal,
+  type Quantity
+} from '$lib/utils/quantity';
+import { UNIT_SCALE, unitsToDecimal, ZERO_UNITS, type Units } from '$lib/utils/units';
 
 export interface SplitDraft {
   key: number;
@@ -76,8 +84,31 @@ function normalizeAmountInput(raw: string): string | null {
   return t;
 }
 
-function tokenize(expr: string): (number | string)[] | null {
-  const tokens: (number | string)[] = [];
+/** An exact fraction `n / d` (`d > 0`), so `0.1 + 0.2` is exactly `0.3`. */
+interface Fraction {
+  n: bigint;
+  d: bigint;
+}
+
+type Token = Fraction | string;
+
+/** A decimal literal (`12.345`) as an exact fraction, or null when malformed. */
+function literal(text: string, negative: boolean): Fraction | null {
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(text);
+  if (!match) return null;
+  const [, whole, fraction = ''] = match;
+  const n = BigInt(whole + fraction);
+  return { n: negative ? -n : n, d: 10n ** BigInt(fraction.length) };
+}
+
+function readNumber(expr: string, start: number): string {
+  let end = start;
+  while (end < expr.length && /[0-9.]/.test(expr[end])) end += 1;
+  return expr.slice(start, end);
+}
+
+function tokenize(expr: string): Token[] | null {
+  const tokens: Token[] = [];
   let i = 0;
   const isOp = (c: string) => c === '+' || c === '-' || c === '*' || c === '/';
   // At a value position a leading `-`/`+` (possibly repeated) is a sign.
@@ -99,22 +130,21 @@ function tokenize(expr: string): (number | string)[] | null {
     if (isOp(c)) {
       if (expectValue && (c === '+' || c === '-')) {
         // Parse a run of signs (`--5` → `5`, `+-5` → `-5`).
-        let sign = 1;
+        let negative = false;
         while (i < expr.length && (expr[i] === '+' || expr[i] === '-')) {
-          if (expr[i] === '-') sign *= -1;
+          if (expr[i] === '-') negative = !negative;
           i += 1;
         }
         if (expr[i] === '(') {
           // Unary sign before a group: `-(a+b)` → `-1 * (a+b)`.
-          if (sign === -1) tokens.push(-1, '*');
+          if (negative) tokens.push({ n: -1n, d: 1n }, '*');
           continue;
         }
-        let num = '';
-        while (i < expr.length && /[0-9.]/.test(expr[i])) num += expr[i++];
-        if (!/^\d+(\.\d+)?$/.test(num)) return null;
-        const n = Number(num) * sign;
-        if (!Number.isFinite(n)) return null;
-        tokens.push(n);
+        const text = readNumber(expr, i);
+        const value = literal(text, negative);
+        if (!value) return null;
+        tokens.push(value);
+        i += text.length;
         expectValue = false;
         continue;
       }
@@ -124,12 +154,11 @@ function tokenize(expr: string): (number | string)[] | null {
       continue;
     }
     if (/[0-9.]/.test(c)) {
-      let num = '';
-      while (i < expr.length && /[0-9.]/.test(expr[i])) num += expr[i++];
-      if (!/^\d+(\.\d+)?$/.test(num)) return null;
-      const n = Number(num);
-      if (!Number.isFinite(n)) return null;
-      tokens.push(n);
+      const text = readNumber(expr, i);
+      const value = literal(text, false);
+      if (!value) return null;
+      tokens.push(value);
+      i += text.length;
       expectValue = false;
       continue;
     }
@@ -138,13 +167,41 @@ function tokenize(expr: string): (number | string)[] | null {
   return tokens;
 }
 
-function evaluateTokens(tokens: (number | string)[]): number | null {
+function gcd(a: bigint, b: bigint): bigint {
+  let x = a < 0n ? -a : a;
+  let y = b;
+  while (y !== 0n) [x, y] = [y, x % y];
+  return x;
+}
+
+function reduce(n: bigint, d: bigint): Fraction {
+  if (d < 0n) [n, d] = [-n, -d];
+  const g = gcd(n, d);
+  return g > 1n ? { n: n / g, d: d / g } : { n, d };
+}
+
+function apply(op: string, a: Fraction, b: Fraction): Fraction | null {
+  switch (op) {
+    case '+':
+      return reduce(a.n * b.d + b.n * a.d, a.d * b.d);
+    case '-':
+      return reduce(a.n * b.d - b.n * a.d, a.d * b.d);
+    case '*':
+      return reduce(a.n * b.n, a.d * b.d);
+    case '/':
+      return b.n === 0n ? null : reduce(a.n * b.d, a.d * b.n);
+    default:
+      return null;
+  }
+}
+
+function evaluateTokens(tokens: Token[]): Fraction | null {
   // Shunting-yard to RPN, then evaluate. No functions or variables.
   const prec = (op: string) => (op === '+' || op === '-' ? 1 : 2);
-  const output: (number | string)[] = [];
+  const output: Token[] = [];
   const ops: string[] = [];
   for (const t of tokens) {
-    if (typeof t === 'number') {
+    if (typeof t !== 'string') {
       output.push(t);
     } else if (t === '(') {
       ops.push(t);
@@ -177,34 +234,17 @@ function evaluateTokens(tokens: (number | string)[]): number | null {
     if (op === '(') return null;
     output.push(op);
   }
-  const stack: number[] = [];
+  const stack: Fraction[] = [];
   for (const t of output) {
-    if (typeof t === 'number') {
+    if (typeof t !== 'string') {
       stack.push(t);
       continue;
     }
     if (stack.length < 2) return null;
-    const b = stack.pop() as number;
-    const a = stack.pop() as number;
-    let r: number;
-    switch (t) {
-      case '+':
-        r = a + b;
-        break;
-      case '-':
-        r = a - b;
-        break;
-      case '*':
-        r = a * b;
-        break;
-      case '/':
-        if (b === 0) return null;
-        r = a / b;
-        break;
-      default:
-        return null;
-    }
-    if (!Number.isFinite(r)) return null;
+    const b = stack.pop() as Fraction;
+    const a = stack.pop() as Fraction;
+    const r = apply(t, a, b);
+    if (!r) return null;
     stack.push(r);
   }
   if (stack.length !== 1) return null;
@@ -212,15 +252,11 @@ function evaluateTokens(tokens: (number | string)[]): number | null {
 }
 
 /**
- * Parse a raw split amount or quantity. Accepts thousands separators
- * (`1,000.50`, `1 000`, `1'000`), leading currency symbols (`$12.50`) and
- * simple arithmetic (`10+5`, `100/4`, `(10+2)*3`). A `,` acts as the decimal
- * separator only when it is the sole separator (`1,5`); when both `.` and
- * `,` are present the last one wins. Rejects blanks, hex (`0x10`),
- * scientific notation (`1e3`) and malformed text so a mistyped amount can’t
- * silently parse as a different number. Returns `null` when empty/invalid.
+ * Evaluate raw input to an integer count of `1/scale`, rounding half away
+ * from zero like the backend (`Units::from_fraction`). Null when the input
+ * doesn't parse or the count isn't a safe integer.
  */
-export function parseAmount(raw: string): number | null {
+function parseScaled(raw: string, scale: number): number | null {
   const normalized = normalizeAmountInput(raw);
   if (normalized === null) return null;
   const tokens = tokenize(normalized);
@@ -228,51 +264,72 @@ export function parseAmount(raw: string): number | null {
   // A bare expression must not end with an operator or start with `*`/`/`.
   const first = tokens[0];
   const last = tokens[tokens.length - 1];
-  if (typeof last !== 'number' && last !== ')') return null;
-  if (typeof first === 'string' && (first === '*' || first === '/')) return null;
+  if (typeof last === 'string' && last !== ')') return null;
+  if (first === '*' || first === '/') return null;
   const value = evaluateTokens(tokens);
-  return value === null || !Number.isFinite(value) ? null : value;
+  if (!value) return null;
+  const abs = value.n < 0n ? -value.n : value.n;
+  const rounded = (abs * BigInt(scale) * 2n + value.d) / (value.d * 2n);
+  if (rounded > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  if (rounded === 0n) return 0;
+  return value.n < 0n ? -Number(rounded) : Number(rounded);
 }
 
-/** Format a computed amount back into a draft string without float dust. */
-export function formatDraftAmount(n: number): string {
-  if (!Number.isFinite(n)) return '';
-  if (Math.abs(n) < 1e-9) return '0';
-  return String(Number(n.toFixed(6)));
+/**
+ * Parse a raw split amount to exact units. Accepts thousands separators
+ * (`1,000.50`, `1 000`, `1'000`), leading currency symbols (`$12.50`) and
+ * simple arithmetic (`10+5`, `100/4`, `(10+2)*3`), evaluated as exact
+ * fractions and rounded to the nearest unit at the end. A `,` acts as the
+ * decimal separator only when it is the sole separator (`1,5`); when both
+ * `.` and `,` are present the last one wins. Rejects blanks, hex (`0x10`),
+ * scientific notation (`1e3`) and malformed text so a mistyped amount can’t
+ * silently parse as a different number. Returns `null` when empty/invalid.
+ */
+export function parseAmount(raw: string): Units | null {
+  return parseScaled(raw, UNIT_SCALE) as Units | null;
+}
+
+/** Parse a raw share count (same syntax as `parseAmount`) to an exact quantity. */
+export function parseQuantity(raw: string): Quantity | null {
+  return parseScaled(raw, QUANTITY_SCALE) as Quantity | null;
+}
+
+/** Format a computed amount back into a draft string. */
+export function formatDraftAmount(units: Units): string {
+  return unitsToDecimal(units);
 }
 
 export function draftFromSplit(
   split: {
     guid?: string;
     accountGuid: string;
-    amount: number;
-    quantity?: number | null;
+    amount: Units;
+    quantity?: Quantity | null;
     memo?: string | null;
   },
   key: number
 ): SplitDraft {
   const qty = split.quantity ?? null;
-  const qtyDiffers =
-    qty !== null && qty !== 0 && Math.abs(Math.abs(qty) - Math.abs(split.amount)) >= 1e-6;
+  const qtyDiffers = qty !== null && qty !== quantityFromUnits(split.amount);
   return {
     key,
     ...(split.guid ? { guid: split.guid } : {}),
     accountGuid: split.accountGuid,
-    amount: String(split.amount),
-    quantity: qtyDiffers && qty !== null ? String(qty) : '',
+    amount: unitsToDecimal(split.amount),
+    quantity: qtyDiffers ? quantityToDecimal(qty) : '',
     showQuantity: qtyDiffers,
     memo: split.memo ?? ''
   };
 }
 
-export function splitBalance(splits: SplitDraft[]): number | null {
+export function splitBalance(splits: SplitDraft[]): Units | null {
   let sum = 0;
   for (const s of splits) {
     const n = parseAmount(s.amount);
     if (n === null) return null;
     sum += n;
   }
-  return sum;
+  return sum as Units;
 }
 
 /**
@@ -296,7 +353,7 @@ export function autoFillIndex(splits: SplitDraft[]): number {
 }
 
 /** Amount that would balance the given row, or null when other rows are invalid. */
-export function remainderFor(index: number, splits: SplitDraft[]): number | null {
+export function remainderFor(index: number, splits: SplitDraft[]): Units | null {
   let sumOthers = 0;
   for (let i = 0; i < splits.length; i += 1) {
     if (i === index) continue;
@@ -304,20 +361,24 @@ export function remainderFor(index: number, splits: SplitDraft[]): number | null
     if (n === null) return null;
     sumOthers += n;
   }
-  const remainder = -sumOthers;
-  return Number.isFinite(remainder) ? remainder : null;
+  return (sumOthers === 0 ? 0 : -sumOthers) as Units;
 }
 
-export function isBalanced(balance: number | null): boolean {
-  return balance !== null && Math.abs(balance) < 1e-6;
+/** Whether the splits net to exactly zero, as the backend requires. */
+export function isBalanced(balance: Units | null): boolean {
+  return balance === 0;
 }
 
 export function splitErrors(splits: SplitDraft[]): string[] {
   return splits.map((s, i) => {
     if (!s.accountGuid) return `Split ${i + 1}: choose an account`;
     if (parseAmount(s.amount) === null) return `Split ${i + 1}: enter an amount`;
-    if (s.showQuantity && s.quantity.trim() && parseAmount(s.quantity) === null)
-      return `Split ${i + 1}: enter the share count as a number`;
+    if (s.showQuantity && s.quantity.trim()) {
+      const quantity = parseQuantity(s.quantity);
+      if (quantity === null) return `Split ${i + 1}: enter the share count as a number`;
+      if (Math.abs(quantity) > QUANTITY_MAX_ABS * QUANTITY_SCALE)
+        return `Split ${i + 1}: keep the quantity under 90,000,000`;
+    }
     return '';
   });
 }
@@ -326,8 +387,8 @@ export function splitToInput(s: SplitDraft): SplitInput {
   return {
     ...(s.guid ? { guid: s.guid } : {}),
     accountGuid: s.accountGuid,
-    amount: parseAmount(s.amount) ?? 0,
-    quantity: s.showQuantity && s.quantity.trim() ? parseAmount(s.quantity) : null,
+    amount: parseAmount(s.amount) ?? ZERO_UNITS,
+    quantity: s.showQuantity && s.quantity.trim() ? parseQuantity(s.quantity) : null,
     memo: s.memo.trim() ? s.memo.trim() : null
   };
 }

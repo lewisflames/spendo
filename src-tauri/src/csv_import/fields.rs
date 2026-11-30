@@ -102,7 +102,7 @@ pub(super) fn parse_csv_date(raw: &str, preference: &str) -> Result<String, AppE
 /// convention from [`detect_dot_thousands`]; it makes a lone dot with 3-digit
 /// groups a thousands separator (`1.234` → 1234). Zero is allowed so callers
 /// can treat `0.00` in an unused Debit/Credit column as absent.
-pub(super) fn parse_csv_amount(raw: &str, dot_is_thousands: bool) -> Result<f64, AppError> {
+pub(super) fn parse_csv_amount(raw: &str, dot_is_thousands: bool) -> Result<Units, AppError> {
     let s = raw.trim();
     if s.is_empty() {
         return Err(AppError::Validation(
@@ -182,18 +182,18 @@ pub(super) fn parse_csv_amount(raw: &str, dot_is_thousands: bool) -> Result<f64,
             normalized = normalized.replace('.', "");
         }
     }
-    let mut value: f64 = normalized
-        .parse()
-        .map_err(|_| AppError::Validation(format!("That amount doesn't look right: {s}")))?;
+    let mut value = Units::parse_decimal(&normalized).ok_or_else(|| {
+        let decimals = normalized.split_once('.').map_or(0, |(_, frac)| frac.len());
+        AppError::Validation(if decimals > 4 {
+            format!("That amount has too many decimals (4 max): {s}")
+        } else {
+            format!("That amount doesn't look right: {s}")
+        })
+    })?;
     if negative_parens {
         value = -value.abs();
     }
-    if !value.is_finite() {
-        return Err(AppError::Validation(format!(
-            "That amount doesn't look right: {s}"
-        )));
-    }
-    if value.abs() > 1_000_000_000.0 {
+    if value.abs() > Units::new(1_000_000_000 * Units::SCALE) {
         return Err(AppError::Validation(
             "That amount is huge. Keep it under 1,000,000,000".to_string(),
         ));
@@ -368,10 +368,6 @@ pub(super) fn csv_row_hash(post_date: &str, value_num: i64, description: &str) -
         description.trim().to_lowercase()
     );
     utils::hex_digest(Sha256::digest(normalized.as_bytes()))
-}
-
-pub(super) fn amount_to_value_num(amount: f64) -> i64 {
-    (amount * transactions::VALUE_DENOM as f64).round() as i64
 }
 
 /// Existing rows in the target account for the parsed date window, keyed by

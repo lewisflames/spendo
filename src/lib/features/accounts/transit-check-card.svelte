@@ -13,6 +13,7 @@
   import { dbSession } from '$lib/stores/db.svelte';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { formatDate, plural } from '$lib/utils/format.svelte';
+  import { ZERO_UNITS } from '$lib/utils/units';
   import { openTransaction } from '$lib/utils/navigation';
 
   let {
@@ -55,7 +56,7 @@
     {:else}
       <p class="mb-3 text-sm text-muted-foreground">
         {plural(legs.length, 'open leg')} ·
-        <Amount value={res.data?.openTotal ?? 0} /> waiting for the other side
+        <Amount units={res.data?.openTotal ?? ZERO_UNITS} /> waiting for the other side
       </p>
       <Table.Root>
         <Table.Header>
@@ -87,7 +88,7 @@
               <Table.Cell class="text-right whitespace-nowrap tabular-nums">
                 {plural(leg.daysOpen, 'day')}
               </Table.Cell>
-              <Table.Cell class="text-right"><Amount value={leg.amount} /></Table.Cell>
+              <Table.Cell class="text-right"><Amount units={leg.amount} /></Table.Cell>
             </NavRow>
           {/each}
         </Table.Body>

@@ -600,7 +600,7 @@ export type ConflictTx = {
 	description: string | null,
 	payee: string | null,
 	/**  Sum of the positive split values: the size of the transaction. */
-	amount: number,
+	amount: number & { readonly __brand: "Units" },
 	/**  Names of the accounts its splits touch, sorted, without repeats. */
 	accounts: string[],
 };
@@ -716,7 +716,7 @@ export type CsvPreviewRow = {
 	raw: string[],
 	postDate: string | null,
 	description: string | null,
-	amount: number | null,
+	amount: number & { readonly __brand: "Units" } | null,
 	valid: boolean,
 	duplicate: boolean,
 	/**
@@ -1016,7 +1016,7 @@ export type OpenLeg = {
 	txGuid: string,
 	postDate: string,
 	description: string | null,
-	amount: number,
+	amount: number & { readonly __brand: "Units" },
 	/**  The other side of this transaction (its largest other split). */
 	counterAccount: string | null,
 	daysOpen: number,
@@ -1382,8 +1382,8 @@ export type ScheduleInput = {
 export type ScheduleSplit = {
 	accountGuid: string,
 	accountName: string | null,
-	amount: number,
-	quantity: number | null,
+	amount: number & { readonly __brand: "Units" },
+	quantity: number & { readonly __brand: "Quantity" } | null,
 	memo: string | null,
 };
 
@@ -1475,8 +1475,12 @@ export type SplitDetail = {
 	guid: string,
 	accountGuid: string,
 	accountName: string,
-	amount: number,
-	quantity: number,
+	amount: number & { readonly __brand: "Units" },
+	/**
+	 *  `None` when the quantity equals the amount (a split in its account's
+	 *  currency), so only share counts and foreign-currency amounts cross IPC.
+	 */
+	quantity: number & { readonly __brand: "Quantity" } | null,
 	commodity: string | null,
 	memo: string | null,
 	reconciled: boolean,
@@ -1489,7 +1493,7 @@ export type SplitInfo = {
 	guid: string,
 	accountGuid: string,
 	accountName: string,
-	amount: number,
+	amount: number & { readonly __brand: "Units" },
 	memo: string | null,
 };
 
@@ -1497,7 +1501,7 @@ export type SplitInfo = {
  *  One split as entered in the manual editor. `amount` is the raw native
  *  amount exactly as displayed in the detail view (debits/credits sum to
  *  zero); `quantity` defaults to `amount` for cash accounts and carries share
- *  counts for investments.
+ *  counts for investments. Both are exact integers, so nothing is rounded.
  */
 export type SplitInput = {
 	/**
@@ -1508,8 +1512,8 @@ export type SplitInput = {
 	 */
 	guid?: string | null,
 	accountGuid: string,
-	amount: number,
-	quantity?: number | null,
+	amount: number & { readonly __brand: "Units" },
+	quantity?: number & { readonly __brand: "Quantity" } | null,
 	memo?: string | null,
 };
 
@@ -1637,7 +1641,7 @@ export type TransactionDetail = {
 	num: string | null,
 	notes: string | null,
 	splits: SplitDetail[],
-	totalAmount: number,
+	totalAmount: number & { readonly __brand: "Units" },
 	/**
 	 *  Number of attached receipts/documents. Cheap COUNT so the editor can
 	 *  warn that deleting the transaction deletes them permanently.
@@ -1665,7 +1669,7 @@ export type TransactionRow = {
 	num: string | null,
 	notes: string | null,
 	splits: SplitInfo[],
-	totalAmount: number,
+	totalAmount: number & { readonly __brand: "Units" },
 	tags: TagRef[],
 	payee: PayeeRef | null,
 };
@@ -1698,7 +1702,7 @@ export type TransitCheck = {
 	/**  Oldest first. */
 	openLegs: OpenLeg[],
 	/**  Sum of the open legs: the clearing balance, since pairs cancel out. */
-	openTotal: number,
+	openTotal: number & { readonly __brand: "Units" },
 };
 
 /**  Manual transaction payload (create + update share this shape). */

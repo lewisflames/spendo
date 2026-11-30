@@ -6,6 +6,7 @@ import {
   selectionAccounts,
   selectionTags
 } from './bulk-edit';
+import { toUnits } from '$lib/utils/units';
 
 const rows = [{ guid: 'a' }, { guid: 'b' }, { guid: 'c' }, { guid: 'd' }];
 
@@ -33,7 +34,7 @@ describe('bulk edit selection', () => {
       guid: `${accountGuid}-split`,
       accountGuid,
       accountName,
-      amount: 1,
+      amount: toUnits(1),
       memo: null
     });
     const accounts = selectionAccounts([

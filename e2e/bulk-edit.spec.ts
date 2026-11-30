@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { ZERO_UNITS } from '../src/lib/utils/units';
+import { toUnits, ZERO_UNITS } from '../src/lib/utils/units';
 import { accountsResult, type BackendMocks, expect, mockBackend, test } from './fixtures';
 
 const account = (guid: string, name: string, accountType: string) => ({
@@ -28,12 +28,24 @@ const row = (
   description,
   num: null,
   notes: null,
-  totalAmount: -10,
+  totalAmount: toUnits(-10),
   tags,
   payee,
   splits: [
-    { guid: `${guid}-a`, accountGuid: 'food', accountName: 'Groceries', amount: 10, memo: null },
-    { guid: `${guid}-b`, accountGuid: 'bank', accountName: 'Bank', amount: -10, memo: null }
+    {
+      guid: `${guid}-a`,
+      accountGuid: 'food',
+      accountName: 'Groceries',
+      amount: toUnits(10),
+      memo: null
+    },
+    {
+      guid: `${guid}-b`,
+      accountGuid: 'bank',
+      accountName: 'Bank',
+      amount: toUnits(-10),
+      memo: null
+    }
   ]
 });
 
