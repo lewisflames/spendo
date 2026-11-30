@@ -1193,7 +1193,7 @@ mod tests {
     fn posted_amounts(conn: &Connection, account: &str) -> Vec<i64> {
         let mut stmt = conn
             .prepare(
-                "SELECT s.value_num * 100 / s.value_denom FROM splits s
+                "SELECT s.value_units / 100 FROM splits s
                  JOIN transactions t ON t.guid = s.tx_guid
                  WHERE s.account_guid = ?1 ORDER BY t.post_date",
             )

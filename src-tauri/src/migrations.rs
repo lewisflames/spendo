@@ -23,13 +23,13 @@ use crate::backups::{self, BackupReason};
 use crate::db::AppError;
 
 /// Schema version `db::SCHEMA` creates and every opened book is migrated to.
-pub const CURRENT_VERSION: i32 = 3;
+pub const CURRENT_VERSION: i32 = 4;
 
 /// One upgrade step, run inside the migration transaction.
 type Migration = fn(&Transaction) -> rusqlite::Result<()>;
 
 /// `MIGRATIONS[i]` upgrades a book from version `i + 1` to `i + 2`.
-const MIGRATIONS: &[Migration] = &[drop_legacy_tables, strict_core_tables];
+const MIGRATIONS: &[Migration] = &[drop_legacy_tables, strict_core_tables, integer_split_units];
 
 const _: () = assert!(MIGRATIONS.len() as i32 == CURRENT_VERSION - 1);
 
@@ -370,6 +370,78 @@ fn drop_dangling_rows(tx: &Transaction) -> rusqlite::Result<Vec<(String, usize)>
         .collect())
 }
 
+/// v4 `splits`, frozen as `db::SCHEMA` first created it.
+const V4_SPLITS: &str = "
+CREATE TABLE splits (
+	guid TEXT PRIMARY KEY,
+	tx_guid TEXT NOT NULL REFERENCES transactions(guid) ON DELETE CASCADE,
+	account_guid TEXT NOT NULL REFERENCES accounts(guid),
+	value_units INTEGER NOT NULL,
+	quantity_units INTEGER NOT NULL,
+	reconcile_state TEXT,
+	memo TEXT
+) STRICT;
+";
+
+/// v3 → v4: store split values and quantities as integer counts of 1/10000
+/// and 1/10^8 (`value_units`/`quantity_units`) instead of GnuCash fractions,
+/// and drop the unused `reconciled` cache (`reconcile_state` is the truth).
+/// Fractions finer than that round half away from zero, exactly as reads
+/// rounded them before, so no balance moves; each rounded split is logged.
+fn integer_split_units(tx: &Transaction) -> rusqlite::Result<()> {
+    let rounded = upgrade_to_v4(tx)?;
+    for guid in &rounded {
+        log::warn!("schema upgrade rounded split {guid} to whole units");
+    }
+    if !rounded.is_empty() {
+        log::warn!("schema upgrade rounded {} splits", rounded.len());
+    }
+    Ok(())
+}
+
+/// [`integer_split_units`], returning the GUIDs of the splits it rounded.
+fn upgrade_to_v4(tx: &Transaction) -> rusqlite::Result<Vec<String>> {
+    let rounded: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT guid FROM splits
+             WHERE (value_num * 10000) % value_denom != 0
+                OR (quantity_num * 100000000) % quantity_denom != 0
+             ORDER BY guid",
+        )?;
+        let rows = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        rows
+    };
+    // As in v3: `reconcile_batch_splits` keeps referencing `splits` by name.
+    tx.pragma_update(None, "legacy_alter_table", true)?;
+    let result = tx.execute_batch("ALTER TABLE splits RENAME TO splits_v3;");
+    let restore = tx.pragma_update(None, "legacy_alter_table", false);
+    result?;
+    restore?;
+    tx.execute_batch(V4_SPLITS)?;
+    // The rounding `units::VALUE_UNITS` applied on read until v4, frozen.
+    tx.execute_batch(
+        "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units,
+                             reconcile_state, memo)
+         SELECT guid, tx_guid, account_guid,
+                CASE WHEN 10000 % value_denom = 0
+                     THEN value_num * (10000 / value_denom)
+                     ELSE CAST(ROUND(value_num * 10000.0 / value_denom) AS INTEGER) END,
+                CASE WHEN 100000000 % quantity_denom = 0
+                     THEN quantity_num * (100000000 / quantity_denom)
+                     ELSE CAST(ROUND(quantity_num * 100000000.0 / quantity_denom) AS INTEGER) END,
+                reconcile_state, memo
+         FROM splits_v3;
+
+         DROP TABLE splits_v3;
+
+         CREATE INDEX idx_splits_tx_guid ON splits(tx_guid);
+         CREATE INDEX idx_splits_account_guid ON splits(account_guid);",
+    )?;
+    Ok(rounded)
+}
+
 /// Schema version stored in the book (`0` for books saved before versioning).
 pub fn schema_version(conn: &Connection) -> rusqlite::Result<i32> {
     conn.query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -479,6 +551,7 @@ fn ensure_v1_tables(conn: &Connection) -> Result<(), AppError> {
 mod tests {
     use super::*;
     use crate::db;
+    use crate::units::{Quantity, Units};
     use rusqlite::OptionalExtension;
     use std::path::PathBuf;
 
@@ -487,6 +560,9 @@ mod tests {
     const FIXTURE_V1: &str = include_str!("migrations/fixtures/v1.sql");
     /// A real-shaped version 2 household (see the file header).
     const FIXTURE_V2: &str = include_str!("migrations/fixtures/v2.sql");
+    /// The same household at version 3, with imported fractions finer than a
+    /// unit (see the file header).
+    const FIXTURE_V3: &str = include_str!("migrations/fixtures/v3.sql");
 
     /// Tables a version 3 book no longer has.
     const GONE_IN_V3: &[&str] = &[
@@ -584,6 +660,7 @@ mod tests {
             (0, FIXTURE_V1, 2, 4, ("t-1", "Mercado")),
             (1, FIXTURE_V1, 2, 4, ("t-1", "Mercado")),
             (2, FIXTURE_V2, 14, 32, ("t-rent1", "Landlord")),
+            (3, FIXTURE_V3, 20, 46, ("t-rent1", "Landlord")),
         ] {
             let dir = tmp_dir(&format!("v{version}"));
             let app = dir.join("app");
@@ -632,63 +709,47 @@ mod tests {
         conn
     }
 
-    /// Every figure the reports show, from the same functions the pages call.
-    fn figures(conn: &Connection) -> serde_json::Value {
-        let sheet = |as_of: &str| {
-            let input = serde_json::from_value(serde_json::json!({ "asOf": as_of })).unwrap();
-            crate::accounts::fetch_balance_sheet_inner(conn, input).unwrap()
-        };
-        serde_json::json!({
-            "accounts": crate::accounts::fetch_accounts_inner(conn).unwrap(),
-            "sheet2024": sheet("2024-06-30"),
-            "sheet2025": sheet("2025-01-31"),
-            "pnl": crate::reports::fetch_pnl_report_inner(
-                conn, "2024-01-01", "2025-12-31", None, None
-            ).unwrap(),
-            "portfolio": crate::portfolio::fetch_portfolio_data_inner(conn).unwrap(),
-            "gains": crate::portfolio::realized_gains_inner(conn, 2024).unwrap(),
+    /// `(guid, value, quantity)` of every split of a book before version 4,
+    /// its fractions read the way `Units`/`Quantity::from_fraction` round
+    /// them.
+    fn fraction_amounts(conn: &Connection) -> Vec<(String, Units, Quantity)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT guid, value_num, value_denom, quantity_num, quantity_denom
+                 FROM splits ORDER BY guid",
+            )
+            .unwrap();
+        stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                Units::from_fraction(r.get(1)?, r.get(2)?),
+                Quantity::from_fraction(r.get(3)?, r.get(4)?),
+            ))
         })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
     }
 
-    /// `a == b`, with numbers equal to 1e-9 relative: some report sums run in
-    /// hash-map order, so repeated calls on the same book differ in the last
-    /// digit.
-    fn assert_same_figures(a: &serde_json::Value, b: &serde_json::Value, path: &str) {
-        use serde_json::Value;
-        match (a, b) {
-            (Value::Number(x), Value::Number(y)) => {
-                let (x, y) = (x.as_f64().unwrap(), y.as_f64().unwrap());
-                let tolerance = 1e-9 * x.abs().max(y.abs()).max(1.0);
-                assert!((x - y).abs() <= tolerance, "{path}: {x} != {y}");
-            }
-            (Value::Array(x), Value::Array(y)) => {
-                assert_eq!(x.len(), y.len(), "{path}: length");
-                for (i, (x, y)) in x.iter().zip(y).enumerate() {
-                    assert_same_figures(x, y, &format!("{path}[{i}]"));
-                }
-            }
-            (Value::Object(x), Value::Object(y)) => {
-                assert_eq!(
-                    x.keys().collect::<Vec<_>>(),
-                    y.keys().collect::<Vec<_>>(),
-                    "{path}: keys"
-                );
-                for (k, x) in x {
-                    assert_same_figures(x, &y[k], &format!("{path}.{k}"));
-                }
-            }
-            _ => assert_eq!(a, b, "{path}"),
-        }
+    /// `(guid, value, quantity)` of every split of a current book.
+    fn unit_amounts(conn: &Connection) -> Vec<(String, Units, Quantity)> {
+        let mut stmt = conn
+            .prepare("SELECT guid, value_units, quantity_units FROM splits ORDER BY guid")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
     }
 
     #[test]
-    fn v3_keeps_every_figure_and_folds_the_side_tables() {
+    fn v3_keeps_every_amount_and_folds_the_side_tables() {
         let conn = memory_book(FIXTURE_V2, 2);
-        let before = figures(&conn);
+        let before = fraction_amounts(&conn);
         migrate(&conn, None).unwrap();
         assert_eq!(schema_version(&conn).unwrap(), CURRENT_VERSION);
         assert_healthy(&conn);
-        assert_same_figures(&before, &figures(&conn), "figures");
+        assert_eq!(unit_amounts(&conn), before);
 
         // Side tables became columns.
         let mut stmt = conn
@@ -760,12 +821,14 @@ mod tests {
         let conn = memory_book(FIXTURE_V2, 2);
         migrate(&conn, None).unwrap();
         for bad in [
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom,
-                 quantity_num, quantity_denom) VALUES ('x', 'no-tx', 'a-bank', 1, 100, 1, 100)",
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom,
-                 quantity_num, quantity_denom) VALUES ('x', 't-open', 'a-bank', 1, 0, 1, 100)",
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom,
-                 quantity_num, quantity_denom) VALUES ('x', 't-open', 'a-bank', 1.5, 100, 1, 100)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+                 VALUES ('x', 'no-tx', 'a-bank', 100, 100)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+                 VALUES ('x', 't-open', 'a-gone', 100, 100)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+                 VALUES ('x', 't-open', 'a-bank', 1.5, 100)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+                 VALUES ('x', 't-open', 'a-bank', 100, NULL)",
             "INSERT INTO accounts (guid, name, account_type, parent_guid)
                  VALUES ('x', 'X', 'BANK', 'no-parent')",
             "INSERT INTO accounts (guid, name, account_type, parent_guid)
@@ -873,9 +936,88 @@ mod tests {
     }
 
     #[test]
+    fn v4_keeps_every_split_amount_and_reports_rounding() {
+        let conn = memory_book(FIXTURE_V3, 3);
+        let before = fraction_amounts(&conn);
+        assert_eq!(before.len(), 46);
+        let states: Vec<(String, Option<String>, Option<String>)> = {
+            let mut stmt = conn
+                .prepare("SELECT guid, reconcile_state, memo FROM splits ORDER BY guid")
+                .unwrap();
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            rows
+        };
+
+        // Run the step itself (foreign keys off, as `migrate` does) to see
+        // its report.
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        let rounded = upgrade_to_v4(&tx).unwrap();
+        tx.commit().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        conn.pragma_update(None, "user_version", CURRENT_VERSION)
+            .unwrap();
+        assert_healthy(&conn);
+
+        assert_eq!(
+            rounded,
+            [
+                "s-ba2-b",
+                "s-int-a",
+                "s-int-b",
+                "s-thirds-b",
+                "s-thirds-c",
+                "s-thirds-d"
+            ]
+        );
+        let after = unit_amounts(&conn);
+        assert_eq!(after, before);
+        let amount = |guid: &str| after.iter().find(|s| s.0 == guid).unwrap().clone();
+        // 100/3 and 200/6 round to the same unit; 0.123455 to the nearest one.
+        assert_eq!(amount("s-thirds-b").1, Units::new(333_333));
+        assert_eq!(amount("s-thirds-d").1, Units::new(333_333));
+        assert_eq!(amount("s-ba2-b").2, Quantity::new(33_333_333));
+        assert_eq!(amount("s-int-a").1, Units::new(1_235));
+        assert_eq!(amount("s-int-b").1, Units::new(-1_235));
+        // A thirds split's quantity matches its value's rounding.
+        assert_eq!(amount("s-thirds-c").2, Quantity::new(3_333_333_333));
+        // Exact fractions in any denominator convert exactly.
+        assert_eq!(amount("s-coffee-a").1, Units::new(-5_000));
+        assert_eq!(amount("s-coffee-b").1, Units::new(5_000));
+        assert_eq!(amount("s-bv2-b").2, Quantity::new(150_000_000));
+
+        // Reconcile states, memos and statement links survive; the
+        // `reconciled` cache is gone.
+        let mut stmt = conn
+            .prepare("SELECT guid, reconcile_state, memo FROM splits ORDER BY guid")
+            .unwrap();
+        let kept: Vec<(String, Option<String>, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(kept, states);
+        assert_eq!(count(&conn, "reconcile_batch_splits"), 3);
+        let reconciled_column: bool = conn
+            .prepare("SELECT 1 FROM pragma_table_info('splits') WHERE name = 'reconciled'")
+            .unwrap()
+            .exists([])
+            .unwrap();
+        assert!(!reconciled_column);
+        // Statement links still follow their split.
+        conn.execute("DELETE FROM transactions WHERE guid = 't-open'", [])
+            .unwrap();
+        assert_eq!(count(&conn, "reconcile_batch_splits"), 2);
+    }
+
+    #[test]
     fn migrated_books_match_a_fresh_one() {
         let fresh = db::open_placeholder().unwrap();
-        for (sql, version) in [(FIXTURE_V1, 1), (FIXTURE_V2, 2)] {
+        for (sql, version) in [(FIXTURE_V1, 1), (FIXTURE_V2, 2), (FIXTURE_V3, 3)] {
             let conn = memory_book(sql, version);
             migrate(&conn, None).unwrap();
             assert_eq!(

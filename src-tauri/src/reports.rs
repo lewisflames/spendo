@@ -795,14 +795,14 @@ mod tests {
             .unwrap();
             // Double entry: debit positive, credit negative.
             conn.execute(
-                "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-                 VALUES (?1, ?2, ?3, ?4, 100, ?4, 100)",
+                "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+                 VALUES (?1, ?2, ?3, ?4 * 100, ?4 * 1000000)",
                 params![format!("s-{tag}-d"), tag, debit, amount],
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-                 VALUES (?1, ?2, ?3, ?4, 100, ?4, 100)",
+                "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+                 VALUES (?1, ?2, ?3, ?4 * 100, ?4 * 1000000)",
                 params![format!("s-{tag}-c"), tag, credit, -amount],
             )
             .unwrap();
@@ -814,14 +814,14 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-             VALUES ('s-t3-d', 't3', 'broker', 100000, 100, 1000, 100)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+             VALUES ('s-t3-d', 't3', 'broker', 10000000, 1000000000)",
             [],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-             VALUES ('s-t3-c', 't3', 'checking', -100000, 100, -100000, 100)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+             VALUES ('s-t3-c', 't3', 'checking', -10000000, -100000000000)",
             [],
         )
         .unwrap();
@@ -857,14 +857,14 @@ mod tests {
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-                 VALUES (?1, ?2, 'checking', 10000, 100, 10000, 100)",
+                "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+                 VALUES (?1, ?2, 'checking', 1000000, 10000000000)",
                 params![format!("s-{tag}-d"), tag],
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-                 VALUES (?1, ?2, 'consult', -10000, 100, -10000, 100)",
+                "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+                 VALUES (?1, ?2, 'consult', -1000000, -10000000000)",
                 params![format!("s-{tag}-c"), tag],
             )
             .unwrap();
@@ -969,14 +969,14 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-             VALUES ('s-t-usd-d', 't-usd', 'checking', 10000, 100, 10000, 100)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+             VALUES ('s-t-usd-d', 't-usd', 'checking', 1000000, 10000000000)",
             [],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-             VALUES ('s-t-usd-c', 't-usd', 'consult', -10000, 100, -10000, 100)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+             VALUES ('s-t-usd-c', 't-usd', 'consult', -1000000, -10000000000)",
             [],
         )
         .unwrap();
@@ -1026,14 +1026,14 @@ mod tests {
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-                 VALUES (?1, ?2, 'checking', ?3, 100, ?3, 100)",
+                "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+                 VALUES (?1, ?2, 'checking', ?3 * 100, ?3 * 1000000)",
                 params![format!("s-{tag}-d"), tag, amount],
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-                 VALUES (?1, ?2, ?3, ?4, 100, ?4, 100)",
+                "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+                 VALUES (?1, ?2, ?3, ?4 * 100, ?4 * 1000000)",
                 params![format!("s-{tag}-c"), tag, income, -amount],
             )
             .unwrap();
@@ -1071,7 +1071,8 @@ mod tests {
             .all(|r| r.account_name != "Other Leaf" && r.account_name != "Other Top"));
     }
 
-    /// Insert one transaction from `(account, value_num, value_denom)` splits.
+    /// Insert one transaction from `(account, num, denom)` splits, stored the
+    /// way the v4 migration converts an imported fraction.
     fn insert_tx(conn: &Connection, guid: &str, date: &str, splits: &[(&str, i64, i64)]) {
         conn.execute(
             "INSERT INTO transactions (guid, post_date) VALUES (?1, ?2)",
@@ -1080,9 +1081,15 @@ mod tests {
         .unwrap();
         for (i, (account, num, denom)) in splits.iter().enumerate() {
             conn.execute(
-                "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?4, ?5)",
-                params![format!("{guid}-{i}"), guid, account, num, denom],
+                "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    format!("{guid}-{i}"),
+                    guid,
+                    account,
+                    Units::from_fraction(*num, *denom),
+                    crate::units::Quantity::from_fraction(*num, *denom)
+                ],
             )
             .unwrap();
         }

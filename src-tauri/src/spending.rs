@@ -395,8 +395,8 @@ mod tests {
             .unwrap();
             for (side, account, amount) in [("d", debit, cents), ("c", credit, -cents)] {
                 conn.execute(
-                    "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-                     VALUES (?1, ?2, ?3, ?4, 100, ?4, 100)",
+                    "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+                     VALUES (?1, ?2, ?3, ?4 * 100, ?4 * 1000000)",
                     params![format!("s-{tag}-{side}"), tag, account, amount],
                 )
                 .unwrap();
@@ -495,9 +495,9 @@ mod tests {
              INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
              VALUES ('etf', 'IWDA', 'STOCK', 'root', 0, 'c-etf');
              INSERT INTO transactions (guid, post_date) VALUES ('t-etf', '2024-01-15');
-             INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-             VALUES ('s-etf-d', 't-etf', 'etf', 50000, 100, 500, 100),
-                    ('s-etf-c', 't-etf', 'checking', -50000, 100, -50000, 100);",
+             INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+             VALUES ('s-etf-d', 't-etf', 'etf', 5000000, 500000000),
+                    ('s-etf-c', 't-etf', 'checking', -5000000, -50000000000);",
         )
         .unwrap();
         let r =

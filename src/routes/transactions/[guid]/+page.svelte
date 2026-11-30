@@ -64,7 +64,9 @@
   let nextGuid = $derived(res.data?.nextGuid ?? null);
   let currency = $derived(sessionCurrency());
 
-  let reconciledCount = $derived(detail ? detail.splits.filter((s) => s.reconciled).length : 0);
+  let reconciledCount = $derived(
+    detail ? detail.splits.filter((s) => s.reconcileState === 'y').length : 0
+  );
 
   async function copyGuid() {
     if (!detail) return;

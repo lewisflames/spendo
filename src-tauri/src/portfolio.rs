@@ -240,8 +240,8 @@ fn load_holding_splits(
         "SELECT a.commodity_guid, c.mnemonic, c.fullname, c.namespace,
 				s.account_guid, a.name AS account_name, a.description AS account_description,
 				a.code AS account_code,
-				SUM(CAST(s.quantity_num AS REAL) / CAST(s.quantity_denom AS REAL)) AS shares,
-				SUM(CAST(s.value_num AS REAL) / CAST(s.value_denom AS REAL)) AS cost
+				SUM({}) AS shares,
+				SUM({}) AS cost
 		 FROM splits s
 		 JOIN accounts a ON a.guid = s.account_guid
 		 JOIN commodities c ON c.guid = a.commodity_guid
@@ -249,6 +249,8 @@ fn load_holding_splits(
 		 WHERE a.account_type IN ({})
 		   AND a.placeholder = 0
 		   AND {}",
+        utils::QUANTITY_AMOUNT,
+        utils::RAW_AMOUNT,
         utils::investment_types_sql(),
         utils::VISIBLE_TX_FILTER
     );
@@ -1828,8 +1830,8 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-             VALUES (?1, ?2, 'broker', ?3, 100, ?4, 1)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+             VALUES (?1, ?2, 'broker', ?3 * 100, ?4 * 100000000)",
             params![format!("s-{tag}"), tag, value * 100, shares],
         )
         .unwrap();
@@ -1929,9 +1931,9 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom) VALUES
-             ('s-aapl', 't-aapl', 'broker', 100000, 100, 10, 1),
-             ('s-xyz', 't-xyz', 'vault', 70000, 100, 5, 1)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units) VALUES
+             ('s-aapl', 't-aapl', 'broker', 10000000, 1000000000),
+             ('s-xyz', 't-xyz', 'vault', 7000000, 500000000)",
             [],
         )
         .unwrap();
@@ -2005,8 +2007,8 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom) VALUES
-             ('s-aapl-2', 't-aapl-2', 'broker2', 4000, 100, 2, 1)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units) VALUES
+             ('s-aapl-2', 't-aapl-2', 'broker2', 400000, 200000000)",
             [],
         )
         .unwrap();
@@ -2058,8 +2060,8 @@ mod tests {
         .unwrap();
         for (i, (account, shares, value)) in legs.iter().enumerate() {
             conn.execute(
-                "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom)
-                 VALUES (?1, ?2, ?3, ?4, 1, ?5, 1)",
+                "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+                 VALUES (?1, ?2, ?3, ?4 * 10000, ?5 * 100000000)",
                 params![format!("{tx}-{i}"), tx, account, value, shares],
             )
             .unwrap();

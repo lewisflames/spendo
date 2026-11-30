@@ -137,9 +137,11 @@ pub fn visible_tx_window(
     .map_err(AppError::from)
 }
 
-pub const RAW_AMOUNT: &str = "CAST(s.value_num AS REAL) / CAST(s.value_denom AS REAL)";
+/// Split value as `f64` whole units, for estimates (FX, market values).
+pub const RAW_AMOUNT: &str = "(s.value_units / 10000.0)";
 pub const PRICE_AMOUNT: &str = "CAST(p.value_num AS REAL) / CAST(p.value_denom AS REAL)";
-pub const QUANTITY_AMOUNT: &str = "CAST(s.quantity_num AS REAL) / CAST(s.quantity_denom AS REAL)";
+/// Split quantity as `f64` whole units (share counts).
+pub const QUANTITY_AMOUNT: &str = "(s.quantity_units / 100000000.0)";
 
 /// Visibility window applied to every "current state" query: future-dated
 /// transactions are excluded so net worth, PnL, budgets and portfolio agree

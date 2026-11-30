@@ -366,7 +366,8 @@ where
 }
 
 const SCHEMA: &str = "
--- Core tables are STRICT with foreign keys between them (schema version 3).
+-- Core tables are STRICT with foreign keys between them (schema version 3);
+-- split amounts are integer units (version 4).
 -- Account deletion stays guarded in `accounts_mut.rs`; the FKs back it up.
 CREATE TABLE IF NOT EXISTS commodities (
 	guid TEXT PRIMARY KEY,
@@ -403,12 +404,9 @@ CREATE TABLE IF NOT EXISTS splits (
 	guid TEXT PRIMARY KEY,
 	tx_guid TEXT NOT NULL REFERENCES transactions(guid) ON DELETE CASCADE,
 	account_guid TEXT NOT NULL REFERENCES accounts(guid),
-	value_num INTEGER NOT NULL,
-	value_denom INTEGER NOT NULL CHECK (value_denom > 0),
-	quantity_num INTEGER NOT NULL,
-	quantity_denom INTEGER NOT NULL CHECK (quantity_denom > 0),
+	value_units INTEGER NOT NULL,
+	quantity_units INTEGER NOT NULL,
 	reconcile_state TEXT,
-	reconciled INTEGER DEFAULT 0,
 	memo TEXT
 ) STRICT;
 

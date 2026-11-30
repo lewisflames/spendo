@@ -188,7 +188,6 @@ const split = (
   quantity: null,
   commodity: 'EUR',
   memo: null,
-  reconciled: reconcileState === 'y',
   reconcileState,
   accountDescription: null,
   accountCode: null

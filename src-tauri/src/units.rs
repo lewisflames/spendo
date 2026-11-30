@@ -1,6 +1,5 @@
 //! Exact money amounts: integer counts of 1/[`Units::SCALE`] of a currency
-//! unit, the same scale manual splits are stored at
-//! (`transactions::VALUE_DENOM`). Sums of these are exact, so balances and
+//! unit, the scale split values are stored at (`splits.value_units`). Sums of these are exact, so balances and
 //! statement differences compare with `==`, never a tolerance. FX conversions
 //! and market values are estimates: they go through `f64` and are rounded back
 //! with [`Units::from_f64`].
@@ -33,13 +32,8 @@ impl specta::Type for Units {
     }
 }
 
-/// Signed split value in [`Units`], for `SUM(...)` without floats. Integer
-/// math when the stored denominator divides the scale (every split Spendo
-/// writes and the usual 1/100 imports); any other denominator is rounded per
-/// split before summing, so totals stay integers.
-pub const VALUE_UNITS: &str = "(CASE WHEN 10000 % s.value_denom = 0 \
-     THEN s.value_num * (10000 / s.value_denom) \
-     ELSE CAST(ROUND(s.value_num * 10000.0 / s.value_denom) AS INTEGER) END)";
+/// Signed split value in [`Units`], for `SUM(...)` without floats.
+pub const VALUE_UNITS: &str = "s.value_units";
 
 impl Units {
     /// Units per whole currency unit (mirrored as `UNIT_SCALE` in `units.ts`).
@@ -83,9 +77,9 @@ impl Units {
         self.0
     }
 
-    /// A stored fraction `num/denom` (any denominator, as imported books
-    /// store them) rounded to the nearest unit, half away from zero: the same
-    /// value [`VALUE_UNITS`] reads in SQL.
+    /// A GnuCash-style fraction `num/denom` (how version 3 books stored
+    /// split values) rounded to the nearest unit, half away from zero, as the
+    /// v4 migration converted them.
     pub fn from_fraction(num: i64, denom: i64) -> Self {
         Units(round_fraction(num, denom, Self::SCALE))
     }
@@ -226,8 +220,8 @@ fn round_fraction(num: i64, denom: i64, scale: i64) -> i64 {
 }
 
 /// Exact split quantities (share counts, or the account currency's amount):
-/// integer counts of 1/[`Quantity::SCALE`], the denominator manual splits are
-/// stored at (`transactions::QUANTITY_DENOM`). Crosses IPC as a branded
+/// integer counts of 1/[`Quantity::SCALE`], the scale split quantities are
+/// stored at (`splits.quantity_units`). Crosses IPC as a branded
 /// `Quantity` number (`$lib/utils/quantity.ts`), exact up to
 /// [`Quantity::MAX_ABS`] whole units.
 #[derive(
@@ -246,10 +240,8 @@ impl specta::Type for Quantity {
 }
 
 /// Signed split quantity in [`Quantity`] counts, the [`VALUE_UNITS`]
-/// counterpart for `quantity_num/quantity_denom`.
-pub const QUANTITY_UNITS: &str = "(CASE WHEN 100000000 % s.quantity_denom = 0 \
-     THEN s.quantity_num * (100000000 / s.quantity_denom) \
-     ELSE CAST(ROUND(s.quantity_num * 100000000.0 / s.quantity_denom) AS INTEGER) END)";
+/// counterpart for share counts.
+pub const QUANTITY_UNITS: &str = "s.quantity_units";
 
 // `MAX_ABS` whole units stay a safe integer in JavaScript.
 const _: () = assert!(Quantity::MAX_ABS * Quantity::SCALE < (1_i64 << 53));
@@ -275,7 +267,7 @@ impl Quantity {
         Quantity(units.0 * (Self::SCALE / Units::SCALE))
     }
 
-    /// A stored fraction rounded like [`QUANTITY_UNITS`].
+    /// A version 3 quantity fraction, rounded like [`Units::from_fraction`].
     pub fn from_fraction(num: i64, denom: i64) -> Self {
         Quantity(round_fraction(num, denom, Self::SCALE))
     }
@@ -289,6 +281,12 @@ impl Quantity {
 impl FromSql for Quantity {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         i64::column_result(value).map(Quantity)
+    }
+}
+
+impl ToSql for Quantity {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        self.0.to_sql()
     }
 }
 
@@ -438,13 +436,6 @@ pub(crate) mod json_decimal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::Connection;
-
-    #[test]
-    fn scale_matches_stored_value_denominator() {
-        assert_eq!(Units::SCALE, crate::transactions::VALUE_DENOM);
-        assert!(VALUE_UNITS.contains(&Units::SCALE.to_string()));
-    }
 
     #[test]
     fn display_keeps_two_decimals_and_trims_the_rest() {
@@ -462,9 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn quantity_scale_matches_stored_quantity_denominator() {
-        assert_eq!(Quantity::SCALE, crate::transactions::QUANTITY_DENOM);
-        assert!(QUANTITY_UNITS.contains(&Quantity::SCALE.to_string()));
+    fn quantity_from_units_rescales() {
         assert_eq!(
             Quantity::from_units(Units::new(-12_345)),
             Quantity::new(-123_450_000)
@@ -483,28 +472,6 @@ mod tests {
             Quantity::from_fraction(123_456_789, 100_000_000),
             Quantity::new(123_456_789)
         );
-    }
-
-    #[test]
-    fn quantity_units_matches_from_fraction() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE splits (quantity_num INTEGER, quantity_denom INTEGER);
-             INSERT INTO splits VALUES (123456789, 100000000), (-2, 3), (1999, 100), (7, 1);",
-        )
-        .unwrap();
-        let rows: Vec<(Quantity, i64, i64)> = conn
-            .prepare(&format!(
-                "SELECT {QUANTITY_UNITS}, quantity_num, quantity_denom FROM splits s"
-            ))
-            .unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        for (q, num, denom) in rows {
-            assert_eq!(q, Quantity::from_fraction(num, denom));
-        }
     }
 
     #[test]
@@ -559,26 +526,5 @@ mod tests {
         }
         assert_eq!(scaled_to_decimal(-421_000, 4), "-42.1");
         assert_eq!(scaled_to_decimal(70_000, 4), "7");
-    }
-
-    #[test]
-    fn value_units_sums_any_denominator_as_integers() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE splits (value_num INTEGER, value_denom INTEGER);
-             INSERT INTO splits VALUES (10, 100), (20, 100), (-30, 100),
-                                       (1, 3), (12345, 10000), (7, 1);",
-        )
-        .unwrap();
-        let (total, kind): (Units, String) = conn
-            .query_row(
-                &format!("SELECT SUM({VALUE_UNITS}), typeof(SUM({VALUE_UNITS})) FROM splits s"),
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(kind, "integer");
-        // 0.1 + 0.2 - 0.3 is exactly 0; 1/3 rounds to 3333; 1.2345; 7.
-        assert_eq!(total, Units::new(3_333 + 12_345 + 70_000));
     }
 }

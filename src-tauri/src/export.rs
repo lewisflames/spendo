@@ -37,7 +37,7 @@ pub struct ExportSplitRow {
     pub full_account_name: String,
     /// Leaf account name.
     pub account_name: String,
-    /// Raw native amount (`value_num/value_denom`): no FX, no sign flips.
+    /// Raw native amount (`value_units`): no FX, no sign flips.
     pub amount: f64,
     /// Reconcile state ('n'/'c'/'y') or blank.
     pub reconcile_state: Option<String>,
@@ -95,7 +95,7 @@ fn fetch_export_transactions_inner(conn: &Connection) -> Result<Vec<ExportSplitR
          LEFT JOIN commodities c ON c.guid = a.commodity_guid
          LEFT JOIN payees p ON p.guid = t.payee_guid
          ORDER BY t.post_date DESC, t.guid DESC,
-                  ABS(CAST(s.value_num AS REAL) / CAST(s.value_denom AS REAL)) DESC,
+                  ABS(s.value_units) DESC,
                   s.guid ASC",
         utils::RAW_AMOUNT,
         utils::QUANTITY_AMOUNT,
@@ -773,10 +773,10 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO splits (guid, tx_guid, account_guid, value_num, value_denom, quantity_num, quantity_denom, reconcile_state, memo) VALUES
-             ('s1', 't1', 'checking', -5000, 100, -5000, 100, 'c', 'card'),
-             ('s2', 't1', 'broker', 100000, 100, 10, 1, 'n', NULL),
-             ('s-future', 't-future', 'checking', 100, 100, 100, 100, 'n', NULL)",
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units, reconcile_state, memo) VALUES
+             ('s1', 't1', 'checking', -500000, -5000000000, 'c', 'card'),
+             ('s2', 't1', 'broker', 10000000, 1000000000, 'n', NULL),
+             ('s-future', 't-future', 'checking', 10000, 100000000, 'n', NULL)",
             [],
         )
         .unwrap();
