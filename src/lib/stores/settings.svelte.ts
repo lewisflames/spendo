@@ -15,6 +15,8 @@ interface AppSettings {
   pageSize: number;
   sidebarCollapsed: boolean;
   density: Density;
+  /** New transactions take a picked payee's last splits. */
+  fillFromPayee: boolean;
 }
 
 const STORAGE_KEY = 'spendo-settings';
@@ -28,7 +30,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   customPrimary: null,
   pageSize: 25,
   sidebarCollapsed: false,
-  density: 'comfortable'
+  density: 'comfortable',
+  fillFromPayee: true
 };
 
 const LOCALES: readonly string[] = [
@@ -121,7 +124,9 @@ function loadSettings(): AppSettings {
         typeof raw.sidebarCollapsed === 'boolean'
           ? raw.sidebarCollapsed
           : DEFAULT_SETTINGS.sidebarCollapsed,
-      density: pick(raw.density, DEFAULT_SETTINGS.density, isDensity)
+      density: pick(raw.density, DEFAULT_SETTINGS.density, isDensity),
+      fillFromPayee:
+        typeof raw.fillFromPayee === 'boolean' ? raw.fillFromPayee : DEFAULT_SETTINGS.fillFromPayee
     };
   } catch {
     // ignore

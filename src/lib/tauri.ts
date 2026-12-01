@@ -92,6 +92,7 @@ export const {
   updateAccount,
   deleteAccount,
   fetchTransaction,
+  fetchPayeeTemplate,
   createTransaction,
   updateTransaction,
   fetchTags,

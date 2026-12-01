@@ -271,3 +271,116 @@ test('changing a reconciled split amount asks to unreconcile first', async ({ pa
   await dialog.getByRole('button', { name: 'Save anyway' }).click();
   await expect.poll(async () => (await updateCall(page))?.args.input.unreconcile).toBe(true);
 });
+
+const AUVASA = { guid: 'p-auvasa', name: 'Auvasa', transactionCount: 35, lastUsed: '2024-11-12' };
+
+/** Auvasa's last transaction: 12.50 from the bank to groceries. */
+const AUVASA_TEMPLATE = {
+  transactionGuid: 'tx-last',
+  postDate: '2024-11-12',
+  splits: [
+    { accountGuid: 'food', amount: toUnits(12.5), quantity: null },
+    { accountGuid: 'bank', amount: toUnits(-12.5), quantity: null }
+  ]
+};
+
+/** A book with Auvasa, counting `fetch_payee_template` calls in `window.__templateCalls`. */
+async function mockPayeeBook(page: Page, extra: BackendMocks = {}) {
+  await mockBackend(page, {
+    ...OPEN_BOOK,
+    fetch_payees: [AUVASA],
+    fetch_payee_template: AUVASA_TEMPLATE,
+    ...extra
+  });
+  // After mockBackend, which replaces the IPC internals.
+  await page.addInitScript(() => {
+    type Invoke = (cmd: string, args: unknown) => Promise<unknown>;
+    const internals = (window as unknown as Record<string, { invoke: Invoke }>).__TAURI_INTERNALS__;
+    const invoke = internals.invoke;
+    const w = window as unknown as { __templateCalls: number };
+    w.__templateCalls = 0;
+    internals.invoke = (cmd: string, args: unknown) => {
+      if (cmd === 'fetch_payee_template') w.__templateCalls += 1;
+      return invoke(cmd, args);
+    };
+  });
+}
+
+const templateCalls = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __templateCalls: number }).__templateCalls);
+
+async function openNewWithPayees(page: Page) {
+  await page.goto('/transactions/new');
+  await expect(page.getByRole('heading', { name: 'New transaction' })).toBeVisible();
+}
+
+async function pickAuvasa(page: Page) {
+  await page.getByRole('combobox', { name: 'Payee' }).fill('Auv');
+  await page.getByRole('option', { name: /Auvasa/ }).click();
+  await expect(page.getByRole('combobox', { name: 'Payee' })).toHaveValue('Auvasa');
+}
+
+test('picking a payee fills a new transaction from its last one, and Clear undoes it', async ({
+  page
+}) => {
+  await mockPayeeBook(page);
+  await openNewWithPayees(page);
+
+  await pickAuvasa(page);
+  await expect(page.getByRole('textbox', { name: 'Groceries amount' })).toHaveValue('12.5');
+  await expect(page.getByRole('textbox', { name: 'Bank amount' })).toHaveValue('-12.5');
+  const note = page.getByRole('status').filter({ hasText: 'Splits filled from' });
+  await expect(note).toContainText('12 Nov 2024');
+
+  await note.getByRole('button', { name: 'Clear' }).click();
+  await expect(note).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: 'Split 1 amount' })).toHaveValue('');
+  await expect(page.getByRole('textbox', { name: 'Split 2 amount' })).toHaveValue('');
+  await expect(page.getByRole('combobox', { name: 'Payee' })).toHaveValue('Auvasa');
+});
+
+test('a payee never overwrites splits the user has edited', async ({ page }) => {
+  await mockPayeeBook(page);
+  await openNewWithPayees(page);
+
+  await page.getByRole('textbox', { name: 'Split 1 amount' }).fill('3');
+  await pickAuvasa(page);
+  await expect(page.getByRole('textbox', { name: 'Split 1 amount' })).toHaveValue('3');
+  await expect(page.getByText('Splits filled from')).toHaveCount(0);
+  expect(await templateCalls(page)).toBe(0);
+});
+
+test('editing a filled split hides Clear', async ({ page }) => {
+  await mockPayeeBook(page);
+  await openNewWithPayees(page);
+
+  await pickAuvasa(page);
+  const amount = page.getByRole('textbox', { name: 'Groceries amount' });
+  await expect(amount).toHaveValue('12.5');
+  await amount.fill('14');
+  await expect(page.getByText('Splits filled from')).toHaveCount(0);
+});
+
+test('picking a payee while editing fills nothing', async ({ page }) => {
+  await mockPayeeBook(page, {
+    fetch_transaction: { transaction: RECONCILED_TX, prevGuid: null, nextGuid: null }
+  });
+  await page.goto('/transactions/tx-1/edit');
+  await expect(page.getByRole('heading', { name: 'Edit transaction' })).toBeVisible();
+
+  await pickAuvasa(page);
+  await expect(page.getByRole('textbox', { name: 'Bank amount' })).toHaveValue('-42.1');
+  expect(await templateCalls(page)).toBe(0);
+});
+
+test('the payee fill can be turned off', async ({ page }) => {
+  await mockPayeeBook(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('spendo-settings', JSON.stringify({ fillFromPayee: false }));
+  });
+  await openNewWithPayees(page);
+
+  await pickAuvasa(page);
+  await expect(page.getByRole('textbox', { name: 'Split 1 amount' })).toHaveValue('');
+  expect(await templateCalls(page)).toBe(0);
+});

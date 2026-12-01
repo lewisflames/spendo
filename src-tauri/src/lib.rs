@@ -185,6 +185,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             accounts_mut::delete_account,
             transactions::fetch_transactions,
             transactions::fetch_transaction,
+            transactions::fetch_payee_template,
             transactions::fetch_transaction_heatmap,
             transactions::create_transaction,
             transactions::update_transaction,

@@ -100,6 +100,8 @@ export const commands = {
 	 *  not-found state instead of an error card).
 	 */
 	fetchTransaction: (guid: string, options?: InvokeOptions) => __TAURI_INVOKE<TransactionDetailResult | null>("fetch_transaction", { guid }, options),
+	/**  `None` when the payee has no visible transaction (or no longer exists). */
+	fetchPayeeTemplate: (payeeGuid: string, options?: InvokeOptions) => __TAURI_INVOKE<PayeeTemplate | null>("fetch_payee_template", { payeeGuid }, options),
 	fetchTransactionHeatmap: (filters: Filters | null, options?: InvokeOptions) => __TAURI_INVOKE<HeatmapPoint[]>("fetch_transaction_heatmap", { filters }, options),
 	createTransaction: (input: TxInput, options?: InvokeOptions) => __TAURI_INVOKE<string>("create_transaction", { input }, options),
 	updateTransaction: (guid: string, input: TxInput, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_transaction", { guid, input }, options),
@@ -1067,6 +1069,17 @@ export type PayeeSummary = {
 	lastUsed: string | null,
 };
 
+/**
+ *  The splits of a payee's most recent visible transaction, for prefilling a
+ *  new one.
+ */
+export type PayeeTemplate = {
+	transactionGuid: string,
+	/**  `YYYY-MM-DD` of the transaction the splits come from. */
+	postDate: string,
+	splits: TemplateSplit[],
+};
+
 export type PnlPeriodId = "this_month" | "this_quarter" | "this_year" | "last_12_months";
 
 export type PnlTrendPoint = {
@@ -1631,6 +1644,14 @@ export type TaxSummaryExportInput = {
 	path: string,
 	year: number,
 	delimiter: CsvDelimiter,
+};
+
+/**  One split of a [`PayeeTemplate`]: what a new transaction copies. */
+export type TemplateSplit = {
+	accountGuid: string,
+	amount: number & { readonly __brand: "Units" },
+	/**  `None` when the quantity equals the amount, as in [`SplitDetail`]. */
+	quantity: number & { readonly __brand: "Quantity" } | null,
 };
 
 export type TransactionDetail = {
