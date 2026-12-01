@@ -961,6 +961,84 @@ pub async fn fetch_transaction(
     .await
 }
 
+/// One split of a [`PayeeTemplate`]: what a new transaction copies.
+#[derive(Debug, Serialize, PartialEq, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateSplit {
+    pub account_guid: String,
+    pub amount: Units,
+    /// `None` when the quantity equals the amount, as in [`SplitDetail`].
+    pub quantity: Option<Quantity>,
+}
+
+/// The splits of a payee's most recent visible transaction, for prefilling a
+/// new one.
+#[derive(Debug, Serialize, PartialEq, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PayeeTemplate {
+    pub transaction_guid: String,
+    /// `YYYY-MM-DD` of the transaction the splits come from.
+    pub post_date: String,
+    pub splits: Vec<TemplateSplit>,
+}
+
+/// Latest visible transaction with this payee (same-day ties go to the one
+/// entered last), `None` when it has none. Memos stay behind: they describe
+/// that one occurrence.
+fn fetch_payee_template_inner(
+    conn: &Connection,
+    payee_guid: &str,
+) -> Result<Option<PayeeTemplate>, AppError> {
+    let latest: Option<(String, String)> = conn
+        .query_row(
+            &format!(
+                "SELECT t.guid, t.post_date FROM transactions t
+                 WHERE t.payee_guid = ?1 AND {}
+                 ORDER BY t.post_date DESC, t.rowid DESC
+                 LIMIT 1",
+                utils::VISIBLE_TX_FILTER
+            ),
+            [payee_guid],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((tx_guid, post_date)) = latest else {
+        return Ok(None);
+    };
+    let (mut split_map, _) = fetch_splits_for_txns(conn, std::slice::from_ref(&tx_guid))?;
+    let splits = split_map
+        .remove(&tx_guid)
+        .unwrap_or_default()
+        .iter()
+        .map(|s| {
+            let detail = s.to_detail();
+            TemplateSplit {
+                account_guid: detail.account_guid,
+                amount: detail.amount,
+                quantity: detail.quantity,
+            }
+        })
+        .collect();
+    Ok(Some(PayeeTemplate {
+        transaction_guid: tx_guid,
+        post_date: post_date.get(..10).unwrap_or(&post_date).to_string(),
+        splits,
+    }))
+}
+
+/// `None` when the payee has no visible transaction (or no longer exists).
+#[tauri::command]
+#[specta::specta]
+pub async fn fetch_payee_template(
+    state: State<'_, AppState>,
+    payee_guid: String,
+) -> Result<Option<PayeeTemplate>, AppError> {
+    run_blocking(state.db.clone(), move |conn| {
+        fetch_payee_template_inner(conn, &payee_guid)
+    })
+    .await
+}
+
 // ── Manual editor: create / update / delete ─────────────────────────────────
 
 /// A split's amounts as stored: `(value_units, quantity_units)`.
@@ -1893,6 +1971,58 @@ mod tests {
             ],
             unreconcile: false,
         }
+    }
+
+    #[test]
+    fn payee_template_copies_the_latest_visible_transaction() {
+        let conn = setup_two_accounts();
+        let create = |date: &str, cents: i64| {
+            let mut input = balanced_input();
+            input.post_date = date.to_string();
+            input.payee = Some("Mercadona".to_string());
+            input.splits[0].amount = Units::from_cents(-cents);
+            input.splits[1].amount = Units::from_cents(cents);
+            create_transaction_inner(&conn, input).expect("create runs")
+        };
+        create("2024-03-01", 1_000);
+        let same_day_later = create("2024-03-05", 2_000);
+        create("2024-03-05", 3_000);
+        let payee: String = conn
+            .query_row("SELECT guid FROM payees", [], |r| r.get(0))
+            .unwrap();
+        // A future-dated transaction stays outside the visibility window.
+        let future = create("2024-03-10", 9_000);
+        conn.execute(
+            "UPDATE transactions SET post_date = '2099-01-01' WHERE guid = ?1",
+            [&future],
+        )
+        .unwrap();
+
+        let template = fetch_payee_template_inner(&conn, &payee)
+            .expect("query runs")
+            .expect("payee has transactions");
+        assert_ne!(template.transaction_guid, same_day_later);
+        assert_eq!(template.post_date, "2024-03-05");
+        let mut splits: Vec<(String, Units)> = template
+            .splits
+            .iter()
+            .map(|s| (s.account_guid.clone(), s.amount))
+            .collect();
+        splits.sort();
+        assert_eq!(
+            splits,
+            [
+                ("checking".to_string(), Units::from_cents(-3_000)),
+                ("groceries".to_string(), Units::from_cents(3_000)),
+            ],
+            "same-day ties go to the transaction entered last"
+        );
+        assert!(template.splits.iter().all(|s| s.quantity.is_none()));
+
+        assert_eq!(
+            fetch_payee_template_inner(&conn, "no-such-payee").unwrap(),
+            None
+        );
     }
 
     #[test]

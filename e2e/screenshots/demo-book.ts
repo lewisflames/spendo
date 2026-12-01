@@ -925,6 +925,7 @@ type OffScreen =
   | 'fetch_holding_detail'
   | 'fetch_import_rules'
   | 'fetch_nav_roots'
+  | 'fetch_payee_template'
   | 'fetch_realized_gains'
   | 'fetch_reconcile_info'
   | 'fetch_reconcile_summaries'

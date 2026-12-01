@@ -5,6 +5,9 @@
   import { Input } from '$lib/components/ui/input';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
+  import { Switch } from '$lib/components/ui/switch';
+  import SettingSelectRow from './setting-select-row.svelte';
+  import { appSettings, saveSettings } from '$lib/stores/settings.svelte';
   import { deletePayee, fetchPayees, renamePayee, type PayeeSummary } from '$lib/tauri';
   import {
     MAX_PAYEE_LEN,
@@ -109,6 +112,16 @@
     {/snippet}
   </IconCardHeader>
   <Card.Content class="flex flex-col gap-3">
+    <SettingSelectRow
+      label="Fill from the last transaction"
+      description="Picking a payee on a new transaction copies the accounts and amounts used last time"
+    >
+      <Switch
+        checked={appSettings.value.fillFromPayee}
+        onCheckedChange={(v) => saveSettings({ fillFromPayee: v })}
+        aria-label="Fill new transactions from the payee’s last one"
+      />
+    </SettingSelectRow>
     {#if payeesRes.loading && !payeesRes.data}
       <p class="py-2 text-sm text-muted-foreground">Finding your payees…</p>
     {:else if payeesRes.error}

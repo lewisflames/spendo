@@ -48,6 +48,7 @@
     createTransaction,
     deleteTransaction,
     fetchAccounts,
+    fetchPayeeTemplate,
     fetchPayees,
     fetchTags,
     updateTransaction,
@@ -61,6 +62,7 @@
   import { unitsToDecimal, type Units } from '$lib/utils/units';
   import { flattenAccountsForPicker } from '$lib/features/accounts/account-picker-utils';
   import { unsavedChanges } from '$lib/stores/unsaved-changes.svelte';
+  import { appSettings } from '$lib/stores/settings.svelte';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
 
   const SPLIT_ID_PREFIX = 'tx-split';
@@ -249,6 +251,9 @@
     label: 'We couldn’t load your payees'
   });
   let payeeSuggestions = $derived(payeeOptions(payeesRes.data ?? []));
+  let payeeGuidByName = $derived(
+    new Map((payeesRes.data ?? []).map((p) => [p.name.toLowerCase(), p.guid]))
+  );
   let payeeError = $derived(payeeNameError(normalizePayeeName(payee)));
 
   let pickerOptions = $derived(
@@ -291,6 +296,62 @@
     }
     didPrefillAccounts = true;
   });
+
+  /** Splits filled from a picked payee's last transaction, and what they
+   * replaced so Clear can put it back. */
+  let payeeFill = $state<{ date: string; before: SplitDraft[]; filled: SplitDraft[] } | null>(null);
+  // Bumped per pick, so a slow answer for an earlier payee is dropped.
+  let payeeFillSeq = 0;
+
+  function sameSplits(a: SplitDraft[], b: SplitDraft[]): boolean {
+    return (
+      a.length === b.length &&
+      a.every(
+        (s, i) =>
+          s.accountGuid === b[i].accountGuid &&
+          s.amount === b[i].amount &&
+          s.quantity === b[i].quantity &&
+          s.showQuantity === b[i].showQuantity &&
+          s.memo === b[i].memo
+      )
+    );
+  }
+
+  // The note (and Clear) stays only while the filled splits are unedited.
+  let payeeFillActive = $derived(payeeFill !== null && sameSplits(splits, payeeFill.filled));
+
+  /** Payee picked on a new transaction: copy the splits of its latest
+   * transaction while the splits are still as the form set them (blank, the
+   * last-used accounts or an earlier payee's fill). Typed values always win. */
+  async function fillFromPayee(name: string) {
+    if (mode !== 'create' || initial || prefill || !appSettings.value.fillFromPayee) return;
+    const payeeGuid = payeeGuidByName.get(name.toLowerCase());
+    if (!payeeGuid) return;
+    const replaceable = () => payeeFillActive || sameSplits(splits, baseline.splits);
+    if (!replaceable()) return;
+    payeeFillSeq += 1;
+    const seq = payeeFillSeq;
+    let template;
+    try {
+      template = await fetchPayeeTemplate(payeeGuid);
+    } catch {
+      // Only a shortcut: the form works the same without it.
+      return;
+    }
+    if (seq !== payeeFillSeq || !template || payee !== name || !replaceable()) return;
+    if (template.splits.length < 2 || template.splits.some((s) => !knownGuids.has(s.accountGuid)))
+      return;
+    const before = payeeFill && payeeFillActive ? payeeFill.before : splits.map((s) => ({ ...s }));
+    const filled = template.splits.map((s) => draftFromSplit(s, nextKey()));
+    splits = filled;
+    payeeFill = { date: template.postDate, before, filled: filled.map((s) => ({ ...s })) };
+  }
+
+  function clearPayeeFill() {
+    if (!payeeFill) return;
+    splits = payeeFill.before.map((s) => ({ ...s, key: nextKey() }));
+    payeeFill = null;
+  }
 
   // Shared local date; the guard re-evaluates after midnight (same comparison
   // as `isFutureDate`, but against the reactive clock).
@@ -624,6 +685,7 @@
       description = '';
       num = '';
       payee = '';
+      payeeFill = null;
       splits = splits.map((s) => ({
         ...makeSplitDraft(nextKey()),
         accountGuid: knownGuids.has(s.accountGuid) ? s.accountGuid : '',
@@ -803,11 +865,23 @@
             id="tx-payee"
             bind:value={payee}
             options={payeeSuggestions}
+            onPick={(name) => void fillFromPayee(name)}
             placeholder="A shop, a person, an employer"
             maxlength={MAX_PAYEE_LEN + 20}
           />
           {#if payeeError}
             <p role="alert" class="text-xs text-destructive">{payeeError}</p>
+          {:else if payeeFill && payeeFillActive}
+            <p role="status" class="text-xs text-muted-foreground">
+              Splits filled from {formatDate(payeeFill.date)} ·
+              <button
+                type="button"
+                class="font-medium text-foreground underline underline-offset-2"
+                onclick={clearPayeeFill}
+              >
+                Clear
+              </button>
+            </p>
           {/if}
         </div>
         <div class="flex flex-col gap-1.5">
