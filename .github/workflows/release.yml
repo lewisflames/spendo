@@ -13,6 +13,8 @@ jobs:
   # Same checks as ci.yml: a failing build never reaches the updater or the AUR.
   checks:
     uses: ./.github/workflows/checks.yml
+    with:
+      macos: true
 
   # Every build uploads into one draft, so nothing reaches users (or the
   # updater's releases/latest) until the publish job has checked it.
