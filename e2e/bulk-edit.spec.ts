@@ -100,7 +100,12 @@ const LEDGER: BackendMocks = {
     { guid: 'p-renfe', name: 'Renfe', transactionCount: 18, lastUsed: '2024-01-03' },
     { guid: 'p-gadis', name: 'Gadis', transactionCount: 15, lastUsed: '2023-12-20' }
   ],
-  bulk_edit_transactions: { changed: 3, skippedLocked: 1 }
+  bulk_edit_transactions: {
+    changed: 3,
+    skippedLocked: 1,
+    undo: { id: 7, label: '3 transactions deleted' }
+  },
+  undo_change: { id: 7, label: '3 transactions deleted' }
 };
 
 /** Record every IPC call so specs can assert on the payload. */
@@ -121,14 +126,17 @@ async function openLedger(page: Page, path = '/transactions') {
   await expect(page.getByRole('link', { name: 'Corner shop' })).toBeVisible();
 }
 
-async function bulkCall(page: Page) {
+async function lastCall(page: Page, cmd: string) {
   return page.evaluate(
-    () =>
-      (window as unknown as { __calls: { cmd: string; args: unknown }[] }).__calls.find(
-        (c) => c.cmd === 'bulk_edit_transactions'
-      )?.args
+    (cmd) =>
+      (window as unknown as { __calls: { cmd: string; args: unknown }[] }).__calls.findLast(
+        (c) => c.cmd === cmd
+      )?.args,
+    cmd
   );
 }
+
+const bulkCall = (page: Page) => lastCall(page, 'bulk_edit_transactions');
 
 test('shift-click selects a range and rename sends those rows', async ({ page }) => {
   await openLedger(page);
@@ -207,6 +215,31 @@ test('delete asks before removing the selection', async ({ page }) => {
   expect(await bulkCall(page)).toEqual({
     input: { target: { kind: 'guids', guids: ['t2'] }, action: { kind: 'delete' } }
   });
+});
+
+test('a bulk change can be undone from its toast or with the keyboard', async ({ page }) => {
+  await openLedger(page);
+  await page.getByRole('checkbox', { name: 'Select Market' }).click();
+  await page
+    .getByRole('toolbar', { name: 'Bulk actions' })
+    .getByRole('button', { name: 'Delete' })
+    .click();
+  await page.getByRole('button', { name: 'Yes, delete 1 transaction' }).click();
+
+  const undo = page.getByRole('button', { name: 'Undo', exact: true });
+  await undo.hover();
+  await expect(page.getByRole('tooltip')).toContainText('until Spendo restarts');
+  await undo.click();
+  expect(await lastCall(page, 'undo_change')).toEqual({ id: 7 });
+  await expect(page.getByText('Undone: 3 transactions deleted')).toBeVisible();
+
+  // Ctrl/Cmd+Z undoes the newest change, but never while typing.
+  await page.getByLabel('Search description, payee, notes, memo, number').focus();
+  await page.keyboard.press('ControlOrMeta+z');
+  expect(await lastCall(page, 'undo_change')).toEqual({ id: 7 });
+  await page.getByRole('heading', { name: 'Transactions' }).click();
+  await page.keyboard.press('ControlOrMeta+z');
+  expect(await lastCall(page, 'undo_change')).toEqual({ id: null });
 });
 
 test('tags show on rows, filter the list and bulk tagging sends the name', async ({ page }) => {

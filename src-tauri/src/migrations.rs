@@ -522,7 +522,7 @@ fn apply(conn: &Connection, steps: &[Migration], target: i32) -> Result<(), AppE
     Ok(())
 }
 
-fn foreign_key_violations(conn: &Connection) -> rusqlite::Result<i64> {
+pub(crate) fn foreign_key_violations(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
         r.get(0)
     })

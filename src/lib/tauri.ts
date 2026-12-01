@@ -163,6 +163,9 @@ export const deleteTransaction = (guid: string, unreconcile = false) =>
 export const bulkEditTransactions = (target: BulkTarget, action: BulkAction) =>
   api.bulkEditTransactions({ target, action });
 
+/** Undo a recorded change (`UndoEntry.id`), or the newest one without an id. */
+export const undoChange = (id?: number) => api.undoChange(id ?? null);
+
 /** Renaming onto another tag's name merges them; resolves to the surviving tag's GUID. */
 export const renameTag = (guid: string, name: string) => api.renameTag({ guid, name });
 

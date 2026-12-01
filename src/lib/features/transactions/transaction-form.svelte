@@ -53,7 +53,8 @@
     fetchTags,
     updateTransaction,
     type TransactionDetail,
-    type TxInput
+    type TxInput,
+    type UndoEntry
   } from '$lib/tauri';
   import { errMsg } from '$lib/utils/error';
   import { modKeyLabel } from '$lib/utils/platform';
@@ -105,11 +106,12 @@
     /** Edit mode: adjacent transactions for Previous / Save & next. */
     prevGuid?: string | null;
     nextGuid?: string | null;
-    onSaved?: (guid: string) => void;
+    /** `undo` is the edit's undo entry (edit mode, when something changed). */
+    onSaved?: (guid: string, undo?: UndoEntry | null) => void;
     onSavedAndNew?: (guid: string) => void;
     /** Edit mode: save then move to the given transaction. */
-    onSavedAndNext?: (guid: string) => void;
-    onDeleted?: () => void;
+    onSavedAndNext?: (guid: string, undo?: UndoEntry | null) => void;
+    onDeleted?: (undo: UndoEntry | null) => void;
     onCancel: () => void;
     /** Edit mode: open another transaction (Previous). */
     onNavigateTo?: (guid: string) => void;
@@ -648,11 +650,11 @@
     try {
       const input = { ...buildInput(), unreconcile };
       if (mode === 'edit' && guid) {
-        await updateTransaction(guid, input);
+        const undo = await updateTransaction(guid, input);
         rememberForNextTime(splits, description);
         suppressGuard = true;
-        if (saveMode === 'next' && nextGuid && onSavedAndNext) onSavedAndNext(nextGuid);
-        else onSaved?.(guid);
+        if (saveMode === 'next' && nextGuid && onSavedAndNext) onSavedAndNext(nextGuid, undo);
+        else onSaved?.(guid, undo);
       } else {
         const newGuid = await createTransaction(input);
         rememberForNextTime(splits, description);
@@ -726,10 +728,10 @@
     deleting = true;
     formError = '';
     try {
-      await deleteTransaction(guid, hasLockedSplits);
+      const undo = await deleteTransaction(guid, hasLockedSplits);
       deleteDialogOpen = false;
       suppressGuard = true;
-      onDeleted?.();
+      onDeleted?.(undo);
     } catch (e: unknown) {
       formError = errMsg(e, 'We couldn’t delete this transaction');
       deleteDialogOpen = false;

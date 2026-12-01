@@ -91,7 +91,10 @@ const NOTHING_TO_DO: Partial<Record<BulkAction['kind'], string>> = {
 };
 
 /** Toast text for a finished bulk edit. */
-export function bulkResultMessage(kind: BulkAction['kind'], result: BulkEditResult): string {
+export function bulkResultMessage(
+  kind: BulkAction['kind'],
+  result: Pick<BulkEditResult, 'changed' | 'skippedLocked'>
+): string {
   const locked =
     result.skippedLocked > 0
       ? `${plural(result.skippedLocked, 'cleared or reconciled transaction')} left as is`
