@@ -963,6 +963,7 @@ type OffScreen =
   | 'set_symbol_override'
   | 'skip_schedule_occurrence'
   | 'take_over_book'
+  | 'undo_change'
   | 'update_account'
   | 'update_import_rule'
   | 'update_schedule'

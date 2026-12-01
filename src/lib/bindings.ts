@@ -109,9 +109,14 @@ export const commands = {
 	fetchPayeeTemplate: (payeeGuid: string, options?: InvokeOptions) => __TAURI_INVOKE<PayeeTemplate | null>("fetch_payee_template", { payeeGuid }, options),
 	fetchTransactionHeatmap: (filters: Filters | null, options?: InvokeOptions) => __TAURI_INVOKE<HeatmapPoint[]>("fetch_transaction_heatmap", { filters }, options),
 	createTransaction: (input: TxInput, options?: InvokeOptions) => __TAURI_INVOKE<string>("create_transaction", { input }, options),
-	updateTransaction: (guid: string, input: TxInput, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_transaction", { guid, input }, options),
-	deleteTransaction: (guid: string, unreconcile: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_transaction", { guid, unreconcile }, options),
+	updateTransaction: (guid: string, input: TxInput, options?: InvokeOptions) => __TAURI_INVOKE<UndoEntry | null>("update_transaction", { guid, input }, options),
+	deleteTransaction: (guid: string, unreconcile: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<UndoEntry | null>("delete_transaction", { guid, unreconcile }, options),
 	bulkEditTransactions: (input: BulkEditInput, options?: InvokeOptions) => __TAURI_INVOKE<BulkEditResult>("bulk_edit_transactions", { input }, options),
+	/**
+	 *  Undo a recorded change: `id` from its toast, or the newest one
+	 *  (Ctrl/Cmd+Z). Refused when the rows it touched changed since.
+	 */
+	undoChange: (id: number | null, options?: InvokeOptions) => __TAURI_INVOKE<UndoEntry>("undo_change", { id }, options),
 	fetchTags: (options?: InvokeOptions) => __TAURI_INVOKE<TagSummary[]>("fetch_tags", undefined, options),
 	/**  Returns the surviving tag's GUID (the merge target when names collide). */
 	renameTag: (input: RenameTagInput, options?: InvokeOptions) => __TAURI_INVOKE<string>("rename_tag", { input }, options),
@@ -559,6 +564,8 @@ export type BulkEditResult = {
 	 *  are cleared or reconciled (that state belongs to the reconcile flow).
 	 */
 	skippedLocked: number,
+	/**  The change as an undo entry (`undo`); `None` when nothing changed. */
+	undo: UndoEntry | null,
 };
 
 /**
@@ -1808,4 +1815,11 @@ export type TxSortKey = "date" | "description" | "amount";
 export type TypeSummary = {
 	count: number,
 	totalBalance: number & { readonly __brand: "Units" },
+};
+
+/**  One undoable change, as the toast and Ctrl/Cmd+Z see it. */
+export type UndoEntry = {
+	id: number,
+	/**  What undoing reverts, sentence case ("Delete transaction"). */
+	label: string,
 };

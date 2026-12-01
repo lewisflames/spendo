@@ -27,6 +27,7 @@
   import { refreshNav } from '$lib/stores/nav.svelte';
   import { autoPostForBook } from '$lib/features/schedules/auto-post';
   import { reloadBookIfChanged } from '$lib/features/book/book-actions';
+  import { undoLastChange } from '$lib/features/undo/undo-actions';
   import { onBookChanged } from '$lib/tauri';
   import { TitleBar } from '$lib/components/layout/title-bar';
   import ReadOnlyBanner from '$lib/components/layout/read-only-banner.svelte';
@@ -239,6 +240,13 @@
       return;
     }
     if (!(e.ctrlKey || e.metaKey)) return;
+    // Undo the newest recorded change. Text fields keep their own undo (the
+    // input guard above), and a read-only or book-less window has none.
+    if (e.key.toLowerCase() === 'z' && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      if (dbSession.value && !dbSession.value.summary.readOnly) void undoLastChange();
+      return;
+    }
     if (e.key.toLowerCase() === 't' && e.shiftKey) {
       e.preventDefault();
       toggleTheme();

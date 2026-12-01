@@ -4,10 +4,10 @@
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { ArrowLeft, Receipt } from '@lucide/svelte';
-  import { toast } from '$lib/components/ui/sonner';
   import { Button } from '$lib/components/ui/button';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
-  import { fetchTransaction } from '$lib/tauri';
+  import { fetchTransaction, type UndoEntry } from '$lib/tauri';
+  import { toastUndoable } from '$lib/features/undo/undo-actions';
   import TransactionForm from '$lib/features/transactions/transaction-form.svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import BookGate from '$lib/components/shared/book-gate.svelte';
@@ -42,18 +42,18 @@
     void goto(resolve('/transactions/[guid]/edit', { guid: next }), { replaceState: true });
   }
 
-  function handleSaved() {
-    toast.success('Transaction updated');
+  function handleSaved(_guid: string, undo?: UndoEntry | null) {
+    toastUndoable('Transaction updated', undo);
     goBack();
   }
 
-  function handleSavedAndNext(next: string) {
-    toast.success('Transaction updated');
+  function handleSavedAndNext(next: string, undo?: UndoEntry | null) {
+    toastUndoable('Transaction updated', undo);
     openEdit(next);
   }
 
-  function handleDeleted() {
-    toast.success('Transaction deleted');
+  function handleDeleted(undo: UndoEntry | null) {
+    toastUndoable('Transaction deleted', undo);
     void goto(resolve('/transactions'));
   }
 

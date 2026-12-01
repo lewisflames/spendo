@@ -37,6 +37,7 @@
   } from '$lib/features/transactions/bulk-edit';
   import { flattenAccountsForPicker } from '$lib/features/accounts/account-picker-utils';
   import { toast } from '$lib/components/ui/sonner';
+  import { toastUndoable } from '$lib/features/undo/undo-actions';
   import { Button } from '$lib/components/ui/button';
   import { Plus } from '@lucide/svelte';
   import { resolve } from '$app/paths';
@@ -281,7 +282,7 @@
 
   function handleBulkDone(kind: BulkAction['kind'], result: BulkEditResult) {
     const message = bulkResultMessage(kind, result);
-    if (result.changed > 0) toast.success(message);
+    if (result.changed > 0) toastUndoable(message, result.undo);
     else toast.info(message);
     clearSelection();
     heatmapKey += 1;

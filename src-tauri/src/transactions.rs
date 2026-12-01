@@ -7,6 +7,7 @@ use crate::fx;
 use crate::payees::{self, PayeeRef};
 use crate::sql;
 use crate::tags::{self, TagRef};
+use crate::undo::{self, UndoEntry};
 use crate::units::{Quantity, Units, QUANTITY_UNITS, VALUE_UNITS};
 use crate::utils;
 use crate::utils::opt_text;
@@ -1372,8 +1373,16 @@ pub async fn create_transaction(
     state: State<'_, AppState>,
     input: TxInput,
 ) -> Result<String, AppError> {
+    let stack = state.undo.clone();
     run_blocking(state.db.clone(), move |conn| {
-        create_transaction_inner(conn, input)
+        let (guid, _) = undo::record(
+            conn,
+            &stack,
+            false,
+            |_| Some("Transaction added".to_string()),
+            || create_transaction_inner(conn, input),
+        )?;
+        Ok(guid)
     })
     .await
 }
@@ -1384,9 +1393,17 @@ pub async fn update_transaction(
     state: State<'_, AppState>,
     guid: String,
     input: TxInput,
-) -> Result<(), AppError> {
+) -> Result<Option<UndoEntry>, AppError> {
+    let stack = state.undo.clone();
     run_blocking(state.db.clone(), move |conn| {
-        update_transaction_inner(conn, &guid, input)
+        let ((), entry) = undo::record(
+            conn,
+            &stack,
+            false,
+            |_| Some("Transaction edited".to_string()),
+            || update_transaction_inner(conn, &guid, input),
+        )?;
+        Ok(entry)
     })
     .await
 }
@@ -1397,10 +1414,18 @@ pub async fn delete_transaction(
     state: State<'_, AppState>,
     guid: String,
     unreconcile: Option<bool>,
-) -> Result<(), AppError> {
+) -> Result<Option<UndoEntry>, AppError> {
     let unreconcile = unreconcile.unwrap_or(false);
+    let stack = state.undo.clone();
     run_blocking(state.db.clone(), move |conn| {
-        delete_transaction_inner(conn, &guid, unreconcile)
+        let ((), entry) = undo::record(
+            conn,
+            &stack,
+            false,
+            |_| Some("Transaction deleted".to_string()),
+            || delete_transaction_inner(conn, &guid, unreconcile),
+        )?;
+        Ok(entry)
     })
     .await
 }
@@ -1471,6 +1496,8 @@ pub struct BulkEditResult {
     /// Transactions left alone because the splits the action would rewrite
     /// are cleared or reconciled (that state belongs to the reconcile flow).
     pub skipped_locked: i64,
+    /// The change as an undo entry (`undo`); `None` when nothing changed.
+    pub undo: Option<UndoEntry>,
 }
 
 fn resolve_bulk_guids(conn: &Connection, target: &BulkTarget) -> Result<Vec<String>, AppError> {
@@ -1593,6 +1620,7 @@ fn bulk_delete(conn: &Connection, guids: &[String]) -> Result<BulkEditResult, Ap
     Ok(BulkEditResult {
         changed,
         skipped_locked: locked.len() as i64,
+        undo: None,
     })
 }
 
@@ -1663,6 +1691,7 @@ fn bulk_move_splits(
     Ok(BulkEditResult {
         changed,
         skipped_locked: locked.len() as i64,
+        undo: None,
     })
 }
 
@@ -1696,6 +1725,7 @@ fn bulk_set_description(
     Ok(BulkEditResult {
         changed,
         skipped_locked: 0,
+        undo: None,
     })
 }
 
@@ -1750,6 +1780,7 @@ fn bulk_add_tag(
     Ok(BulkEditResult {
         changed,
         skipped_locked: 0,
+        undo: None,
     })
 }
 
@@ -1779,6 +1810,7 @@ fn bulk_remove_tag(
     Ok(BulkEditResult {
         changed,
         skipped_locked: 0,
+        undo: None,
     })
 }
 
@@ -1808,6 +1840,7 @@ fn bulk_set_payee(
     Ok(BulkEditResult {
         changed,
         skipped_locked: 0,
+        undo: None,
     })
 }
 
@@ -1838,15 +1871,45 @@ pub async fn bulk_edit_transactions(
     input: BulkEditInput,
 ) -> Result<BulkEditResult, AppError> {
     let app_data_dir = state.app_data_dir.clone();
+    let stack = state.undo.clone();
     run_blocking(state.db.clone(), move |conn| {
         crate::backups::before_change(
             conn,
             &app_data_dir,
             crate::backups::BackupReason::BeforeBulkEdit,
         )?;
-        bulk_edit_transactions_inner(conn, input)
+        let label = bulk_undo_label(&input.action);
+        let (mut result, entry) = undo::record(
+            conn,
+            &stack,
+            true,
+            |r: &BulkEditResult| (r.changed > 0).then(|| label(r.changed)),
+            || bulk_edit_transactions_inner(conn, input),
+        )?;
+        result.undo = entry;
+        Ok(result)
     })
     .await
+}
+
+/// Undo label of a bulk edit that changed `n` transactions.
+fn bulk_undo_label(action: &BulkAction) -> impl FnOnce(i64) -> String {
+    let what: fn(&str) -> String = match action {
+        BulkAction::Delete => |n| format!("{n} deleted"),
+        BulkAction::MoveSplits { .. } => |n| format!("{n} moved to another account"),
+        BulkAction::SetDescription { .. } => |n| format!("{n} renamed"),
+        BulkAction::AddTag { .. } => |n| format!("Tag added to {n}"),
+        BulkAction::RemoveTag { .. } => |n| format!("Tag removed from {n}"),
+        BulkAction::SetPayee { .. } => |n| format!("Payee set on {n}"),
+    };
+    move |n| {
+        let noun = if n == 1 {
+            "transaction"
+        } else {
+            "transactions"
+        };
+        what(&format!("{n} {noun}"))
+    }
 }
 
 #[cfg(test)]
@@ -2735,6 +2798,85 @@ mod tests {
     }
 
     #[test]
+    fn deletes_edits_and_bulk_edits_can_be_undone() {
+        let conn = setup_bulk();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        let generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let stack = undo::UndoStack::new(generation);
+        let mut input = balanced_input();
+        input.tags = Some(vec!["Trip".to_string()]);
+        input.payee = Some("Gadis".to_string());
+        let a = create_transaction_inner(&conn, input).unwrap();
+        let b = create_transaction_inner(&conn, balanced_input()).unwrap();
+        let before = fetch_transaction_inner(&conn, &a).unwrap().unwrap();
+
+        // Single delete: splits, tags and payee link come back.
+        let ((), entry) = undo::record(
+            &conn,
+            &stack,
+            false,
+            |_| Some("Transaction deleted".into()),
+            || delete_transaction_inner(&conn, &a, false),
+        )
+        .unwrap();
+        let entry = entry.unwrap();
+        assert!(fetch_transaction_inner(&conn, &a).unwrap().is_none());
+        assert_eq!(
+            undo::undo_inner(&conn, &stack, Some(entry.id), None).unwrap(),
+            entry
+        );
+        let restored = fetch_transaction_inner(&conn, &a).unwrap().unwrap();
+        assert_eq!(
+            serde_json::to_value(&restored).unwrap(),
+            serde_json::to_value(&before).unwrap()
+        );
+
+        // Bulk move, labelled with what changed.
+        let label = bulk_undo_label(&BulkAction::MoveSplits {
+            from_account_guid: String::new(),
+            to_account_guid: String::new(),
+        });
+        let (result, entry) = undo::record(
+            &conn,
+            &stack,
+            true,
+            |r: &BulkEditResult| (r.changed > 0).then(|| label(r.changed)),
+            || {
+                bulk_edit_transactions_inner(
+                    &conn,
+                    BulkEditInput {
+                        target: guids_target(&[&a, &b]),
+                        action: BulkAction::MoveSplits {
+                            from_account_guid: "groceries".into(),
+                            to_account_guid: "dining".into(),
+                        },
+                    },
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(result.changed, 2);
+        let entry = entry.unwrap();
+        assert_eq!(entry.label, "2 transactions moved to another account");
+        // An edit since touches one of the moved splits: the bulk undo is refused
+        // whole, and nothing is overwritten.
+        let mut edit = balanced_input();
+        let stored = stored_splits(&conn, &b).unwrap();
+        let guid_on = |account: &str| {
+            stored
+                .iter()
+                .find(|s| s.account_guid == account)
+                .map(|s| s.guid.clone())
+        };
+        edit.splits[0].guid = guid_on("checking");
+        edit.splits[1].guid = guid_on("dining");
+        update_transaction_inner(&conn, &b, edit).unwrap();
+        assert!(undo::undo_inner(&conn, &stack, None, None).is_err());
+        assert_eq!(split_accounts(&conn, &a), ["checking", "dining"]);
+        assert_eq!(split_accounts(&conn, &b), ["checking", "groceries"]);
+    }
+
+    #[test]
     fn bulk_delete_skips_locked_transactions() {
         let conn = setup_bulk();
         let a = create_transaction_inner(&conn, balanced_input()).unwrap();
@@ -2753,7 +2895,8 @@ mod tests {
             result,
             BulkEditResult {
                 changed: 1,
-                skipped_locked: 1
+                skipped_locked: 1,
+                undo: None,
             }
         );
         assert!(fetch_transaction_inner(&conn, &a).unwrap().is_none());
@@ -2794,7 +2937,8 @@ mod tests {
             result,
             BulkEditResult {
                 changed: 2,
-                skipped_locked: 1
+                skipped_locked: 1,
+                undo: None,
             }
         );
         assert_eq!(split_accounts(&conn, &a), ["checking", "dining"]);
@@ -3075,7 +3219,8 @@ mod tests {
             added,
             BulkEditResult {
                 changed: 2,
-                skipped_locked: 0
+                skipped_locked: 0,
+                undo: None,
             }
         );
         assert_eq!(tag_names(&conn, &a), vec!["Deductible", "work"]);

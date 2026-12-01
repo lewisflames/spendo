@@ -10,6 +10,9 @@ pub struct AppState {
     /// import) capture it before their fetch and discard the write if it
     /// changed, so results can never land in a different book.
     pub book_generation: Arc<AtomicU64>,
+    /// Recent changes that can be undone (`undo`), emptied whenever
+    /// `book_generation` moves.
+    pub undo: Arc<crate::undo::UndoStack>,
     /// Absolute path of the active book file. `None` while on the in-memory
     /// placeholder (no book opened or created yet) — see `books::fetch_active_book`.
     pub db_path: Mutex<Option<PathBuf>>,

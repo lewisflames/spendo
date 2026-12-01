@@ -21,7 +21,8 @@
     { keys: ['Alt', '←'], description: 'Go back' },
     { keys: ['Alt', '→'], description: 'Go forward' },
     { keys: [modKey, 'Shift', 'T'], description: 'Toggle theme' },
-    { keys: [modKey, 'B'], description: 'Toggle sidebar' }
+    { keys: [modKey, 'B'], description: 'Toggle sidebar' },
+    { keys: [modKey, 'Z'], description: 'Undo the last change (outside text fields)' }
   ];
 
   const formShortcuts: ShortcutEntry[] = [

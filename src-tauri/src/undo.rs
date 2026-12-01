@@ -1,0 +1,620 @@
+//! Undo of recent changes through SQLite's session extension.
+//!
+//! A recorded command runs under a [`Session`] attached to every table, so
+//! its changeset holds exactly the rows it touched (foreign-key cascades
+//! included). The inverse is kept in memory on a bounded [`UndoStack`]; undo
+//! applies it with a conflict handler that aborts on any row changed since,
+//! so it never overwrites later work. Nothing is persisted: the stack belongs
+//! to one connection and empties whenever `book_generation` moves (open,
+//! reload, Save As, close, restore, Clear all data).
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use rusqlite::session::{ConflictAction, ConflictType, Session};
+use rusqlite::Connection;
+use serde::Serialize;
+use tauri::State;
+
+use crate::db::{self, run_blocking, AppError, AppState};
+
+/// Entries kept; older ones fall off the bottom.
+const MAX_ENTRIES: usize = 50;
+/// Memory cap for all inverses together (attachments travel inside them). A
+/// single change larger than this is not recorded at all.
+const MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// One undoable change, as the toast and Ctrl/Cmd+Z see it.
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoEntry {
+    pub id: u32,
+    /// The change undoing reverts, sentence case ("Transaction deleted").
+    pub label: String,
+}
+
+struct Entry {
+    public: UndoEntry,
+    inverse: Vec<u8>,
+    /// Bulk changes take a safety snapshot before they are undone, like the
+    /// bulk edit itself.
+    bulk: bool,
+}
+
+struct Inner {
+    generation: u64,
+    next_id: u32,
+    bytes: usize,
+    entries: VecDeque<Entry>,
+}
+
+/// In-memory undo stack of the active book. Every access first drops entries
+/// recorded under another `book_generation`, so a swap clears it without each
+/// swap path having to remember to.
+pub struct UndoStack {
+    book_generation: Arc<AtomicU64>,
+    inner: Mutex<Inner>,
+}
+
+impl UndoStack {
+    pub fn new(book_generation: Arc<AtomicU64>) -> Self {
+        let generation = book_generation.load(Ordering::SeqCst);
+        UndoStack {
+            book_generation,
+            inner: Mutex::new(Inner {
+                generation,
+                next_id: 1,
+                bytes: 0,
+                entries: VecDeque::new(),
+            }),
+        }
+    }
+
+    /// The stack for the current book, emptied first if the book changed.
+    fn current(&self) -> std::sync::MutexGuard<'_, Inner> {
+        let mut inner = db::lock(&self.inner);
+        let generation = self.book_generation.load(Ordering::SeqCst);
+        if inner.generation != generation {
+            inner.generation = generation;
+            inner.entries.clear();
+            inner.bytes = 0;
+        }
+        inner
+    }
+
+    fn push(&self, label: String, inverse: Vec<u8>, bulk: bool) -> Option<UndoEntry> {
+        if inverse.len() > MAX_BYTES {
+            log::info!(
+                "change too large to undo ({} bytes), not recorded",
+                inverse.len()
+            );
+            return None;
+        }
+        let mut inner = self.current();
+        let id = inner.next_id;
+        inner.next_id = inner.next_id.wrapping_add(1).max(1);
+        inner.bytes += inverse.len();
+        let public = UndoEntry { id, label };
+        inner.entries.push_back(Entry {
+            public: public.clone(),
+            inverse,
+            bulk,
+        });
+        while inner.entries.len() > MAX_ENTRIES || inner.bytes > MAX_BYTES {
+            let Some(old) = inner.entries.pop_front() else {
+                break;
+            };
+            inner.bytes -= old.inverse.len();
+        }
+        Some(public)
+    }
+
+    /// Position of `id`, or of the newest entry when `None`.
+    fn position(inner: &Inner, id: Option<u32>) -> Result<usize, AppError> {
+        match id {
+            None => inner
+                .entries
+                .len()
+                .checked_sub(1)
+                .ok_or_else(|| AppError::NotFound("There’s nothing to undo".to_string())),
+            Some(id) => inner
+                .entries
+                .iter()
+                .position(|e| e.public.id == id)
+                .ok_or_else(|| {
+                    AppError::NotFound("This change can no longer be undone".to_string())
+                }),
+        }
+    }
+
+    fn remove(&self, id: u32) {
+        let mut inner = self.current();
+        if let Some(i) = inner.entries.iter().position(|e| e.public.id == id) {
+            if let Some(old) = inner.entries.remove(i) {
+                inner.bytes -= old.inverse.len();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.current().entries.len()
+    }
+}
+
+/// Run a mutating command and put its inverse on the stack. `label` names the
+/// change from the command's result; `None` (or a change that wrote nothing)
+/// records nothing. Run it outside any open transaction, like the command.
+pub(crate) fn record<T>(
+    conn: &Connection,
+    stack: &UndoStack,
+    bulk: bool,
+    label: impl FnOnce(&T) -> Option<String>,
+    f: impl FnOnce() -> Result<T, AppError>,
+) -> Result<(T, Option<UndoEntry>), AppError> {
+    let mut session = Session::new(conn)?;
+    session.attach::<&str>(None)?;
+    let out = f()?;
+    // The change is committed now; failing to record it must not report the
+    // command as failed.
+    let entry = match label(&out) {
+        Some(label) if !session.is_empty() => match inverse_of(&mut session) {
+            Ok(inverse) => stack.push(label, inverse, bulk),
+            Err(e) => {
+                log::error!("couldn't record a change for undo: {e}");
+                None
+            }
+        },
+        _ => None,
+    };
+    Ok((out, entry))
+}
+
+fn inverse_of(session: &mut Session<'_>) -> rusqlite::Result<Vec<u8>> {
+    let mut changeset = Vec::new();
+    session.changeset_strm(&mut changeset)?;
+    let mut inverse = Vec::new();
+    rusqlite::session::invert_strm(&mut changeset.as_slice(), &mut inverse)?;
+    Ok(inverse)
+}
+
+/// Why an inverse couldn't be applied: the entry is useless from now on.
+enum Refused {
+    Changed,
+    Linked,
+}
+
+impl Refused {
+    fn error(&self) -> AppError {
+        AppError::Validation(
+            match self {
+                Refused::Changed => {
+                    "This can’t be undone: what it changed was edited or deleted since"
+                }
+                Refused::Linked => "This can’t be undone: other records were linked to it since",
+            }
+            .to_string(),
+        )
+    }
+}
+
+/// Undo entry `id` (the newest when `None`). A refused undo drops the entry,
+/// since it would only be refused again; other failures keep it.
+pub(crate) fn undo_inner(
+    conn: &Connection,
+    stack: &UndoStack,
+    id: Option<u32>,
+    app_data_dir: Option<&std::path::Path>,
+) -> Result<UndoEntry, AppError> {
+    let (public, inverse, bulk) = {
+        let inner = stack.current();
+        let entry = &inner.entries[UndoStack::position(&inner, id)?];
+        (entry.public.clone(), entry.inverse.clone(), entry.bulk)
+    };
+    db::ensure_writable(conn)?;
+    if bulk {
+        if let Some(dir) = app_data_dir {
+            crate::backups::before_change(conn, dir, crate::backups::BackupReason::BeforeBulkEdit)?;
+        }
+    }
+    match apply_inverse(conn, &inverse)? {
+        Ok(()) => {
+            stack.remove(public.id);
+            Ok(public)
+        }
+        Err(refused) => {
+            stack.remove(public.id);
+            Err(refused.error())
+        }
+    }
+}
+
+/// Apply `inverse` in one transaction, or nothing. Foreign keys are off while
+/// it runs: with them on, deleting a row would cascade to children the
+/// changeset also deletes, which then look "already gone" and abort a clean
+/// undo. Links are checked afterwards instead, like a migration: any new
+/// violation (a row since linked to one the undo removes, an account since
+/// deleted that a restored split needs) refuses the undo.
+fn apply_inverse(conn: &Connection, inverse: &[u8]) -> Result<Result<(), Refused>, AppError> {
+    // `foreign_keys` can't change inside a transaction, so it is switched off
+    // around it and restored on every path.
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    let result = db::with_tx_err(conn, || {
+        let violations_before = crate::migrations::foreign_key_violations(conn)?;
+        let applied = conn.apply_strm(
+            &mut &inverse[..],
+            None::<fn(&str) -> bool>,
+            |_: ConflictType, _| ConflictAction::SQLITE_CHANGESET_ABORT,
+        );
+        match applied {
+            Ok(()) => {}
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::OperationAborted =>
+            {
+                return Err(Undo::Refused(Refused::Changed));
+            }
+            Err(e) => return Err(Undo::Failed(e.into())),
+        }
+        if crate::migrations::foreign_key_violations(conn)? > violations_before {
+            return Err(Undo::Refused(Refused::Linked));
+        }
+        Ok(())
+    });
+    let restore = conn.execute_batch("PRAGMA foreign_keys = ON;");
+    let outcome = match result {
+        Ok(()) => Ok(Ok(())),
+        Err(Undo::Refused(refused)) => Ok(Err(refused)),
+        Err(Undo::Failed(e)) => Err(e),
+    };
+    restore?;
+    outcome
+}
+
+/// Inner error of [`apply_inverse`]'s transaction, so a refusal rolls it back
+/// like any failure.
+enum Undo {
+    Refused(Refused),
+    Failed(AppError),
+}
+
+impl From<rusqlite::Error> for Undo {
+    fn from(e: rusqlite::Error) -> Self {
+        Undo::Failed(e.into())
+    }
+}
+
+/// Undo a recorded change: `id` from its toast, or the newest one
+/// (Ctrl/Cmd+Z). Refused when the rows it touched changed since.
+#[tauri::command]
+#[specta::specta]
+pub async fn undo_change(
+    state: State<'_, AppState>,
+    id: Option<u32>,
+) -> Result<UndoEntry, AppError> {
+    let stack = state.undo.clone();
+    let app_data_dir = state.app_data_dir.clone();
+    run_blocking(state.db.clone(), move |conn| {
+        undo_inner(conn, &stack, id, Some(&app_data_dir))
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::init_db;
+
+    fn setup() -> (Connection, UndoStack, Arc<AtomicU64>) {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        init_db(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO commodities (guid, mnemonic, namespace) VALUES ('eur', 'EUR', 'CURRENCY');
+             INSERT INTO accounts (guid, name, account_type, parent_guid, commodity_guid) VALUES
+               ('root', 'Root', 'ROOT', NULL, 'eur'),
+               ('bank', 'Bank', 'BANK', 'root', 'eur'),
+               ('food', 'Food', 'EXPENSE', 'root', 'eur'),
+               ('fun', 'Fun', 'EXPENSE', 'root', 'eur');
+             INSERT INTO transactions (guid, post_date, description) VALUES
+               ('t1', '2026-01-05', 'Groceries');
+             INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units, reconcile_state) VALUES
+               ('s1', 't1', 'bank', -100000, -100000000, 'n'),
+               ('s2', 't1', 'food', 100000, 100000000, 'n');
+             INSERT INTO tags (guid, name, created_at) VALUES ('g1', 'trip', '2026-01-01');
+             INSERT INTO transaction_tags (tx_guid, tag_guid) VALUES ('t1', 'g1');",
+        )
+        .unwrap();
+        let generation = Arc::new(AtomicU64::new(0));
+        let stack = UndoStack::new(generation.clone());
+        (conn, stack, generation)
+    }
+
+    fn rec(conn: &Connection, stack: &UndoStack, label: &str, sql: &str) -> Option<UndoEntry> {
+        record(
+            conn,
+            stack,
+            false,
+            |_| Some(label.to_string()),
+            || db::with_tx_err(conn, || conn.execute_batch(sql).map_err(AppError::from)),
+        )
+        .unwrap()
+        .1
+    }
+
+    fn count(conn: &Connection, sql: &str) -> i64 {
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    fn description(conn: &Connection) -> Option<String> {
+        conn.query_row(
+            "SELECT description FROM transactions WHERE guid = 't1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn undoing_a_delete_restores_cascaded_rows() {
+        let (conn, stack, _) = setup();
+        let entry = rec(
+            &conn,
+            &stack,
+            "Delete transaction",
+            "DELETE FROM transactions WHERE guid = 't1'",
+        )
+        .unwrap();
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM splits"), 0);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM transaction_tags"), 0);
+
+        let undone = undo_inner(&conn, &stack, None, None).unwrap();
+        assert_eq!(undone, entry);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM transactions"), 1);
+        assert_eq!(count(&conn, "SELECT SUM(value_units) FROM splits"), 0);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM splits"), 2);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM transaction_tags"), 1);
+        assert_eq!(stack.len(), 0);
+        let fk: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(fk, 1, "foreign keys are back on");
+    }
+
+    #[test]
+    fn undoing_an_insert_deletes_parent_and_children() {
+        let (conn, stack, _) = setup();
+        rec(
+            &conn,
+            &stack,
+            "Add transaction",
+            "INSERT INTO transactions (guid, post_date) VALUES ('t2', '2026-01-06');
+             INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+               VALUES ('s3', 't2', 'bank', 5, 5), ('s4', 't2', 'fun', -5, -5);",
+        )
+        .unwrap();
+        undo_inner(&conn, &stack, None, None).unwrap();
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM transactions"), 1);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM splits"), 2);
+    }
+
+    #[test]
+    fn undoing_an_edit_restores_old_values() {
+        let (conn, stack, _) = setup();
+        rec(
+            &conn,
+            &stack,
+            "Edit transaction",
+            "UPDATE transactions SET description = 'Dinner' WHERE guid = 't1';
+             UPDATE splits SET account_guid = 'fun' WHERE guid = 's2';",
+        )
+        .unwrap();
+        undo_inner(&conn, &stack, None, None).unwrap();
+        assert_eq!(description(&conn).as_deref(), Some("Groceries"));
+        let account: String = conn
+            .query_row(
+                "SELECT account_guid FROM splits WHERE guid = 's2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(account, "food");
+    }
+
+    #[test]
+    fn undo_aborts_when_a_row_changed_since() {
+        let (conn, stack, _) = setup();
+        let entry = rec(
+            &conn,
+            &stack,
+            "Edit transaction",
+            "UPDATE transactions SET description = 'Dinner' WHERE guid = 't1';
+             UPDATE splits SET value_units = 200000 WHERE guid = 's2';
+             UPDATE splits SET value_units = -200000 WHERE guid = 's1';",
+        )
+        .unwrap();
+        // A later edit outside the stack.
+        conn.execute(
+            "UPDATE transactions SET description = 'Lunch' WHERE guid = 't1'",
+            [],
+        )
+        .unwrap();
+
+        let err = undo_inner(&conn, &stack, Some(entry.id), None).unwrap_err();
+        assert!(matches!(err, AppError::Validation(_)), "{err:?}");
+        // Nothing was half-applied, and the useless entry is gone.
+        assert_eq!(description(&conn).as_deref(), Some("Lunch"));
+        assert_eq!(
+            count(&conn, "SELECT value_units FROM splits WHERE guid = 's2'"),
+            200000
+        );
+        assert_eq!(stack.len(), 0);
+    }
+
+    #[test]
+    fn undo_aborts_when_a_deleted_row_is_gone() {
+        let (conn, stack, _) = setup();
+        rec(
+            &conn,
+            &stack,
+            "Edit transaction",
+            "UPDATE transactions SET num = '7' WHERE guid = 't1'",
+        )
+        .unwrap();
+        conn.execute("DELETE FROM transactions WHERE guid = 't1'", [])
+            .unwrap();
+        assert!(undo_inner(&conn, &stack, None, None).is_err());
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM transactions"), 0);
+    }
+
+    #[test]
+    fn undo_refuses_to_orphan_rows_linked_since() {
+        let (conn, stack, _) = setup();
+        rec(
+            &conn,
+            &stack,
+            "Add transaction",
+            "INSERT INTO transactions (guid, post_date) VALUES ('t2', '2026-01-06');",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO transaction_tags (tx_guid, tag_guid) VALUES ('t2', 'g1')",
+            [],
+        )
+        .unwrap();
+        let err = undo_inner(&conn, &stack, None, None).unwrap_err();
+        assert!(err.to_string().contains("linked"), "{err}");
+        assert_eq!(
+            count(&conn, "SELECT COUNT(*) FROM transactions WHERE guid = 't2'"),
+            1
+        );
+    }
+
+    #[test]
+    fn undo_refuses_to_restore_rows_whose_parent_is_gone() {
+        let (conn, stack, _) = setup();
+        rec(
+            &conn,
+            &stack,
+            "Delete transaction",
+            "DELETE FROM transactions WHERE guid = 't1'",
+        )
+        .unwrap();
+        conn.execute("DELETE FROM accounts WHERE guid = 'food'", [])
+            .unwrap();
+        assert!(undo_inner(&conn, &stack, None, None).is_err());
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM transactions"), 0);
+    }
+
+    #[test]
+    fn an_older_entry_undoes_on_its_own() {
+        let (conn, stack, _) = setup();
+        let first = rec(
+            &conn,
+            &stack,
+            "Edit transaction",
+            "UPDATE transactions SET num = '7' WHERE guid = 't1'",
+        )
+        .unwrap();
+        let second = rec(
+            &conn,
+            &stack,
+            "Edit transaction",
+            "UPDATE splits SET memo = 'x' WHERE guid = 's1'",
+        )
+        .unwrap();
+        assert_ne!(first.id, second.id);
+        undo_inner(&conn, &stack, Some(first.id), None).unwrap();
+        let num: Option<String> = conn
+            .query_row("SELECT num FROM transactions WHERE guid = 't1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(num, None);
+        assert_eq!(stack.len(), 1);
+        assert!(undo_inner(&conn, &stack, Some(first.id), None).is_err());
+    }
+
+    #[test]
+    fn changes_that_write_nothing_are_not_recorded() {
+        let (conn, stack, _) = setup();
+        assert!(rec(
+            &conn,
+            &stack,
+            "Edit",
+            "UPDATE transactions SET num = NULL WHERE guid = 'x'"
+        )
+        .is_none());
+        let failed = record(
+            &conn,
+            &stack,
+            false,
+            |_: &()| Some("Edit".into()),
+            || Err(AppError::Validation("no".into())),
+        );
+        assert!(failed.is_err());
+        assert_eq!(stack.len(), 0);
+        let err = undo_inner(&conn, &stack, None, None).unwrap_err();
+        assert!(matches!(err, AppError::NotFound(_)));
+    }
+
+    #[test]
+    fn a_book_change_clears_the_stack() {
+        let (conn, stack, generation) = setup();
+        let entry = rec(
+            &conn,
+            &stack,
+            "Edit transaction",
+            "UPDATE transactions SET num = '7' WHERE guid = 't1'",
+        )
+        .unwrap();
+        generation.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(stack.len(), 0);
+        assert!(matches!(
+            undo_inner(&conn, &stack, Some(entry.id), None),
+            Err(AppError::NotFound(_))
+        ));
+        // Ids keep counting, so an old toast can't undo a new entry.
+        let next = rec(
+            &conn,
+            &stack,
+            "Edit transaction",
+            "UPDATE transactions SET num = '8' WHERE guid = 't1'",
+        )
+        .unwrap();
+        assert!(next.id > entry.id);
+    }
+
+    #[test]
+    fn the_stack_is_bounded() {
+        let (conn, stack, _) = setup();
+        for i in 0..(MAX_ENTRIES + 5) {
+            rec(
+                &conn,
+                &stack,
+                "Edit transaction",
+                &format!("UPDATE transactions SET num = '{i}' WHERE guid = 't1'"),
+            )
+            .unwrap();
+        }
+        assert_eq!(stack.len(), MAX_ENTRIES);
+    }
+
+    #[test]
+    fn undo_on_a_read_only_book_is_refused() {
+        let (conn, stack, _) = setup();
+        rec(
+            &conn,
+            &stack,
+            "Edit transaction",
+            "UPDATE transactions SET num = '7' WHERE guid = 't1'",
+        )
+        .unwrap();
+        conn.execute_batch("PRAGMA query_only = ON;").unwrap();
+        let err = undo_inner(&conn, &stack, None, None).unwrap_err();
+        assert!(!matches!(err, AppError::NotFound(_)));
+        conn.execute_batch("PRAGMA query_only = OFF;").unwrap();
+        // Still there to retry.
+        assert_eq!(stack.len(), 1);
+    }
+}

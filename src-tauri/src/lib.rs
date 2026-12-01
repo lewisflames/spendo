@@ -36,6 +36,7 @@ mod tax;
 mod transactions;
 mod transit;
 mod tree;
+mod undo;
 mod units;
 mod utils;
 mod yahoo;
@@ -114,9 +115,11 @@ pub fn run() {
             let db = Arc::new(Mutex::new(conn));
             backups::start_daily_thread(db.clone(), app_data_dir.clone());
             presence::start_heartbeat_thread(presence.clone());
+            let book_generation = Arc::new(AtomicU64::new(0));
             app.manage(AppState {
                 db,
-                book_generation: Arc::new(AtomicU64::new(0)),
+                undo: Arc::new(undo::UndoStack::new(book_generation.clone())),
+                book_generation,
                 db_path: Mutex::new(active_path),
                 app_data_dir,
                 presence,
@@ -192,6 +195,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             transactions::update_transaction,
             transactions::delete_transaction,
             transactions::bulk_edit_transactions,
+            undo::undo_change,
             tags::fetch_tags,
             tags::rename_tag,
             tags::delete_tag,
