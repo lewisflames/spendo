@@ -1820,6 +1820,6 @@ export type TypeSummary = {
 /**  One undoable change, as the toast and Ctrl/Cmd+Z see it. */
 export type UndoEntry = {
 	id: number,
-	/**  What undoing reverts, sentence case ("Delete transaction"). */
+	/**  The change undoing reverts, sentence case ("Transaction deleted"). */
 	label: string,
 };
