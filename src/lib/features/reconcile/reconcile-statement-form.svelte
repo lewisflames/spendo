@@ -3,6 +3,7 @@
   import { Input } from '$lib/components/ui/input';
   import DatePicker from '$lib/components/shared/date-picker/date-picker.svelte';
   import { formatDate, plural } from '$lib/utils/format.svelte';
+  import type { Snippet } from 'svelte';
 
   let {
     statementDate = $bindable(),
@@ -13,7 +14,8 @@
     dirty,
     balanced,
     lastReconciledDate,
-    maxDate
+    maxDate,
+    statementAction
   }: {
     statementDate: string;
     endingBalanceInput: string;
@@ -25,6 +27,8 @@
     balanced: boolean;
     lastReconciledDate: string | null;
     maxDate: string;
+    /** Reads a statement CSV (the page owns the file handling). */
+    statementAction?: Snippet;
   } = $props();
 </script>
 
@@ -90,6 +94,14 @@
       <p class="text-sm text-muted-foreground">
         The difference isn’t zero yet. Tick off what cleared the bank.
       </p>
+    {/if}
+    {#if statementAction}
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-2 border-t pt-4">
+        {@render statementAction()}
+        <p class="text-xs text-muted-foreground">
+          Or drop it on this page. What matches gets ticked; nothing is saved until you finish.
+        </p>
+      </div>
     {/if}
   </Card.Content>
 </Card.Root>

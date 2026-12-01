@@ -7,21 +7,29 @@
   import { resolve } from '$app/paths';
   import { isTauri } from '@tauri-apps/api/core';
   import { getCurrentWindow } from '@tauri-apps/api/window';
+  import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
+  import { untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
-  import { CalendarDays, CircleCheck, Undo2, X } from '@lucide/svelte';
+  import { CalendarDays, CircleCheck, FileUp, Undo2, X } from '@lucide/svelte';
   import { toast } from '$lib/components/ui/sonner';
   import { Button } from '$lib/components/ui/button';
   import { dbSession, dbBootstrapping, refreshSession } from '$lib/stores/db.svelte';
   import { appSettings } from '$lib/stores/settings.svelte';
   import {
+    csvDetect,
     fetchReconcileInfo,
     finishReconciliation,
     markReconcileSplits,
+    parseStatementCsv,
     reopenLastReconciliation,
+    type CsvDetectResult,
+    type ReconcileInfo,
+    type StatementCsvRow,
     type TxSortKey
   } from '$lib/tauri';
   import { sessionCurrency, plural, formatSignedCurrency } from '$lib/utils/format.svelte';
-  import { fromUnits, ZERO_UNITS, type Units } from '$lib/utils/units';
+  import { fromUnits, unitsToDecimal, ZERO_UNITS, type Units } from '$lib/utils/units';
+  import { useFileDrop } from '$lib/hooks/use-file-drop.svelte';
   import { errMsg } from '$lib/utils/error';
   import { today } from '$lib/utils/date-utils.svelte';
   import BookGate from '$lib/components/shared/book-gate.svelte';
@@ -44,6 +52,20 @@
   import ReconcileLeaveDialog from '$lib/features/reconcile/reconcile-leave-dialog.svelte';
   import ReconcileFinishDialog from '$lib/features/reconcile/reconcile-finish-dialog.svelte';
   import ReconcileUndoDialog from '$lib/features/reconcile/reconcile-undo-dialog.svelte';
+  import ReconcileStatementMatch from '$lib/features/reconcile/reconcile-statement-match.svelte';
+  import ReconcileStatementColumnsDialog from '$lib/features/reconcile/reconcile-statement-columns-dialog.svelte';
+  import ReconcileCreateDialog from '$lib/features/reconcile/reconcile-create-dialog.svelte';
+  import {
+    matchStatement,
+    statementEnding,
+    statementLines,
+    type StatementLine
+  } from '$lib/features/reconcile/statement-match';
+  import {
+    columnsFromDetect,
+    columnsToMapping,
+    type StatementColumns
+  } from '$lib/features/reconcile/statement-columns';
   import {
     filterAndSortCandidates,
     pendingReconcileUpdates
@@ -113,29 +135,166 @@
   let checked = new SvelteSet<string>();
   // Identity of the last data object we seeded from: a reload (save, undo)
   // yields a fresh object, which reseeds; same-object renders only prune.
-  let syncedInfo = $state<object | null>(null);
+  let syncedInfo = $state<ReconcileInfo | null>(null);
   let lastClicked = $state<string | null>(null);
+  // Set before a reload that must not drop unsaved ticks (a transaction
+  // created from the statement, a statement that moved the date): rows
+  // already shown keep their tick, new ones start from their stored state.
+  let keepMarksOnReload = false;
+
+  // ── statement CSV ─────────────────────────────────────────────────────────
+
+  let statementSource = $state<{
+    path: string;
+    detect: CsvDetectResult;
+    columns: StatementColumns;
+  } | null>(null);
+  let statement = $state<{ filename: string; rows: StatementCsvRow[] } | null>(null);
+  let statementBusy = $state(false);
+  let columnsOpen = $state(false);
+  let createLine = $state<StatementLine | null>(null);
+  // Matches already ticked once for this statement, so an untick sticks
+  // until another statement is read.
+  const autoTicked = new SvelteSet<string>();
+
+  let lines = $derived(statement ? statementLines(statement.rows) : []);
+  let match = $derived(
+    statement && res.data
+      ? matchStatement(lines, candidates, {
+          statementDate: res.data.statementDate,
+          lastReconciledDate: res.data.lastReconciledDate
+        })
+      : null
+  );
 
   $effect(() => {
     const info = res.data;
+    const matchedGuids = match?.matched.map((m) => m.candidate.splitGuid) ?? [];
     if (!info) return;
-    if (info !== syncedInfo) {
-      syncedInfo = info;
-      checked.clear();
-      for (const c of info.candidates) {
-        if (c.reconcileState === 'c') checked.add(c.splitGuid);
+    untrack(() => {
+      if (info !== syncedInfo) {
+        const shown =
+          keepMarksOnReload && syncedInfo
+            ? new Set(syncedInfo.candidates.map((c) => c.splitGuid))
+            : null;
+        const ticked = new Set(checked);
+        keepMarksOnReload = false;
+        syncedInfo = info;
+        checked.clear();
+        for (const c of info.candidates) {
+          const tick = shown?.has(c.splitGuid) ? ticked.has(c.splitGuid) : c.reconcileState === 'c';
+          if (tick) checked.add(c.splitGuid);
+        }
+        if (!shown) autoTicked.clear();
+        lastClicked = null;
+      } else {
+        // Same data reloaded in place: drop guids that disappeared (e.g.
+        // reconciled elsewhere) so `dirty` can't wedge on rows no longer shown.
+        const known = new Set(info.candidates.map((c) => c.splitGuid));
+        for (const g of [...checked]) {
+          if (!known.has(g)) checked.delete(g);
+        }
+        if (lastClicked && !known.has(lastClicked)) lastClicked = null;
       }
-      lastClicked = null;
-      return;
-    }
-    // Same data reloaded in place: drop guids that disappeared (e.g.
-    // reconciled elsewhere) so `dirty` can't wedge on rows no longer shown.
-    const known = new Set(info.candidates.map((c) => c.splitGuid));
-    for (const g of [...checked]) {
-      if (!known.has(g)) checked.delete(g);
-    }
-    if (lastClicked && !known.has(lastClicked)) lastClicked = null;
+      for (const g of matchedGuids) {
+        if (autoTicked.has(g)) continue;
+        autoTicked.add(g);
+        checked.add(g);
+      }
+    });
   });
+
+  const isStatementPath = (p: string) => /\.(csv|txt|tsv)$/i.test(p);
+
+  async function pickStatement() {
+    if (statementBusy) return;
+    try {
+      const picked = await openFileDialog({
+        multiple: false,
+        filters: [{ name: 'Statement CSV', extensions: ['csv', 'txt', 'tsv'] }]
+      });
+      if (picked) await openStatement(picked);
+    } catch (e) {
+      toast.error(errMsg(e, 'We couldn’t open that file'));
+    }
+  }
+
+  const drop = useFileDrop((paths) => {
+    // The create dialog's form takes its own drops (attachments).
+    if (createLine || statementBusy || !res.data) return;
+    const path = paths.find(isStatementPath);
+    if (path) void openStatement(path);
+    else if (paths.length > 0) toast.error('Drop a statement CSV (.csv, .txt or .tsv)');
+  });
+
+  /** Detect the file; a saved mapping reads it straight away, otherwise the
+   * columns dialog asks first. */
+  async function openStatement(path: string) {
+    statementBusy = true;
+    try {
+      const detect = await csvDetect(path);
+      const { columns, fromPreset } = columnsFromDetect(detect);
+      statementSource = { path, detect, columns };
+      if (fromPreset) await readStatement(columns, false);
+      else columnsOpen = true;
+    } catch (e) {
+      toast.error(errMsg(e, 'We couldn’t read that statement'));
+    } finally {
+      statementBusy = false;
+    }
+  }
+
+  async function readStatement(columns: StatementColumns, remember: boolean) {
+    const source = statementSource;
+    const g = guid;
+    if (!source || !g) return;
+    const d = source.detect;
+    statementBusy = true;
+    try {
+      const out = await parseStatementCsv({
+        path: source.path,
+        fileSha256: d.sha256,
+        encoding: d.encoding,
+        delimiter: d.preset?.delimiter ?? d.delimiter,
+        hasHeader: d.preset?.hasHeader ?? d.hasHeader,
+        mapping: columnsToMapping(columns, d.preset?.mapping),
+        datePreference: columns.datePreference,
+        rememberForAccount: remember ? g : null
+      });
+      statementSource = { ...source, columns };
+      columnsOpen = false;
+      autoTicked.clear();
+      statement = { filename: out.filename, rows: out.rows };
+      // A balance column closes the statement: its last row gives the date
+      // and the ending balance.
+      const ending = statementEnding(statementLines(out.rows));
+      if (ending && ending.balance !== null) {
+        const date = ending.date > today.value ? today.value : ending.date;
+        if (date !== statementDate) {
+          keepMarksOnReload = true;
+          statementDate = date;
+        }
+        endingBalanceInput = unitsToDecimal(ending.balance);
+      }
+    } catch (e) {
+      toast.error(errMsg(e, 'We couldn’t read that statement'));
+    } finally {
+      statementBusy = false;
+    }
+  }
+
+  function closeStatement() {
+    statement = null;
+    statementSource = null;
+    autoTicked.clear();
+  }
+
+  function statementTransactionCreated() {
+    toast.success('Transaction created');
+    keepMarksOnReload = true;
+    refreshSession();
+    res.reload();
+  }
 
   function pendingUpdates() {
     return pendingReconcileUpdates(candidates, checked);
@@ -409,6 +568,8 @@
   }
 
   function onWindowKeydown(e: KeyboardEvent) {
+    // The create dialog's form saves itself on Ctrl+S.
+    if (createLine) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
       e.preventDefault();
       if (dirty && !saving && !finishing) void save();
@@ -484,7 +645,32 @@
           {balanced}
           lastReconciledDate={res.data.lastReconciledDate}
           maxDate={today.value}
-        />
+        >
+          {#snippet statementAction()}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={statementBusy}
+              onclick={() => void pickStatement()}
+            >
+              <FileUp aria-hidden="true" class="size-4" />
+              {statementBusy ? 'Reading…' : 'Match a statement CSV'}
+            </Button>
+          {/snippet}
+        </ReconcileStatementForm>
+
+        {#if statement && match}
+          <ReconcileStatementMatch
+            filename={statement.filename}
+            {match}
+            unreadable={statement.rows.length - lines.length}
+            {currency}
+            {checked}
+            onCreate={(line) => (createLine = line)}
+            onChangeColumns={() => (columnsOpen = true)}
+            onClose={closeStatement}
+          />
+        {/if}
 
         <div class="flex flex-col gap-4">
           <FilterBar>
@@ -602,6 +788,36 @@
   {finishing}
   onConfirm={() => void finish()}
 />
+
+{#if statementSource}
+  <ReconcileStatementColumnsDialog
+    bind:open={columnsOpen}
+    detect={statementSource.detect}
+    initial={statementSource.columns}
+    reading={statementBusy}
+    onApply={(columns, remember) => void readStatement(columns, remember)}
+  />
+{/if}
+
+{#if res.data && guid}
+  <ReconcileCreateDialog
+    bind:line={createLine}
+    accountGuid={guid}
+    accountType={res.data.accountType}
+    onCreated={statementTransactionCreated}
+  />
+{/if}
+
+{#if drop.dragging && !createLine && res.data}
+  <div
+    class="pointer-events-none fixed inset-4 z-40 flex items-center justify-center rounded-xl border-2 border-dashed border-primary/50 bg-background/80 backdrop-blur-sm"
+  >
+    <div class="flex flex-col items-center gap-3 text-center">
+      <FileUp aria-hidden="true" class="size-7 text-primary" />
+      <p class="text-sm font-medium">Drop the statement CSV to match it</p>
+    </div>
+  </div>
+{/if}
 
 {#if res.data && res.data.lastReconciledDate && res.data.lastReconciledCount > 0}
   <ReconcileUndoDialog

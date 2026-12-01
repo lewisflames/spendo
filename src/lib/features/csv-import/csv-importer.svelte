@@ -66,6 +66,8 @@
   let creditCol = $state<number | null>(null);
   let numCol = $state<number | null>(null);
   let notesCol = $state<number | null>(null);
+  // Not mapped here: reconcile reads it, and a saved mapping keeps it.
+  let balanceCol = $state<number | null>(null);
 
   let signature = $state<string | null>(null);
   let presetApplied = $state(false);
@@ -143,6 +145,7 @@
     numCol = g.numCol !== null ? clamp(g.numCol) : null;
     notesCol = g.notesCol !== null ? clamp(g.notesCol) : null;
     signature = d.signature;
+    balanceCol = null;
     presetApplied = false;
     presetAccounts = null;
     const p = d.preset;
@@ -156,6 +159,7 @@
       creditCol = p.mapping.creditCol ?? null;
       numCol = p.mapping.numCol ?? null;
       notesCol = p.mapping.notesCol ?? null;
+      balanceCol = p.mapping.balanceCol ?? null;
       presetAccounts = { target: p.targetAccountGuid, offset: p.offsetAccountGuid };
       presetApplied = true;
     }
@@ -206,7 +210,8 @@
       debitCol: usePair ? debitCol : null,
       creditCol: usePair ? creditCol : null,
       numCol,
-      notesCol
+      notesCol,
+      balanceCol
     };
   }
 

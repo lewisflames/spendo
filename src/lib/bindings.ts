@@ -81,6 +81,11 @@ export const commands = {
 	csvCommit: (input: CsvCommitInput, options?: InvokeOptions) => __TAURI_INVOKE<CsvCommitResult>("csv_commit", { input }, options),
 	/**  Forget a saved mapping (the wizard's "Forget" action). */
 	deleteCsvPreset: (signature: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_csv_preset", { signature }, options),
+	/**
+	 *  Read a bank statement CSV for reconcile. Nothing is posted; with
+	 *  `rememberForAccount` the mapping is saved like an import's.
+	 */
+	parseStatementCsv: (input: StatementCsvInput, options?: InvokeOptions) => __TAURI_INVOKE<StatementCsvResult>("parse_statement_csv", { input }, options),
 	fetchImportRules: (options?: InvokeOptions) => __TAURI_INVOKE<ImportRule[]>("fetch_import_rules", undefined, options),
 	createImportRule: (input: ImportRuleInput, options?: InvokeOptions) => __TAURI_INVOKE<ImportRule>("create_import_rule", { input }, options),
 	updateImportRule: (id: number, input: ImportRuleInput, options?: InvokeOptions) => __TAURI_INVOKE<ImportRule>("update_import_rule", { id, input }, options),
@@ -667,6 +672,11 @@ export type CsvMapping = {
 	creditCol?: number | null,
 	numCol?: number | null,
 	notesCol?: number | null,
+	/**
+	 *  Running balance after each row. Only reconcile reads it (to prefill
+	 *  the ending balance); the importer keeps it so a saved preset does too.
+	 */
+	balanceCol?: number | null,
 };
 
 /**
@@ -1532,6 +1542,43 @@ export type SplitInput = {
 export type SplitStateUpdate = {
 	splitGuid: string,
 	state: string,
+};
+
+export type StatementCsvInput = {
+	path: string,
+	/**  Hash from `csv_detect`; parsing refuses a file that changed since. */
+	fileSha256: string,
+	encoding?: string | null,
+	delimiter?: string | null,
+	hasHeader?: boolean | null,
+	mapping: CsvMapping,
+	/**  `"dmy"` (default) or `"mdy"`, as in the importer. */
+	datePreference?: string | null,
+	/**
+	 *  Remember the mapping as this header layout's preset, with this account
+	 *  as its target (the importer's category fallback is kept).
+	 */
+	rememberForAccount?: string | null,
+};
+
+export type StatementCsvResult = {
+	filename: string,
+	rows: StatementCsvRow[],
+};
+
+export type StatementCsvRow = {
+	/**  0-based data row index (header excluded), in file order. */
+	key: number,
+	postDate: string | null,
+	description: string,
+	/**  Signed amount as the statement shows it (money in is positive). */
+	amount: number & { readonly __brand: "Units" } | null,
+	/**
+	 *  Running balance after this row, when a balance column is mapped and
+	 *  the cell reads as a number.
+	 */
+	balance: number & { readonly __brand: "Units" } | null,
+	error: string | null,
 };
 
 export type SymbolOverride = {

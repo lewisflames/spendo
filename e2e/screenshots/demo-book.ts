@@ -942,6 +942,7 @@ type OffScreen =
   | 'open_attachment'
   | 'open_book'
   | 'open_logs_folder'
+  | 'parse_statement_csv'
   | 'post_due_schedules'
   | 'post_schedule_occurrence'
   | 'refresh_prices'
