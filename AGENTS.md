@@ -21,7 +21,7 @@ Tauri v2 desktop app: static SvelteKit SPA (Svelte 5 runes, Tailwind v4, `@svelt
 
 Frontend work is done when `bun run check`, `bun run lint` and `bun run test` pass; Rust unit tests run with `cargo test` in `src-tauri/`.
 
-CI (`.github/workflows/checks.yml`, called by `ci.yml` on pushes to `main` and pull requests, and by `release.yml` before publishing) runs those plus `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `bun run test:e2e`; a failing check blocks the release. Clippy and `cargo test` also run on macOS (plus `cargo check` for `x86_64-apple-darwin`, the other half of the universal build) on `main`, on releases and on pull requests touching `src-tauri/` or `checks.yml`. Bun is pinned (`1.4.5`) in `checks.yml`, `release.yml` and `pages.yml`: bump all three together.
+CI (`.github/workflows/checks.yml`, called by `ci.yml` on pushes to `main` and pull requests, and by `release.yml` before publishing) runs those plus `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `bun run test:e2e`; a failing check blocks the release. Clippy and `cargo test` also run on macOS (plus `cargo check` for `x86_64-apple-darwin`, the other half of the universal build) only on releases (`release.yml` passes `macos: true`); pull requests and `main` skip it because macOS runners queue for minutes. Bun is pinned (`1.4.5`) in `checks.yml`, `release.yml` and `pages.yml`: bump all three together.
 
 ## Code style
 
