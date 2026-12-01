@@ -60,6 +60,7 @@ chmod +x Spendo_*_amd64.AppImage && ./Spendo_*_amd64.AppImage
 1. Create a new book or open an existing `.spendo` file from the welcome screen.
 2. Optionally bring in your history from a bank CSV via the book menu (or `Ctrl+K`).
 3. Changes are saved as you go. Use **Save as…** in the book menu for a backup copy.
+4. A deleted, edited or bulk-changed transaction can be undone from its notification, or with `Ctrl+Z` (`⌘Z`) outside a text field. Undo lasts until Spendo restarts or the book reloads, and refuses when what it would restore was changed since.
 
 When something goes wrong, **About → Logs → Open logs folder** shows Spendo's log (startups, book upgrades, backups and errors, never amounts, payees or descriptions) to attach to a bug report.
 
