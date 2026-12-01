@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tooltip } from '$lib/attachments/tooltip';
+  import { mergeProps } from 'bits-ui';
   import * as Popover from '$lib/components/ui/popover';
   import * as Command from '$lib/components/ui/command';
   import { Button } from '$lib/components/ui/button';
@@ -45,6 +46,16 @@
     if (!open) search = '';
   });
 
+  // Typing on the trigger opens the search with that character, so a
+  // keyboard user picks an account without pressing Enter first. Keys typed
+  // before focus reaches the search field are appended, not lost.
+  function openOnType(e: KeyboardEvent) {
+    if (e.key.length !== 1 || e.key === ' ' || e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault();
+    search = open ? search + e.key : e.key;
+    open = true;
+  }
+
   function select(guid: string) {
     value = guid;
     open = false;
@@ -56,7 +67,7 @@
   <Popover.Trigger {id} {disabled} aria-invalid={invalid} aria-describedby={describedBy}>
     {#snippet child({ props })}
       <Button
-        {...props}
+        {...mergeProps(props, { onkeydown: openOnType })}
         type="button"
         variant="outline"
         role="combobox"
