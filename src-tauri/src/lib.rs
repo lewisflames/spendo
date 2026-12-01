@@ -170,6 +170,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             csv_import::csv_preview,
             csv_import::csv_commit,
             csv_import::delete_csv_preset,
+            csv_import::parse_statement_csv,
             import_rules::fetch_import_rules,
             import_rules::create_import_rule,
             import_rules::update_import_rule,

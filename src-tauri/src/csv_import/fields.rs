@@ -275,6 +275,9 @@ pub(super) fn validate_mapping(
 ) -> Result<bool, AppError> {
     require_col(mapping.date_col, column_count, "date")?;
     require_col(mapping.desc_col, column_count, "description")?;
+    if let Some(balance) = mapping.balance_col {
+        require_col(balance, column_count, "balance")?;
+    }
     let single = mapping.amount_col.is_some();
     let pair = mapping.debit_col.is_some() || mapping.credit_col.is_some();
     if single == pair {

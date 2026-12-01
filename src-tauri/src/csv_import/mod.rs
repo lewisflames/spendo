@@ -14,11 +14,13 @@ use crate::utils;
 mod decode;
 mod fields;
 mod presets;
+mod statement;
 
 use decode::*;
 pub(crate) use fields::ensure_postable_account;
 use fields::*;
 use presets::*;
+pub use statement::*;
 
 /// Upper bounds keep a hostile CSV from materializing the whole book over IPC.
 /// 10 MiB ≈ ~200k typical bank rows; the row cap binds the preview payload.
@@ -46,6 +48,10 @@ pub struct CsvMapping {
     pub num_col: Option<usize>,
     #[serde(default)]
     pub notes_col: Option<usize>,
+    /// Running balance after each row. Only reconcile reads it (to prefill
+    /// the ending balance); the importer keeps it so a saved preset does too.
+    #[serde(default)]
+    pub balance_col: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize, specta::Type)]
@@ -1040,6 +1046,7 @@ mod tests {
                 credit_col: None,
                 num_col: None,
                 notes_col: None,
+                balance_col: None,
             }
         }
         let rows = |values: &[&str]| -> Vec<Vec<String>> {
@@ -1087,6 +1094,7 @@ mod tests {
             credit_col: Some(3),
             num_col: None,
             notes_col: None,
+            balance_col: None,
         };
         let cells = |debit: &str, credit: &str| {
             vec![
@@ -1193,6 +1201,7 @@ mod tests {
                 credit_col: None,
                 num_col: None,
                 notes_col: None,
+                balance_col: None,
             },
             target_account_guid: "checking".to_string(),
             offset_account_guid: "groceries".to_string(),
@@ -1313,6 +1322,7 @@ mod tests {
                 credit_col: None,
                 num_col: None,
                 notes_col: None,
+                balance_col: None,
             },
             target_account_guid: "checking".to_string(),
             offset_account_guid: "groceries".to_string(),
