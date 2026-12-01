@@ -35,6 +35,17 @@ export const ACCOUNT_TYPES = [
   'TRADING'
 ];
 
+/** Types whose balances read negated (mirrors `utils::CREDIT_NORMAL`): the
+ * account register shows their splits with the sign flipped. */
+export const CREDIT_NORMAL_TYPES: ReadonlySet<string> = new Set([
+  'INCOME',
+  'LIABILITY',
+  'EQUITY',
+  'CREDIT',
+  'PAYABLE',
+  'TRADING'
+]);
+
 /** Account types whose splits carry a share quantity distinct from the amount. */
 export const INVESTMENT_ACCOUNT_TYPES: ReadonlySet<string> = new Set(['STOCK', 'MUTUAL', 'FUND']);
 

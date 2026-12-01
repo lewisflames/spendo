@@ -12,14 +12,27 @@
   // its own fetch. Unknown reads as `undefined` (never omit the prop), so the
   // first paint waits for the final color instead of drawing with the
   // fallback and flashing to the type color once detail arrives.
-  let { guid, accountType }: { guid: string; accountType: string | undefined } = $props();
+  let {
+    guid,
+    accountType,
+    revision = 0
+  }: {
+    guid: string;
+    accountType: string | undefined;
+    /** Bumped by the page after it adds a transaction, to refetch the line. */
+    revision?: number;
+  } = $props();
 
   let color = $derived(TYPE_COLOR[accountType ?? ''] ?? 'var(--color-primary)');
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value && !!guid,
-    // Reads `guid`, so navigating between accounts refetches automatically.
-    fetch: () => fetchAccountBalanceTrend(guid),
+    // Reads `guid` and `revision`, so navigating between accounts or adding
+    // a transaction refetches automatically.
+    fetch: () => {
+      void revision;
+      return fetchAccountBalanceTrend(guid);
+    },
     label: 'We couldn’t load the balance chart'
   });
 

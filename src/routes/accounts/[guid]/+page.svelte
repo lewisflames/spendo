@@ -7,6 +7,7 @@
   import { Button } from '$lib/components/ui/button';
   import AccountDialog, { type AccountInitial } from '$lib/features/accounts/account-dialog.svelte';
   import { dbBootstrapping, dbSession, refreshSession } from '$lib/stores/db.svelte';
+  import { refreshNav } from '$lib/stores/nav.svelte';
   import { appSettings, applyPageSize } from '$lib/stores/settings.svelte';
   import {
     bookSettings,
@@ -39,6 +40,8 @@
   import AccountKpiCards from '$lib/features/accounts/account-kpi-cards.svelte';
   import AccountLedger from '$lib/features/accounts/account-ledger.svelte';
   import TransitCheckCard from '$lib/features/accounts/transit-check-card.svelte';
+  import RegisterEntryRow from '$lib/features/accounts/register-entry-row.svelte';
+  import { canEnterInline, newTransactionHref } from '$lib/features/accounts/register-entry';
   import { isReconcilable } from '$lib/features/reconcile/math';
   import { openAccount } from '$lib/utils/navigation';
   import OverflowMenu, { type OverflowAction } from '$lib/components/shared/overflow-menu.svelte';
@@ -150,6 +153,23 @@
     };
   });
 
+  // A writable book can add to any non-placeholder account: the full form
+  // always, the inline row where two value-only splits are enough.
+  let writable = $derived(!!dbSession.value && !dbSession.value.summary.readOnly);
+  let canAdd = $derived(writable && !!res.data && !res.data.account.placeholder);
+  let inlineAccount = $derived(
+    writable && res.data && canEnterInline(res.data.account) ? res.data.account : null
+  );
+  // Bumped after each inline save so the balance chart refetches with the
+  // register.
+  let revision = $state(0);
+
+  function handleAdded() {
+    revision += 1;
+    res.reload();
+    void refreshNav();
+  }
+
   // Direct children come with the detail payload — no second full-tree fetch.
   let subAccounts = $derived(res.data?.account.childAccounts ?? []);
 
@@ -219,6 +239,14 @@
   <meta name="description" content="What’s come and gone for this account." />
 </svelte:head>
 
+{#snippet entryRow()}
+  {#if inlineAccount}
+    {#key inlineAccount.guid}
+      <RegisterEntryRow account={inlineAccount} onAdded={handleAdded} />
+    {/key}
+  {/if}
+{/snippet}
+
 <BookGate title="Account" description={PAGE_META.accounts.description}>
   <div class="page-stack">
     {#if (res.loading || dbBootstrapping.value) && !res.data}
@@ -230,6 +258,14 @@
             <Pencil aria-hidden="true" class="size-4" />
             Edit
           </Button>
+          {#if canAdd}
+            <!-- eslint-disable svelte/no-navigation-without-resolve -- newTransactionHref resolves the path -->
+            <Button href={newTransactionHref({ accountGuid: res.data.account.guid })}>
+              <Plus aria-hidden="true" class="size-4" />
+              Add transaction
+            </Button>
+            <!-- eslint-enable svelte/no-navigation-without-resolve -->
+          {/if}
           <OverflowMenu actions={moreActions} />
         {/if}
       </AccountDetailHeader>
@@ -285,7 +321,7 @@
       <div class="grid grid-cols-1 gap-6 @3xl:grid-cols-3">
         <div class={showPie || chartsLoading ? '@3xl:col-span-2' : '@3xl:col-span-3'}>
           {#if dbSession.value}
-            <BalanceTrendChart {guid} accountType={res.data?.account.accountType} />
+            <BalanceTrendChart {guid} accountType={res.data?.account.accountType} {revision} />
           {:else}
             <Card.Root>
               <Card.Header>
@@ -326,6 +362,7 @@
       bind:page={pg}
       onPageSizeChange={(size) => applyPageSize(size, (v) => (pg = v))}
       onRetry={() => res.reload()}
+      entry={inlineAccount ? entryRow : undefined}
     />
   </div>
 </BookGate>

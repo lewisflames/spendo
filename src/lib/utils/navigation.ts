@@ -7,8 +7,8 @@ export function openTransaction(guid: string, opts?: { replaceState?: boolean })
 }
 
 /** Navigate to an account detail page. */
-export function openAccount(guid: string): Promise<void> {
-  return goto(resolve('/accounts/[guid]', { guid }));
+export function openAccount(guid: string, opts?: { replaceState?: boolean }): Promise<void> {
+  return goto(resolve('/accounts/[guid]', { guid }), opts);
 }
 
 /** Navigate to a holding detail page. */
