@@ -89,10 +89,12 @@
     mode?: 'create' | 'edit';
     guid?: string | null;
     initial?: TransactionDetail | null;
-    /** Create mode without `initial`: starting description and splits; a
-     * missing amount leaves that split blank. */
+    /** Create mode without `initial`: starting values and splits; a missing
+     * date is today and a missing amount leaves that split blank. */
     prefill?: {
-      description: string;
+      postDate?: string;
+      description?: string;
+      payee?: string;
       splits: { accountGuid: string; amount?: Units; memo?: string }[];
     } | null;
     title: string;
@@ -133,10 +135,10 @@
       }));
       while (drafts.length < 2) drafts.push(makeSplitDraft(nextKey()));
       return {
-        postDate: todayStr(),
-        description: prefill.description,
+        postDate: prefill.postDate ?? todayStr(),
+        description: prefill.description ?? '',
         num: '',
-        payee: '',
+        payee: prefill.payee ?? '',
         tags: [] as string[],
         splits: drafts
       };

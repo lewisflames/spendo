@@ -9,8 +9,9 @@
   import PageSkeleton from '$lib/components/shared/page-skeleton.svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import { dbSession } from '$lib/stores/db.svelte';
-  import { fetchHoldingDetail, fetchTransaction } from '$lib/tauri';
-  import { openTransaction } from '$lib/utils/navigation';
+  import { fetchAccounts, fetchHoldingDetail, fetchTransaction } from '$lib/tauri';
+  import { parseRegisterPrefill, prefillSplits } from '$lib/features/accounts/register-entry';
+  import { openAccount, openTransaction } from '$lib/utils/navigation';
   import { todayStr } from '$lib/utils/date-utils.svelte';
   import { ZERO_UNITS } from '$lib/utils/units';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
@@ -18,6 +19,12 @@
   let duplicateGuid = $derived(page.url.searchParams.get('duplicate'));
   /** Holding (commodity GUID) to record a dividend for. */
   let dividendGuid = $derived(duplicateGuid ? null : page.url.searchParams.get('dividend'));
+
+  /** Started from an account page: that account (and whatever its entry row
+   * held) is set. */
+  let registerPrefill = $derived(
+    duplicateGuid || dividendGuid ? null : parseRegisterPrefill(page.url.searchParams)
+  );
 
   const dupRes = useAsyncData({
     enabled: () => !!dbSession.value && !!duplicateGuid,
@@ -66,6 +73,41 @@
       ]
     };
   });
+
+  // Only for the breadcrumb: the form loads its own account list.
+  const accountsRes = useAsyncData({
+    enabled: () => !!dbSession.value && !!registerPrefill,
+    fetch: fetchAccounts,
+    label: 'We couldn’t load your accounts'
+  });
+
+  let registerAccountName = $derived.by(() => {
+    const g = registerPrefill?.accountGuid;
+    const stack = [...(accountsRes.data?.trees ?? [])];
+    while (stack.length > 0) {
+      const node = stack.pop();
+      if (!node) break;
+      if (node.guid === g) return node.name;
+      stack.push(...node.children);
+    }
+    return null;
+  });
+
+  let formPrefill = $derived(
+    registerPrefill
+      ? {
+          postDate: registerPrefill.postDate,
+          payee: registerPrefill.payee,
+          splits: prefillSplits(registerPrefill)
+        }
+      : null
+  );
+
+  // Back to the register, where the new row shows with its running balance.
+  function handleSavedToAccount(accountGuid: string) {
+    toast.success('Transaction created');
+    void openAccount(accountGuid, { replaceState: true });
+  }
 
   function handleSaved(guid: string) {
     toast.success('Transaction created');
@@ -149,6 +191,28 @@
       {:else}
         <PageSkeleton variant="form" />
       {/if}
+    {:else if registerPrefill && formPrefill}
+      {@const accountGuid = registerPrefill.accountGuid}
+      <TransactionForm
+        mode="create"
+        title="New transaction"
+        headerDescription="Both sides must balance."
+        breadcrumbs={[
+          { label: PAGE_META.accounts.title, href: resolve('/accounts') },
+          ...(registerAccountName
+            ? [
+                {
+                  label: registerAccountName,
+                  href: resolve('/accounts/[guid]', { guid: accountGuid })
+                }
+              ]
+            : [])
+        ]}
+        prefill={formPrefill}
+        onSaved={() => handleSavedToAccount(accountGuid)}
+        onSavedAndNew={handleSavedAndNew}
+        onCancel={() => void openAccount(accountGuid)}
+      />
     {:else}
       <TransactionForm
         mode="create"

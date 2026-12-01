@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { Receipt } from '@lucide/svelte';
   import { ColumnsMenu } from '$lib/components/shared/columns-menu';
   import { PaginationNav } from '$lib/components/shared/pagination-nav';
@@ -39,7 +40,8 @@
     currency,
     page = $bindable(),
     onPageSizeChange,
-    onRetry
+    onRetry,
+    entry = undefined
   }: {
     data: AccountDetailResult | null;
     loading: boolean;
@@ -56,6 +58,8 @@
     page: number;
     onPageSizeChange: (size: number) => void;
     onRetry: () => void;
+    /** Inline entry row, shown between the filters and the register. */
+    entry?: Snippet;
   } = $props();
 
   const cols = useColumnVisibility<ColumnId>(DEFAULT_COLUMNS, 'cols:ledger');
@@ -75,6 +79,8 @@
     <ColumnsMenu columns={COLUMNS} {cols} onHide={handleHideColumn} />
   {/snippet}
 </TransactionFilters>
+
+{@render entry?.()}
 
 {#if loading && !data}
   <TableSkeleton cols={skeletonCols} rows={5} />
@@ -99,7 +105,9 @@
       <EmptyState
         card
         title="Nothing here yet"
-        description="Once you add transactions to this account, they’ll show up here."
+        description={entry
+          ? 'Add the first one in the row above.'
+          : 'Once you add transactions to this account, they’ll show up here.'}
       >
         {#snippet icon()}
           <Receipt aria-hidden="true" class="text-muted-foreground" />
