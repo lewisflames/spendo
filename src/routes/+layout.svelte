@@ -203,7 +203,12 @@
       commandPalette.value = !commandPalette.value;
       return;
     }
-    if (e.target instanceof HTMLElement && e.target.closest('input, textarea, [contenteditable]')) {
+    // Typing in a field, or a key a control already handled (an account
+    // picker opening its search on a letter), is never a shortcut.
+    if (
+      e.defaultPrevented ||
+      (e.target instanceof HTMLElement && e.target.closest('input, textarea, [contenteditable]'))
+    ) {
       return;
     }
     if (pendingChord !== null) {
