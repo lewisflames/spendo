@@ -62,6 +62,7 @@ pub fn run() {
     }
     app.manage(launch::PendingOpen::default())
         .plugin(logging::plugin())
+        .plugin(window_state_plugin())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -166,6 +167,19 @@ pub fn run() {
                 attachments::clear_preview_dir(&state.preview_dir);
             }
         });
+}
+
+/// Restores the window's size, position and maximized state from the last
+/// graceful quit. The state lives per device in the app config dir
+/// (`.window-state.json`), never in the book: books sync between screens of
+/// different sizes. A saved position on no connected monitor is skipped and
+/// the window system places the window. Decorations and visibility stay with
+/// the platform configs (macOS Overlay title bar, undecorated elsewhere).
+fn window_state_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    use tauri_plugin_window_state::{Builder, StateFlags};
+    Builder::new()
+        .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
+        .build()
 }
 
 /// Every command the frontend can call. The same list feeds the IPC handler

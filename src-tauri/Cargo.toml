@@ -37,6 +37,7 @@ tauri-specta = { version = "=2.0.0-rc.29", features = ["typescript"] }
 gethostname = "1"
 tauri-plugin-log = "2"
 log = "0.4"
+tauri-plugin-window-state = "2"
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }
