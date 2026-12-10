@@ -6,6 +6,7 @@ import {
   priceStaleDays,
   dayChangePct,
   range52w,
+  priceSourceLabel,
   toastPriceResult
 } from './price-utils';
 
@@ -23,6 +24,14 @@ describe('holdingLabel', () => {
   it('prefers the full name, falls back to the mnemonic', () => {
     expect(holdingLabel({ fullName: 'Apple Inc', mnemonic: 'AAPL' })).toBe('Apple Inc');
     expect(holdingLabel({ fullName: null, mnemonic: 'AAPL' })).toBe('AAPL');
+  });
+});
+
+describe('priceSourceLabel', () => {
+  it('names each source and leaves unknown ones blank', () => {
+    expect(priceSourceLabel('yahoo')).toBe('Yahoo Finance');
+    expect(priceSourceLabel('ecb')).toBe('ECB');
+    expect(priceSourceLabel(null)).toBeNull();
   });
 });
 

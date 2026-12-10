@@ -1,5 +1,7 @@
 use serde::Deserialize;
 
+use crate::price_source::{FetchedHistory, PriceSource};
+
 static HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
@@ -75,7 +77,7 @@ pub fn derive_yahoo_symbols(mnemonic: &str, namespace: &str, crypto_suffix: &str
 
 /// Infer the quote currency of a Yahoo symbol (e.g. "AAPL" on NASDAQ -> USD,
 /// "SIE.DE" -> EUR, "BTC-EUR" -> EUR). Falls back to the report currency —
-/// this is only a fallback: `YahooHistory.currency` (Yahoo's `meta.currency`)
+/// this is only a fallback: `FetchedHistory.currency` (Yahoo's `meta.currency`)
 /// wins when it is present and known to the book.
 pub fn quote_currency_for_symbol(sym: &str, namespace: &str, report: &str) -> String {
     if sym.ends_with(".DE") || sym.ends_with(".AS") || sym.ends_with(".PA") {
@@ -131,14 +133,6 @@ struct YahooMeta {
     currency: Option<String>,
 }
 
-/// One symbol's fetched history plus the quote currency Yahoo reported
-/// (`meta.currency`), which is authoritative over suffix guessing.
-#[derive(Debug, Clone, PartialEq)]
-pub struct YahooHistory {
-    pub prices: Vec<(i64, f64)>,
-    pub currency: Option<String>,
-}
-
 #[derive(Debug, Deserialize)]
 struct YahooIndicators {
     quote: Vec<YahooQuote>,
@@ -167,11 +161,37 @@ fn percent_encode(s: &str) -> String {
     result
 }
 
-pub async fn fetch_single_yahoo_history(
+/// Yahoo Finance's chart API as a [`PriceSource`]: securities by ticker, and
+/// exchange rates as `<FROM><TO>=X` pairs. Its history's `currency` is
+/// Yahoo's `meta.currency`, which is authoritative over suffix guessing.
+#[derive(Debug, Clone, Copy)]
+pub struct Yahoo;
+
+impl PriceSource for Yahoo {
+    fn name(&self) -> &'static str {
+        "Yahoo"
+    }
+
+    async fn fetch_history(
+        &self,
+        symbol: &str,
+        period1: Option<i64>,
+        period2: i64,
+    ) -> Result<FetchedHistory, String> {
+        fetch_single_yahoo_history(symbol, period1, period2).await
+    }
+}
+
+/// The symbol Yahoo quotes the price of one `from` in `to` under.
+pub fn fx_pair_symbol(from: &str, to: &str) -> String {
+    format!("{from}{to}=X")
+}
+
+async fn fetch_single_yahoo_history(
     symbol: &str,
     period1: Option<i64>,
     period2: i64,
-) -> Result<YahooHistory, String> {
+) -> Result<FetchedHistory, String> {
     let encoded = percent_encode(symbol);
     let url = if let Some(p1) = period1 {
         format!(
@@ -237,7 +257,7 @@ pub async fn fetch_single_yahoo_history(
         if prices.is_empty() {
             Err("Yahoo sent back no prices. Try again in a bit".to_string())
         } else {
-            Ok(YahooHistory { prices, currency })
+            Ok(FetchedHistory { prices, currency })
         }
     } else {
         Err("Yahoo sent back nothing usable. Try again in a bit".to_string())

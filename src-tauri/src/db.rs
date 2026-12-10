@@ -371,7 +371,7 @@ where
 const SCHEMA: &str = "
 -- Core tables are STRICT with foreign keys between them (schema version 3);
 -- split amounts are integer units (version 4); `book_meta` holds the
--- compatibility minimums (version 5).
+-- compatibility minimums (version 5); prices record their source (version 6).
 -- Account deletion stays guarded in `accounts_mut.rs`; the FKs back it up.
 CREATE TABLE IF NOT EXISTS commodities (
 	guid TEXT PRIMARY KEY,
@@ -414,13 +414,17 @@ CREATE TABLE IF NOT EXISTS splits (
 	memo TEXT
 ) STRICT;
 
+-- `source` names where a price came from (`prices::PriceOrigin`: `yahoo`,
+-- `ecb`); NULL for prices stored before version 6 or by an older Spendo.
+-- No CHECK, so newer versions can add sources older writers keep.
 CREATE TABLE IF NOT EXISTS prices (
 	guid TEXT PRIMARY KEY,
 	commodity_guid TEXT NOT NULL REFERENCES commodities(guid) ON DELETE CASCADE,
 	currency_guid TEXT NOT NULL REFERENCES commodities(guid) ON DELETE CASCADE,
 	value_num INTEGER NOT NULL,
 	value_denom INTEGER NOT NULL CHECK (value_denom > 0),
-	date TEXT NOT NULL
+	date TEXT NOT NULL,
+	source TEXT
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_transactions_post_date ON transactions(post_date);

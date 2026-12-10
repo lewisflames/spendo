@@ -199,7 +199,8 @@
         <h2 class="text-2xl font-semibold tracking-tight">Private by design</h2>
         <p class="mt-3 text-muted-foreground">
           There is no Spendo server and nothing to sign up for. The app only goes online to fetch
-          security prices from Yahoo Finance and to check GitHub for updates.
+          security prices from Yahoo Finance and exchange rates from the European Central Bank, and
+          to check GitHub for updates.
         </p>
       </div>
       <ul class="space-y-3 text-sm">

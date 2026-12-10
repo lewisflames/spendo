@@ -1,6 +1,6 @@
 import { toast } from '$lib/components/ui/sonner';
 import { parseLocalDate, plural } from '$lib/utils/format.svelte';
-import type { PricesResult } from '$lib/tauri';
+import type { PriceOrigin, PricesResult } from '$lib/tauri';
 
 /** A cached price older than this many days is flagged stale in the UI. */
 export const STALE_PRICE_DAYS = 7;
@@ -11,6 +11,19 @@ export function priceStaleDays(priceDate: string): number {
   const now = new Date();
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   return Math.floor((startOfToday.getTime() - then.getTime()) / 86_400_000);
+}
+
+const PRICE_SOURCE_LABELS: Record<PriceOrigin, string> = {
+  yahoo: 'Yahoo Finance',
+  ecb: 'ECB'
+};
+
+/**
+ * Where a stored price came from, or null when unknown (fetched before Spendo
+ * recorded sources, or by an older version).
+ */
+export function priceSourceLabel(source: PriceOrigin | null): string | null {
+  return source === null ? null : (PRICE_SOURCE_LABELS[source] ?? null);
 }
 
 /** Display label of a holding: full name when known, else the ticker mnemonic. */

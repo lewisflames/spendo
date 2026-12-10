@@ -32,7 +32,7 @@ use crate::backups::{self, BackupReason};
 use crate::db::AppError;
 
 /// Schema version `db::SCHEMA` creates and every opened book is migrated to.
-pub const CURRENT_VERSION: i32 = 5;
+pub const CURRENT_VERSION: i32 = 6;
 
 /// What a migration breaks for Spendo versions older than it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +74,10 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         run: book_meta,
+        breaks: Breaks::Nothing,
+    },
+    Migration {
+        run: price_source,
         breaks: Breaks::Nothing,
     },
 ];
@@ -538,6 +542,45 @@ fn book_meta(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch(V5_BOOK_META)
 }
 
+/// `prices` with its `source` column, frozen as `db::SCHEMA` first created
+/// it: the CREATE text must match it exactly (`ALTER TABLE … ADD COLUMN`
+/// would store it differently), so the table is rebuilt instead.
+const V6_PRICES: &str = "
+CREATE TABLE prices (
+	guid TEXT PRIMARY KEY,
+	commodity_guid TEXT NOT NULL REFERENCES commodities(guid) ON DELETE CASCADE,
+	currency_guid TEXT NOT NULL REFERENCES commodities(guid) ON DELETE CASCADE,
+	value_num INTEGER NOT NULL,
+	value_denom INTEGER NOT NULL CHECK (value_denom > 0),
+	date TEXT NOT NULL,
+	source TEXT
+) STRICT;
+
+CREATE INDEX idx_prices_commodity_guid_date ON prices(commodity_guid, date);
+CREATE INDEX idx_prices_currency_guid_date ON prices(currency_guid, date);
+";
+
+/// v5 → v6: `prices.source`, where each price came from (`yahoo`, `ecb`).
+/// Nullable without a `CHECK`, so it breaks nothing: an older Spendo keeps
+/// inserting prices (with no source) and reading the ones this one writes.
+/// Existing prices keep a NULL source rather than a guess. Nothing references
+/// `prices`, so the rebuild only moves its rows and indexes.
+fn price_source(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch("ALTER TABLE prices RENAME TO prices_v5;")?;
+    // The old indexes follow the renamed table; drop them so the new ones
+    // can take their names.
+    tx.execute_batch(
+        "DROP INDEX IF EXISTS idx_prices_commodity_guid_date;
+         DROP INDEX IF EXISTS idx_prices_currency_guid_date;",
+    )?;
+    tx.execute_batch(V6_PRICES)?;
+    tx.execute_batch(
+        "INSERT INTO prices (guid, commodity_guid, currency_guid, value_num, value_denom, date)
+         SELECT guid, commodity_guid, currency_guid, value_num, value_denom, date FROM prices_v5;
+         DROP TABLE prices_v5;",
+    )
+}
+
 /// Schema version stored in the book (`0` for books saved before versioning).
 pub fn schema_version(conn: &Connection) -> rusqlite::Result<i32> {
     conn.query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -745,6 +788,9 @@ mod tests {
     /// The version 3 household as a version 4 book stores it, before
     /// `book_meta`.
     const FIXTURE_V4: &str = include_str!("migrations/fixtures/v4.sql");
+    /// The same household at version 5, with its minimums and prices
+    /// without a source.
+    const FIXTURE_V5: &str = include_str!("migrations/fixtures/v5.sql");
 
     /// Tables a version 3 book no longer has.
     const GONE_IN_V3: &[&str] = &[
@@ -844,6 +890,7 @@ mod tests {
             (2, FIXTURE_V2, 14, 32, ("t-rent1", "Landlord")),
             (3, FIXTURE_V3, 20, 46, ("t-rent1", "Landlord")),
             (4, FIXTURE_V4, 20, 46, ("t-rent1", "Landlord")),
+            (5, FIXTURE_V5, 20, 46, ("t-rent1", "Landlord")),
         ] {
             let dir = tmp_dir(&format!("v{version}"));
             let app = dir.join("app");
@@ -1209,6 +1256,7 @@ mod tests {
             (FIXTURE_V2, 2),
             (FIXTURE_V3, 3),
             (FIXTURE_V4, 4),
+            (FIXTURE_V5, 5),
         ] {
             let conn = memory_book(sql, version);
             migrate(&conn, None).unwrap();
@@ -1325,8 +1373,8 @@ mod tests {
 
     #[test]
     fn migrations_declare_the_minimums_every_book_is_stamped_with() {
-        // v3 and v4 rebuilt tables older versions read; v2 and v5 only
-        // dropped unused tables or added one.
+        // v3 and v4 rebuilt tables older versions read; v2, v5 and v6 only
+        // dropped unused tables or added a table or a nullable column.
         assert_eq!((MIN_READER_VERSION, MIN_WRITER_VERSION), (4, 4));
         let fresh = db::open_placeholder().unwrap();
         assert_eq!(stored_minimums(&fresh).unwrap(), Some((4, 4)));
@@ -1400,5 +1448,54 @@ mod tests {
         let conn = memory_book(FIXTURE_V4, 4);
         assert_eq!(stored_minimums(&conn).unwrap(), None);
         assert_eq!(book_access(&conn).unwrap(), BookAccess::ReadWrite);
+    }
+
+    /// `(guid, value_num, value_denom, date, source)` of every price.
+    type PriceRow = (String, i64, i64, String, Option<String>);
+
+    fn price_rows(conn: &Connection) -> Vec<PriceRow> {
+        let mut stmt = conn
+            .prepare("SELECT guid, value_num, value_denom, date, source FROM prices ORDER BY guid")
+            .unwrap();
+        stmt.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    }
+
+    #[test]
+    fn v6_keeps_every_price_with_an_unknown_source() {
+        let conn = memory_book(FIXTURE_V5, 5);
+        let mut stmt = conn
+            .prepare("SELECT guid, value_num, value_denom, date FROM prices ORDER BY guid")
+            .unwrap();
+        let before: Vec<PriceRow> = stmt
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, None))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        drop(stmt);
+        assert_eq!(before.len(), 7);
+
+        migrate(&conn, None).unwrap();
+        assert_healthy(&conn);
+        assert_eq!(price_rows(&conn), before);
+        // Its keys still hold.
+        let insert = |guid: &str, commodity: &str| {
+            conn.execute(
+                "INSERT INTO prices (guid, commodity_guid, currency_guid, value_num, value_denom,
+                                     date)
+                 VALUES (?1, ?2, 'c-eur', 12500, 100, '2025-02-03')",
+                [guid, commodity],
+            )
+        };
+        assert!(insert("p-orphan", "c-missing").is_err());
+        // What a version 5 Spendo inserts (no source) is still valid.
+        insert("p-old-writer", "c-vwce").unwrap();
+        assert_eq!(count(&conn, "prices"), 8);
     }
 }
