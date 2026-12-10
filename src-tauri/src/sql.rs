@@ -88,6 +88,13 @@ impl WhereBuilder {
         }
     }
 
+    /// Add the visibility window (`utils::VISIBLE_TX_FILTER`), so future-dated
+    /// transactions stay out of a current-state query. Callers alias
+    /// `transactions` as `t`.
+    pub fn visible(&mut self) {
+        self.push_raw(utils::VISIBLE_TX_FILTER);
+    }
+
     /// Add a condition without parameters (e.g. a constant filter fragment).
     pub fn push_raw(&mut self, clause: impl Into<String>) {
         self.clauses.push(clause.into());
@@ -129,16 +136,6 @@ impl WhereBuilder {
 
     pub fn is_empty(&self) -> bool {
         self.clauses.is_empty()
-    }
-
-    /// `AND`-prefixed clause list, or empty string when no clauses were added.
-    /// Replaces the repeated `if w.clauses.is_empty() { String::new() } else …` pattern.
-    pub fn and_clause(&self, prefix: &str) -> String {
-        if self.is_empty() {
-            String::new()
-        } else {
-            format!("{prefix} {}", self.joined())
-        }
     }
 
     /// `WHERE`-prefixed clause list, or empty string when no clauses were added.
