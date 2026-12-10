@@ -7,6 +7,7 @@ use tauri::State;
 use crate::db::{self, AppError, AppState};
 use crate::ecb::Ecb;
 use crate::fx;
+use crate::manual_prices;
 use crate::price_source::{FetchedHistory, PriceOrigin, PriceSource};
 use crate::utils;
 use crate::yahoo::{
@@ -19,6 +20,22 @@ const PRICE_SCALE: i64 = 10_000;
 
 /// Upper bound on simultaneous history requests to one source.
 const MAX_CONCURRENT_FETCHES: usize = 5;
+
+/// `prices` with one row per commodity and day, for every read that values
+/// or lists security prices (alias it `p`). A day (the date's first ten
+/// characters: imported prices can carry a time) can hold a fetched price
+/// and a manual one: the manual price wins (`source IS 'manual'`,
+/// NULL-safe), else the later time, then the later guid. Manual guids
+/// (`<commodity>-<date>-manual`) also sort after the fetched one
+/// (`<commodity>-<date>`), so an older Spendo reading the book by guid alone
+/// picks the same price.
+pub(crate) const DAY_PRICES: &str = "(SELECT * FROM (
+        SELECT *, ROW_NUMBER() OVER (
+            PARTITION BY commodity_guid, substr(date, 1, 10)
+            ORDER BY (source IS 'manual') DESC, date DESC, guid DESC
+        ) AS day_rank
+        FROM prices
+    ) WHERE day_rank = 1)";
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +73,8 @@ pub struct PriceError {
 #[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PriceHistoryEntry {
+    /// The price row's guid: what editing or deleting a manual price names.
+    pub guid: String,
     pub date: String,
     pub price: f64,
     pub currency: String,
@@ -97,25 +116,25 @@ struct RawPrice {
     quote: String,
 }
 
-/// Latest `rn`-th price row per commodity. Keyed by commodity GUID (a
-/// mnemonic can repeat across namespaces, e.g. the same ticker on two
-/// exchanges) with the mnemonic kept for display only.
+/// Latest `rn`-th price day per commodity (one price per day, see
+/// [`DAY_PRICES`]). Keyed by commodity GUID (a mnemonic can repeat across
+/// namespaces, e.g. the same ticker on two exchanges) with the mnemonic kept
+/// for display only.
 fn nth_price_raw(conn: &Connection, rn: u32) -> Result<Vec<RawPrice>, AppError> {
-    let mut stmt = conn
-        .prepare(&format!(
-            "SELECT guid, mnemonic, price, date, quote FROM (
+    let mut stmt = conn.prepare(&format!(
+        "SELECT guid, mnemonic, price, date, quote FROM (
                     SELECT c.guid, c.mnemonic,
                         {} as price,
                         p.date,
                         cur.mnemonic as quote,
-                        ROW_NUMBER() OVER (PARTITION BY c.guid ORDER BY p.date DESC, p.guid DESC) as rn
-                    FROM prices p
+                        ROW_NUMBER() OVER (PARTITION BY c.guid ORDER BY p.date DESC) as rn
+                    FROM {DAY_PRICES} p
                     JOIN commodities c ON c.guid = p.commodity_guid
                     JOIN commodities cur ON cur.guid = p.currency_guid
                     WHERE c.namespace != 'CURRENCY'
                  ) WHERE rn = ?1",
-            utils::PRICE_AMOUNT
-        ))?;
+        utils::PRICE_AMOUNT
+    ))?;
 
     let rows = stmt
         .query_map([rn], |row| {
@@ -152,16 +171,19 @@ pub fn get_last_refresh_timestamp(conn: &Connection) -> Result<Option<String>, A
     Ok(result)
 }
 
+/// One commodity's prices, oldest first: the price that counts for each day
+/// (a manual one over a fetched one, see [`DAY_PRICES`]).
 pub fn get_price_history(
     conn: &Connection,
     commodity_guid: &str,
 ) -> Result<Vec<PriceHistoryEntry>, AppError> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT p.date,
+        "SELECT p.guid,
+                    p.date,
                     {} as price,
                     cur.mnemonic as currency,
                     p.source
-             FROM prices p
+             FROM {DAY_PRICES} p
              JOIN commodities cur ON cur.guid = p.currency_guid
              WHERE p.commodity_guid = ?1
              ORDER BY p.date ASC",
@@ -170,11 +192,12 @@ pub fn get_price_history(
 
     let rows = stmt
         .query_map([commodity_guid], |row| {
-            let source: Option<String> = row.get(3)?;
+            let source: Option<String> = row.get(4)?;
             Ok(PriceHistoryEntry {
-                date: row.get(0)?,
-                price: row.get(1)?,
-                currency: row.get(2)?,
+                guid: row.get(0)?,
+                date: row.get(1)?,
+                price: row.get(2)?,
+                currency: row.get(3)?,
                 source: source.as_deref().and_then(PriceOrigin::from_stored),
             })
         })?
@@ -274,7 +297,13 @@ pub(crate) struct PendingPriceWrites {
 }
 
 pub(crate) fn read_price_data(conn: &Connection) -> Result<PriceFetchPlan, AppError> {
-    let commodities = list_commodities(conn)?;
+    // Manual-only securities are never looked up, so they never report a
+    // failed lookup either.
+    let manual_only = manual_prices::manual_only_commodities(conn)?;
+    let commodities: Vec<CommodityInfo> = list_commodities(conn)?
+        .into_iter()
+        .filter(|c| !manual_only.contains(&c.guid))
+        .collect();
 
     let already_fetched: HashSet<String> = {
         let mut stmt = conn.prepare("SELECT DISTINCT commodity_guid FROM prices")?;
@@ -284,12 +313,16 @@ pub(crate) fn read_price_data(conn: &Connection) -> Result<PriceFetchPlan, AppEr
         rows
     };
 
-    // Latest stored date per commodity drives incremental fetching (period1).
-    // Failures here must propagate: silently degrading to empty dates turns an
-    // incremental refresh into a full 10-year refetch for every symbol.
+    // Latest fetched date per commodity drives incremental fetching (period1).
+    // Only what a refresh fetches counts: a manual price dated today must not
+    // move the start past days that were never fetched. Failures here must
+    // propagate: silently degrading to empty dates turns an incremental
+    // refresh into a full 10-year refetch for every symbol.
     let latest_dates: HashMap<String, String> = {
-        let mut stmt =
-            conn.prepare("SELECT commodity_guid, MAX(date) FROM prices GROUP BY commodity_guid")?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT commodity_guid, MAX(date) FROM prices WHERE {} GROUP BY commodity_guid",
+            fetched_sources_sql()
+        ))?;
         let rows = stmt
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -957,11 +990,11 @@ impl PriceHistory {
     pub fn load(conn: &Connection) -> Result<PriceHistory, AppError> {
         let mut stmt = conn.prepare(&format!(
             "SELECT c.guid, p.date, {} as price, cur.mnemonic
-             FROM prices p
+             FROM {DAY_PRICES} p
              JOIN commodities c ON c.guid = p.commodity_guid
              JOIN commodities cur ON cur.guid = p.currency_guid
              WHERE c.namespace != 'CURRENCY'
-             ORDER BY c.guid ASC, p.date ASC, p.guid ASC",
+             ORDER BY c.guid ASC, p.date ASC",
             utils::PRICE_AMOUNT
         ))?;
         let rows = stmt.query_map([], |row| {
@@ -975,15 +1008,11 @@ impl PriceHistory {
         let mut by_commodity: HashMap<String, Vec<(String, f64, String)>> = HashMap::new();
         for row in rows {
             let (guid, date, price, quote) = row?;
-            let evs = by_commodity.entry(guid).or_default();
-            // Same-day duplicates (mixed sources): the later guid wins.
-            match evs.last_mut() {
-                Some((d, p, q)) if *d == date => {
-                    *p = price;
-                    *q = quote;
-                }
-                _ => evs.push((date, price, quote)),
-            }
+            // One row per day already (`DAY_PRICES`).
+            by_commodity
+                .entry(guid)
+                .or_default()
+                .push((date, price, quote));
         }
         Ok(PriceHistory { by_commodity })
     }
@@ -1619,7 +1648,7 @@ mod tests {
              VALUES ('p-old', 'c-aapl', 'c-eur', 100, 1, '2026-12-09');
              INSERT INTO prices
                  (guid, commodity_guid, currency_guid, value_num, value_denom, date, source)
-             VALUES ('p-newer', 'c-aapl', 'c-eur', 150, 1, '2026-12-10', 'manual');",
+             VALUES ('p-newer', 'c-aapl', 'c-eur', 150, 1, '2026-12-10', 'broker');",
         )
         .unwrap();
         let history = [(ts("2026-12-09"), 101.0), (ts("2026-12-10"), 102.0)];
@@ -1650,13 +1679,94 @@ mod tests {
                 (
                     "p-newer".to_string(),
                     "2026-12-10".to_string(),
-                    Some("manual".to_string())
+                    Some("broker".to_string())
                 ),
             ]
         );
-        // An unknown source reads as unknown, not as an error.
+        // An unknown source reads as unknown, not as an error (and, not
+        // being manual, its day goes to the later guid).
         let entries = get_price_history(&conn, "c-aapl").unwrap();
-        assert_eq!(entries.len(), 3);
-        assert_eq!(entries.iter().filter(|e| e.source.is_none()).count(), 1);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].guid, "p-newer");
+        assert_eq!(entries[1].source, None);
+    }
+
+    #[test]
+    fn refresh_keeps_manual_prices_and_they_keep_winning() {
+        let conn = setup_commodities();
+        let history = [(ts("2026-12-08"), 101.0), (ts("2026-12-09"), 102.0)];
+        write_history_prices(&conn, "c-aapl", "c-eur", &history, PriceOrigin::Yahoo).unwrap();
+        let manual = crate::manual_prices::save_manual_price_inner(
+            &conn,
+            crate::manual_prices::ManualPriceInput {
+                commodity_guid: "c-aapl".to_string(),
+                guid: None,
+                date: "2026-12-09".to_string(),
+                price: "150".to_string(),
+            },
+        )
+        .unwrap();
+        assert_eq!(manual.currency, "EUR");
+        // The next refresh fetches the same days again.
+        write_history_prices(&conn, "c-aapl", "c-eur", &history, PriceOrigin::Yahoo).unwrap();
+
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM prices", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 3);
+        let entries = get_price_history(&conn, "c-aapl").unwrap();
+        let days: Vec<(&str, f64)> = entries.iter().map(|e| (e.date.as_str(), e.price)).collect();
+        assert_eq!(days, [("2026-12-08", 101.0), ("2026-12-09", 150.0)]);
+        assert_eq!(entries[1].guid, manual.guid);
+        assert_eq!(get_cached_prices_map(&conn).unwrap()["c-aapl"], 150.0);
+    }
+
+    #[test]
+    fn manual_prices_do_not_move_where_a_refresh_starts() {
+        let conn = setup_commodities();
+        conn.execute(
+            "INSERT INTO prices
+                 (guid, commodity_guid, currency_guid, value_num, value_denom, date, source)
+             VALUES ('c-aapl-2026-12-01', 'c-aapl', 'c-eur', 100, 1, '2026-12-01', 'yahoo'),
+                    ('c-aapl-2026-12-09-manual', 'c-aapl', 'c-eur', 150, 1, '2026-12-09',
+                     'manual')",
+            [],
+        )
+        .unwrap();
+        let pre = read_price_data(&conn).unwrap();
+        assert_eq!(pre.latest_dates["c-aapl"], "2026-12-01");
+        assert!(pre.already_fetched.contains("c-aapl"));
+    }
+
+    #[test]
+    fn manual_only_securities_are_neither_fetched_nor_reported() {
+        let conn = setup_commodities();
+        conn.execute(
+            "INSERT INTO commodities (guid, mnemonic, namespace, fullname)
+             VALUES ('c-fund', 'PENSION', 'FUND', 'Pension plan')",
+            [],
+        )
+        .unwrap();
+        crate::manual_prices::set_manual_prices_only_inner(&conn, "c-fund", true).unwrap();
+        let pre = read_price_data(&conn).unwrap();
+        let guids: Vec<&str> = pre.commodities.iter().map(|c| c.guid.as_str()).collect();
+        assert_eq!(guids, ["c-aapl"]);
+        let symbols = plan_symbols(&pre).unwrap();
+        assert!(!symbols.candidates_by_commodity.contains_key("c-fund"));
+
+        // Nothing came back for anything: only AAPL is reported.
+        let outcome = FetchOutcome {
+            yahoo_history: HashMap::new(),
+            yahoo_errors: HashMap::new(),
+            ecb_fx: HashMap::new(),
+        };
+        let (result, pending) = assemble_result(pre, symbols, outcome, utils::iso_now());
+        let failed: Vec<&str> = result.errors.iter().map(|e| e.mnemonic.as_str()).collect();
+        assert!(failed.contains(&"AAPL"), "{failed:?}");
+        assert!(!failed.contains(&"PENSION"), "{failed:?}");
+        assert!(pending.writes.is_empty());
+        // Symbol overrides still list it.
+        let listed = fetch_symbol_overrides_inner(&conn).unwrap();
+        assert!(listed.iter().any(|o| o.commodity_guid == "c-fund"));
     }
 }

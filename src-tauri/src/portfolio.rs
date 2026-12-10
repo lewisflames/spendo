@@ -8,9 +8,10 @@ use crate::db::{run_blocking, with_tx_err, AppError, AppState};
 use crate::dividends;
 use crate::fx;
 use crate::lots;
+use crate::manual_prices;
 use crate::prices::{
     get_cached_price_maps, get_last_refresh_timestamp, get_price_history, latest_quote_currencies,
-    list_commodities, PriceHistoryEntry,
+    list_commodities, PriceHistoryEntry, DAY_PRICES,
 };
 use crate::settings;
 use crate::sql;
@@ -186,6 +187,8 @@ pub struct HoldingDetail {
     /// Lots still held, oldest first.
     pub open_lots: Vec<OpenLot>,
     pub price_history: Vec<PriceHistoryEntry>,
+    /// Priced by hand only: a refresh skips it (`manual_price_commodities`).
+    pub manual_prices_only: bool,
     pub value_trend: Vec<PortfolioValuePoint>,
     pub transactions: Vec<HoldingTransaction>,
     pub total: i64,
@@ -559,18 +562,20 @@ fn load_trend_inputs(conn: &Connection, filter: Option<&str>) -> Result<TrendInp
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
-    // Load price records ordered by date (with their quote currency). Keyed by
+    // Load price records ordered by date (with their quote currency), one per
+    // day (a manual price over a fetched one, `DAY_PRICES`). Keyed by
     // commodity GUID: mnemonics can repeat across namespaces, so the trend must
     // never collapse two commodities onto one price.
     let mut prices_sql = format!(
         "SELECT p.commodity_guid, p.date,
 				{} as price,
 				cur.mnemonic as quote
-		 FROM prices p
+		 FROM {} p
 		 JOIN commodities c ON c.guid = p.commodity_guid
 		 JOIN commodities cur ON cur.guid = p.currency_guid
 		 WHERE c.namespace != 'CURRENCY'",
-        utils::PRICE_AMOUNT
+        utils::PRICE_AMOUNT,
+        DAY_PRICES
     );
     let mut price_params: Vec<Box<dyn rusqlite::ToSql>> = vec![];
     if let Some(g) = filter {
@@ -1704,6 +1709,7 @@ pub(crate) fn fetch_holding_detail_inner(
     let dividend_accounts = dividends::linked_accounts(conn, commodity_guid)?;
 
     let price_history = get_price_history(conn, commodity_guid)?;
+    let manual_prices_only = manual_prices::is_manual_only(conn, commodity_guid)?;
     let value_trend = build_value_trend(conn, Some(commodity_guid))?;
     let tx_page = fetch_holding_transactions(conn, commodity_guid, page, page_size, search)?;
 
@@ -1713,6 +1719,7 @@ pub(crate) fn fetch_holding_detail_inner(
         dividend_accounts,
         open_lots,
         price_history,
+        manual_prices_only,
         value_trend,
         transactions: tx_page.transactions,
         total: tx_page.total,

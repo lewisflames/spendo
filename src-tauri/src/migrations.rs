@@ -32,7 +32,7 @@ use crate::backups::{self, BackupReason};
 use crate::db::AppError;
 
 /// Schema version `db::SCHEMA` creates and every opened book is migrated to.
-pub const CURRENT_VERSION: i32 = 6;
+pub const CURRENT_VERSION: i32 = 7;
 
 /// What a migration breaks for Spendo versions older than it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,8 +42,6 @@ pub(crate) enum Breaks {
     Nothing,
     /// Older versions can still read the book but would write it incorrectly
     /// (an invariant they don't know to keep): they open it read-only.
-    // No released migration needs it yet.
-    #[cfg_attr(not(test), allow(dead_code))]
     Writers,
     /// Older versions can't read it (a table or column they query is gone or
     /// means something else): they refuse to open it.
@@ -79,6 +77,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         run: price_source,
         breaks: Breaks::Nothing,
+    },
+    Migration {
+        run: manual_prices,
+        breaks: Breaks::Writers,
     },
 ];
 
@@ -581,6 +583,29 @@ fn price_source(tx: &Transaction) -> rusqlite::Result<()> {
     )
 }
 
+/// `manual_price_commodities`, frozen as `db::SCHEMA` first created it.
+const V7_MANUAL_PRICE_COMMODITIES: &str = "
+CREATE TABLE manual_price_commodities (
+	commodity_guid TEXT PRIMARY KEY REFERENCES commodities(guid) ON DELETE CASCADE
+) STRICT;
+";
+
+/// v6 → v7: hand-entered prices. They are `prices` rows with source
+/// `manual`, which need no schema change; the new table marks securities
+/// priced by hand only, which a refresh skips.
+///
+/// Breaks writers: a version 5 Spendo refreshing a book deletes every price
+/// in the fetched date range whatever its source, so it would delete manual
+/// prices on days Yahoo also quotes. Version 6 keeps sources it doesn't know,
+/// but the minimum can only name this version. Versions 4 and older (every
+/// release so far) already open any newer book read-only, so this costs
+/// nothing in practice. Older readers still read the book: a manual price's
+/// guid sorts after the fetched one of its day, so they value it the same
+/// way.
+fn manual_prices(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(V7_MANUAL_PRICE_COMMODITIES)
+}
+
 /// Schema version stored in the book (`0` for books saved before versioning).
 pub fn schema_version(conn: &Connection) -> rusqlite::Result<i32> {
     conn.query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -791,6 +816,9 @@ mod tests {
     /// The same household at version 5, with its minimums and prices
     /// without a source.
     const FIXTURE_V5: &str = include_str!("migrations/fixtures/v5.sql");
+    /// The same household at version 6, with two prices that record their
+    /// source.
+    const FIXTURE_V6: &str = include_str!("migrations/fixtures/v6.sql");
 
     /// Tables a version 3 book no longer has.
     const GONE_IN_V3: &[&str] = &[
@@ -891,6 +919,7 @@ mod tests {
             (3, FIXTURE_V3, 20, 46, ("t-rent1", "Landlord")),
             (4, FIXTURE_V4, 20, 46, ("t-rent1", "Landlord")),
             (5, FIXTURE_V5, 20, 46, ("t-rent1", "Landlord")),
+            (6, FIXTURE_V6, 20, 46, ("t-rent1", "Landlord")),
         ] {
             let dir = tmp_dir(&format!("v{version}"));
             let app = dir.join("app");
@@ -1257,6 +1286,7 @@ mod tests {
             (FIXTURE_V3, 3),
             (FIXTURE_V4, 4),
             (FIXTURE_V5, 5),
+            (FIXTURE_V6, 6),
         ] {
             let conn = memory_book(sql, version);
             migrate(&conn, None).unwrap();
@@ -1374,10 +1404,11 @@ mod tests {
     #[test]
     fn migrations_declare_the_minimums_every_book_is_stamped_with() {
         // v3 and v4 rebuilt tables older versions read; v2, v5 and v6 only
-        // dropped unused tables or added a table or a nullable column.
-        assert_eq!((MIN_READER_VERSION, MIN_WRITER_VERSION), (4, 4));
+        // dropped unused tables or added a table or a nullable column; v7's
+        // manual prices would be deleted by a v5 refresh.
+        assert_eq!((MIN_READER_VERSION, MIN_WRITER_VERSION), (4, 7));
         let fresh = db::open_placeholder().unwrap();
-        assert_eq!(stored_minimums(&fresh).unwrap(), Some((4, 4)));
+        assert_eq!(stored_minimums(&fresh).unwrap(), Some((4, 7)));
 
         let step = |breaks| Migration {
             run: drop_legacy_tables,
@@ -1497,5 +1528,38 @@ mod tests {
         // What a version 5 Spendo inserts (no source) is still valid.
         insert("p-old-writer", "c-vwce").unwrap();
         assert_eq!(count(&conn, "prices"), 8);
+    }
+
+    #[test]
+    fn v7_adds_manual_only_securities_and_keeps_older_writers_out() {
+        let conn = memory_book(FIXTURE_V6, 6);
+        let before = price_rows(&conn);
+        assert_eq!(before.len(), 9);
+        migrate(&conn, None).unwrap();
+        assert_healthy(&conn);
+        assert_eq!(price_rows(&conn), before);
+        assert_eq!(count(&conn, "manual_price_commodities"), 0);
+        conn.execute(
+            "INSERT INTO manual_price_commodities (commodity_guid) VALUES ('c-vwce')",
+            [],
+        )
+        .unwrap();
+        assert!(conn
+            .execute(
+                "INSERT INTO manual_price_commodities (commodity_guid) VALUES ('c-missing')",
+                [],
+            )
+            .is_err());
+
+        // A version 6 (or 5) Spendo can still read the book, but not write it.
+        assert_eq!(
+            access_at(&conn, 6).unwrap(),
+            BookAccess::ReadOnly { min_writer: 7 }
+        );
+        assert_eq!(
+            access_at(&conn, 4).unwrap(),
+            BookAccess::ReadOnly { min_writer: 7 }
+        );
+        assert_eq!(access_at(&conn, 7).unwrap(), BookAccess::ReadWrite);
     }
 }

@@ -18,6 +18,7 @@ mod init;
 mod launch;
 mod logging;
 mod lots;
+mod manual_prices;
 mod migrations;
 mod nav;
 mod payees;
@@ -268,6 +269,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             prices::fetch_symbol_overrides,
             prices::set_symbol_override,
             prices::delete_symbol_override,
+            manual_prices::save_manual_price,
+            manual_prices::delete_manual_price,
+            manual_prices::set_manual_prices_only,
             budgets::set_budget_year_amount,
             budgets::fetch_budget_years,
             budgets::delete_budget_year,

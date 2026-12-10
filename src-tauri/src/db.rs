@@ -371,7 +371,8 @@ where
 const SCHEMA: &str = "
 -- Core tables are STRICT with foreign keys between them (schema version 3);
 -- split amounts are integer units (version 4); `book_meta` holds the
--- compatibility minimums (version 5); prices record their source (version 6).
+-- compatibility minimums (version 5); prices record their source (version 6),
+-- hand-entered ones too (`manual`, version 7).
 -- Account deletion stays guarded in `accounts_mut.rs`; the FKs back it up.
 CREATE TABLE IF NOT EXISTS commodities (
 	guid TEXT PRIMARY KEY,
@@ -459,6 +460,13 @@ CREATE TABLE IF NOT EXISTS symbol_overrides (
 	commodity_guid TEXT PRIMARY KEY,
 	symbol TEXT NOT NULL
 );
+
+-- Securities priced by hand only (version 7): a price refresh skips them
+-- instead of reporting a failed lookup. The prices themselves are `prices`
+-- rows with source `manual`. The flag goes with its commodity.
+CREATE TABLE IF NOT EXISTS manual_price_commodities (
+	commodity_guid TEXT PRIMARY KEY REFERENCES commodities(guid) ON DELETE CASCADE
+) STRICT;
 
 -- Files attached to a transaction. Bytes live in the book itself
 -- so the `.spendo` file stays portable (Save As copies them via VACUUM INTO).
@@ -1021,6 +1029,7 @@ mod tests {
             "refresh_log",
             "splits",
             "symbol_overrides",
+            "manual_price_commodities",
             "tags",
             "tax_roles",
             "transaction_tags",

@@ -1,7 +1,7 @@
 //! Where fetched prices come from. Each source fetches a dated history for a
 //! symbol in its own notation (`AAPL`, `USDEUR=X` on Yahoo; `USD/EUR` at the
 //! ECB); the rows written from it record its [`PriceOrigin`] in
-//! `prices.source`.
+//! `prices.source`. Prices entered by hand record [`PriceOrigin::Manual`].
 
 use serde::{Deserialize, Serialize};
 use std::future::Future;
@@ -17,11 +17,14 @@ pub enum PriceOrigin {
     Yahoo,
     /// The European Central Bank's euro reference rates.
     Ecb,
+    /// Entered by hand on a holding's Prices tab (`manual_prices.rs`). Wins
+    /// over a fetched price for the same day, and no refresh replaces it.
+    Manual,
 }
 
 impl PriceOrigin {
     /// Every origin this version reads.
-    pub const ALL: [PriceOrigin; 2] = [PriceOrigin::Yahoo, PriceOrigin::Ecb];
+    pub const ALL: [PriceOrigin; 3] = [PriceOrigin::Yahoo, PriceOrigin::Ecb, PriceOrigin::Manual];
     /// Origins a price refresh fetches, and so may replace. Kept apart from
     /// [`Self::ALL`]: a source a refresh doesn't fetch (like hand-entered
     /// prices) must never be overwritten by one.
@@ -31,6 +34,7 @@ impl PriceOrigin {
         match self {
             PriceOrigin::Yahoo => "yahoo",
             PriceOrigin::Ecb => "ecb",
+            PriceOrigin::Manual => "manual",
         }
     }
 
@@ -76,7 +80,9 @@ mod tests {
             assert_eq!(json, format!("\"{}\"", origin.as_str()));
             assert_eq!(PriceOrigin::from_stored(origin.as_str()), Some(origin));
         }
-        assert_eq!(PriceOrigin::from_stored("manual"), None);
+        assert_eq!(PriceOrigin::from_stored("broker"), None);
         assert_eq!(PriceOrigin::from_stored("YAHOO"), None);
+        // A refresh never replaces what it didn't fetch.
+        assert!(!PriceOrigin::FETCHED.contains(&PriceOrigin::Manual));
     }
 }
