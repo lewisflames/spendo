@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Installed as /usr/share/mime/packages/spendo.xml (deb and AppImage `files`):
+     defines the type `fileAssociations` and spendo.desktop's MimeType= name. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-spendo">
+    <comment>Spendo book</comment>
+    <sub-class-of type="application/vnd.sqlite3"/>
+    <icon name="spendo"/>
+    <glob pattern="*.spendo"/>
+  </mime-type>
+</mime-info>

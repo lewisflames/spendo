@@ -2,8 +2,9 @@
 Type=Application
 Name=Spendo
 Comment=Local-first personal finance manager
-Exec=spendo
+Exec=spendo %f
 Icon=spendo
 StartupWMClass=spendo
 Categories=Finance;Office;
 Terminal=false
+MimeType=application/x-spendo;

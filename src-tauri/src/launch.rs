@@ -8,12 +8,17 @@
 //! `book-actions.ts` like any other switch. The slot plus a payload-less
 //! [`BOOK_OPEN_REQUESTED`] nudge means a request made before the webview
 //! listens is still picked up once the layout mounts.
+//!
+//! Books reach it three ways: the arguments of this launch ([`launch_book`];
+//! on Linux a double-click on a `.spendo` file runs `spendo %f`), a later
+//! launch's arguments (the plugin), and macOS "open document" events
+//! ([`open_urls`], from `RunEvent::Opened`, whether or not Spendo was running).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use tauri::plugin::TauriPlugin;
-use tauri::{AppHandle, Emitter, Manager, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State, Url};
 
 use crate::db;
 
@@ -56,6 +61,33 @@ pub fn request_open<R: Runtime>(app: &AppHandle<R>, path: PathBuf) {
     }
 }
 
+/// The book this process was launched with, if any. Arguments that aren't
+/// valid UTF-8 are converted lossily: such a path then fails to open with the
+/// usual error instead of panicking here.
+pub fn launch_book() -> Option<PathBuf> {
+    let argv: Vec<String> = std::env::args_os()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    book_arg(&argv, &cwd)
+}
+
+/// Queue the book a macOS "open document" event names (`RunEvent::Opened`).
+/// Ungated so Linux builds compile and test it; only macOS calls it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn open_urls<R: Runtime>(app: &AppHandle<R>, urls: &[Url]) {
+    if let Some(path) = opened_book(urls) {
+        request_open(app, path);
+    }
+}
+
+/// The first local file among the URLs of an open event. Only one book can
+/// be open, so selecting several in Finder opens the first.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn opened_book(urls: &[Url]) -> Option<PathBuf> {
+    urls.iter().find_map(|url| url.to_file_path().ok())
+}
+
 /// Bring the window forward, even when minimized or hidden. Each step is best
 /// effort: a window manager may refuse focus, and the handoff still counts.
 fn focus_main_window<R: Runtime>(app: &AppHandle<R>) {
@@ -71,13 +103,16 @@ fn focus_main_window<R: Runtime>(app: &AppHandle<R>) {
 
 /// The book path in a launch's arguments: the first one after the executable
 /// that isn't empty or a flag (macOS can add `-psn_…`), resolved against the
-/// launch's working directory. Whether it is a book is `open_book`'s call.
+/// launch's working directory. `.` components are dropped so `./home.spendo`
+/// records the same path as the file picker would; `..` stays, since across a
+/// symlink resolving it by hand could name another file. Whether it is a book
+/// is `open_book`'s call.
 pub fn book_arg(argv: &[String], cwd: &Path) -> Option<PathBuf> {
     let arg = argv
         .iter()
         .skip(1)
         .find(|a| !a.is_empty() && !a.starts_with('-'))?;
-    Some(cwd.join(arg))
+    Some(cwd.join(arg).components().collect())
 }
 
 /// Take the book a launch asked to open, if any (`null` otherwise).
@@ -142,6 +177,74 @@ mod tests {
             ),
             Some(PathBuf::from("/home/a/home.spendo"))
         );
+    }
+
+    #[test]
+    fn current_directory_components_are_dropped() {
+        assert_eq!(
+            book_arg(
+                &args(&["spendo", "./books/./home.spendo"]),
+                Path::new("/home/a")
+            ),
+            Some(PathBuf::from("/home/a/books/home.spendo"))
+        );
+        assert_eq!(
+            book_arg(&args(&["spendo", "../home.spendo"]), Path::new("/home/a")),
+            Some(PathBuf::from("/home/a/../home.spendo"))
+        );
+    }
+
+    fn urls(list: &[&str]) -> Vec<Url> {
+        list.iter().map(|s| Url::parse(s).unwrap()).collect()
+    }
+
+    #[test]
+    fn an_open_event_takes_the_first_local_file() {
+        assert_eq!(
+            opened_book(&urls(&[
+                "https://example.com/home.spendo",
+                "file:///Users/a/My%20Books/home.spendo",
+                "file:///Users/a/other.spendo"
+            ])),
+            Some(PathBuf::from("/Users/a/My Books/home.spendo"))
+        );
+        assert_eq!(opened_book(&urls(&["spendo://open"])), None);
+        assert_eq!(opened_book(&[]), None);
+    }
+
+    /// The association is spread over three files the bundler doesn't cross
+    /// check: `tauri.conf.json` (macOS UTI, Linux installs), the desktop entry
+    /// and the shared-mime-info type that maps `*.spendo` to it on Linux.
+    #[test]
+    fn the_file_association_agrees_across_bundle_files() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let bundle = &conf["bundle"];
+        let association = &bundle["fileAssociations"][0];
+        assert_eq!(association["ext"], serde_json::json!(["spendo"]));
+        let mime = association["mimeType"].as_str().unwrap();
+        assert!(association["exportedType"]["identifier"].is_string());
+
+        let desktop = include_str!("../../spendo.desktop");
+        let line = |key: &str| {
+            desktop
+                .lines()
+                .find_map(|l| l.strip_prefix(key))
+                .unwrap_or_else(|| panic!("spendo.desktop has no {key}"))
+        };
+        assert_eq!(line("Exec="), "spendo %f");
+        assert!(line("MimeType=").split(';').any(|t| t == mime));
+
+        let xml = include_str!("../../packaging/linux/spendo.xml");
+        assert!(xml.contains(&format!(r#"<mime-type type="{mime}">"#)));
+        assert!(xml.contains(r#"<glob pattern="*.spendo"/>"#));
+        for target in ["deb", "appimage"] {
+            assert_eq!(
+                bundle["linux"][target]["files"]["/usr/share/mime/packages/spendo.xml"],
+                "../packaging/linux/spendo.xml",
+                "{target} doesn't install the MIME type"
+            );
+        }
     }
 
     #[test]

@@ -91,7 +91,14 @@ pub fn run() {
             let presence = Arc::new(presence::Presence::new(presence::Device::load(
                 &app_data_dir,
             )));
-            let remembered = db::read_last_book(&app_data_dir).filter(|p| p.is_file());
+            // A book this launch was given opens through the frontend like
+            // any other switch (recent books, errors as toasts), so the
+            // remembered one isn't reopened, and claimed, just to be swapped out.
+            let launch_book = launch::launch_book();
+            let remembered = match launch_book {
+                Some(_) => None,
+                None => db::read_last_book(&app_data_dir).filter(|p| p.is_file()),
+            };
             let (conn, active_path) = match remembered {
                 Some(path) => match books::open_book_inner(
                     &path,
@@ -134,12 +141,20 @@ pub fn run() {
                 presence,
                 preview_dir,
             });
+            if let Some(path) = launch_book {
+                launch::request_open(app.handle(), path);
+            }
             Ok(())
         })
         .invoke_handler(builder.invoke_handler())
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
+            // Finder opening a `.spendo` file, at launch or while running.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                launch::open_urls(app, urls);
+            }
             // Quitting lets go of the book: other devices may open it at once
             // instead of waiting for our marker to go stale.
             // Attachment previews don't outlive the session either.
