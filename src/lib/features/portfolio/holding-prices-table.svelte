@@ -1,12 +1,13 @@
 <script lang="ts" module>
-  export type PriceColumnId = 'price' | 'change';
+  export type PriceColumnId = 'price' | 'change' | 'source';
 
   export const PRICE_COLUMNS: { id: PriceColumnId; label: string }[] = [
     { id: 'price', label: 'Price' },
-    { id: 'change', label: 'Change' }
+    { id: 'change', label: 'Change' },
+    { id: 'source', label: 'Source' }
   ];
 
-  export const PRICE_DEFAULT_COLUMNS: PriceColumnId[] = ['price', 'change'];
+  export const PRICE_DEFAULT_COLUMNS: PriceColumnId[] = ['price', 'change', 'source'];
 </script>
 
 <script lang="ts">
@@ -21,7 +22,8 @@
   import type { ColumnVisibility } from '$lib/hooks/use-column-visibility.svelte';
   import { signColor, formatCurrency, formatDate, fmtPct } from '$lib/utils/format.svelte';
   import type { PriceHistoryEntry } from '$lib/tauri';
-  import { dayChangePct } from '$lib/features/portfolio/price-utils';
+  import { dayChangePct, priceSourceLabel } from '$lib/features/portfolio/price-utils';
+  import { tooltip } from '$lib/attachments/tooltip';
 
   let {
     priceHistory,
@@ -96,10 +98,13 @@
           {#if cols.isVisible('change')}
             <Table.Head class="text-right text-muted-foreground">Change</Table.Head>
           {/if}
+          {#if cols.isVisible('source')}
+            <Table.Head class="text-muted-foreground">Source</Table.Head>
+          {/if}
         </Table.Row>
       </Table.Header>
       <Table.Body>
-        {#each pageRows as row (row.date)}
+        {#each pageRows as row, i (`${row.date}:${i}`)}
           <Table.Row>
             <Table.Cell class="py-2.5 whitespace-nowrap text-muted-foreground tabular-nums">
               {formatDate(row.date)}
@@ -119,6 +124,19 @@
                   <EmptyValue />
                 {:else}
                   {fmtPct(row.changePct)}
+                {/if}
+              </Table.Cell>
+            {/if}
+            {#if cols.isVisible('source')}
+              {@const source = priceSourceLabel(row.source)}
+              <Table.Cell class="py-2.5 whitespace-nowrap text-muted-foreground">
+                {#if source === null}
+                  <span
+                    {@attach tooltip('Not recorded for prices fetched before Spendo kept track')}
+                    ><EmptyValue /></span
+                  >
+                {:else}
+                  {source}
                 {/if}
               </Table.Cell>
             {/if}

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Trimmed from the ECB's eurofxref-hist-90d.xml (10 December 2026):
+     three days and five currencies, newest first like the real feed. GBP is
+     left out of 9 December to stand for a day missing a currency, and BGN
+     (no longer published since Bulgaria joined the euro) appears only on
+     the oldest day, at its fixed rate. -->
+<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref">
+	<gesmes:subject>Reference rates</gesmes:subject>
+	<gesmes:Sender>
+		<gesmes:name>European Central Bank</gesmes:name>
+	</gesmes:Sender>
+	<Cube>
+		<Cube time="2026-12-10">
+			<Cube currency="USD" rate="1.0855"/>
+			<Cube currency="JPY" rate="174.98"/>
+			<Cube currency="GBP" rate="0.83418"/>
+			<Cube currency="CHF" rate="0.9324"/>
+			<Cube currency="SEK" rate="11.2745"/>
+		</Cube>
+		<Cube time="2026-12-09">
+			<Cube currency="USD" rate="1.088"/>
+			<Cube currency="JPY" rate="175.38"/>
+			<Cube currency="CHF" rate="0.9303"/>
+			<Cube currency="SEK" rate="11.243"/>
+		</Cube>
+		<Cube time="2026-12-08">
+			<Cube currency="USD" rate="1.0846"/>
+			<Cube currency="JPY" rate="174.25"/>
+			<Cube currency="BGN" rate="1.9558"/>
+			<Cube currency="GBP" rate="0.8349"/>
+			<Cube currency="CHF" rate="0.9278"/>
+			<Cube currency="SEK" rate="11.2315"/>
+		</Cube>
+	</Cube>
+</gesmes:Envelope>

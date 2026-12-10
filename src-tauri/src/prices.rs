@@ -5,18 +5,19 @@ use std::sync::atomic::Ordering;
 use tauri::State;
 
 use crate::db::{self, AppError, AppState};
+use crate::ecb::Ecb;
 use crate::fx;
+use crate::price_source::{FetchedHistory, PriceOrigin, PriceSource};
 use crate::utils;
 use crate::yahoo::{
-    derive_yahoo_symbols, fetch_single_yahoo_history, quote_currency_for_symbol, YahooHistory,
-    SUPPORTED_CRYPTO_FIAT,
+    derive_yahoo_symbols, fx_pair_symbol, quote_currency_for_symbol, Yahoo, SUPPORTED_CRYPTO_FIAT,
 };
 
 /// Denominator used when storing fetched prices as integer fractions.
 /// 10^4 keeps four decimal places (sub-penny quotes quantize to zero).
 const PRICE_SCALE: i64 = 10_000;
 
-/// Upper bound on simultaneous Yahoo history requests.
+/// Upper bound on simultaneous history requests to one source.
 const MAX_CONCURRENT_FETCHES: usize = 5;
 
 #[derive(Debug, Serialize)]
@@ -58,6 +59,9 @@ pub struct PriceHistoryEntry {
     pub date: String,
     pub price: f64,
     pub currency: String,
+    /// Where the price came from; `None` when unknown (stored before
+    /// version 6, by an older Spendo, or from a source this one doesn't know).
+    pub source: Option<PriceOrigin>,
 }
 
 pub fn list_commodities(conn: &Connection) -> Result<Vec<CommodityInfo>, AppError> {
@@ -155,7 +159,8 @@ pub fn get_price_history(
     let mut stmt = conn.prepare(&format!(
         "SELECT p.date,
                     {} as price,
-                    cur.mnemonic as currency
+                    cur.mnemonic as currency,
+                    p.source
              FROM prices p
              JOIN commodities cur ON cur.guid = p.currency_guid
              WHERE p.commodity_guid = ?1
@@ -165,10 +170,12 @@ pub fn get_price_history(
 
     let rows = stmt
         .query_map([commodity_guid], |row| {
+            let source: Option<String> = row.get(3)?;
             Ok(PriceHistoryEntry {
                 date: row.get(0)?,
                 price: row.get(1)?,
                 currency: row.get(2)?,
+                source: source.as_deref().and_then(PriceOrigin::from_stored),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -250,19 +257,20 @@ pub(crate) struct PriceFetchPlan {
 }
 
 /// One commodity's winning history, ready to write. Quote currency is already
-/// resolved to a book currency GUID.
+/// resolved to a book currency GUID; an exchange rate is a CURRENCY commodity
+/// quoted in the report currency.
 struct PendingPriceWrite {
     commodity_guid: String,
     currency_guid: String,
     prices: Vec<(i64, f64)>,
+    source: PriceOrigin,
 }
 
 pub(crate) struct PendingPriceWrites {
-    /// Exactly one entry per commodity that fetched successfully, keyed by
-    /// GUID so same-ticker commodities can never overwrite each other.
+    /// Exactly one entry per commodity (securities and currencies) that
+    /// fetched successfully, keyed by GUID so same-ticker commodities can
+    /// never overwrite each other.
     writes: Vec<PendingPriceWrite>,
-    report_currency_guid: Option<String>,
-    fx_prices: Vec<(String, Vec<(i64, f64)>)>,
 }
 
 pub(crate) fn read_price_data(conn: &Connection) -> Result<PriceFetchPlan, AppError> {
@@ -323,15 +331,27 @@ fn date_to_period1(d: &str) -> Option<i64> {
         .map(|ndt| ndt.and_utc().timestamp())
 }
 
-/// Insert one price per day for a commodity, replacing any existing same-day rows.
-/// Single range DELETE (instead of N per-day deletes); the per-day guid
-/// (`commodity-date`) keeps the subsequent INSERTs idempotent. Returns whether
-/// at least one valid row was written.
+/// `source IN (…)` over every origin a refresh fetches: refreshing replaces
+/// those rows (and unknown NULL ones), never another source, whether this
+/// version knows it or a newer Spendo added it.
+fn fetched_sources_sql() -> String {
+    let list: Vec<String> = PriceOrigin::FETCHED
+        .iter()
+        .map(|o| format!("'{}'", o.as_str()))
+        .collect();
+    format!("(source IS NULL OR source IN ({}))", list.join(", "))
+}
+
+/// Insert one price per day for a commodity, replacing any existing same-day
+/// fetched rows. Single range DELETE (instead of N per-day deletes); the
+/// per-day guid (`commodity-date`) keeps the subsequent INSERTs idempotent.
+/// Returns whether at least one valid row was written.
 fn write_history_prices(
     conn: &Connection,
     commodity_guid: &str,
     currency_guid: &str,
     history: &[(i64, f64)],
+    source: PriceOrigin,
 ) -> Result<bool, AppError> {
     if history.is_empty() {
         return Ok(false);
@@ -353,13 +373,18 @@ fn write_history_prices(
         |(mn, mx), (d, _)| (mn.min(d.clone()), mx.max(d.clone())),
     );
     conn.execute(
-        "DELETE FROM prices WHERE commodity_guid = ?1 AND substr(date, 1, 10) BETWEEN ?2 AND ?3",
+        &format!(
+            "DELETE FROM prices
+             WHERE commodity_guid = ?1 AND substr(date, 1, 10) BETWEEN ?2 AND ?3 AND {}",
+            fetched_sources_sql()
+        ),
         rusqlite::params![commodity_guid, min_date, max_date],
     )?;
 
     let insert_sql = format!(
-        "INSERT OR REPLACE INTO prices (guid, commodity_guid, currency_guid, value_num, value_denom, date)
-         VALUES (?1, ?2, ?3, ?4, {PRICE_SCALE}, ?5)"
+        "INSERT OR REPLACE INTO prices
+             (guid, commodity_guid, currency_guid, value_num, value_denom, date, source)
+         VALUES (?1, ?2, ?3, ?4, {PRICE_SCALE}, ?5, ?6)"
     );
     let mut insert = conn.prepare(&insert_sql)?;
 
@@ -378,7 +403,8 @@ fn write_history_prices(
             commodity_guid,
             currency_guid,
             value_num,
-            date_str
+            date_str,
+            source.as_str()
         ])?;
         wrote = true;
     }
@@ -389,36 +415,16 @@ pub(crate) fn write_price_data(
     conn: &Connection,
     data: &PendingPriceWrites,
 ) -> Result<bool, AppError> {
-    let PendingPriceWrites {
-        writes,
-        report_currency_guid,
-        fx_prices,
-    } = data;
-
     let mut wrote = false;
-    for w in writes {
-        wrote |= write_history_prices(conn, &w.commodity_guid, &w.currency_guid, &w.prices)?;
+    for w in &data.writes {
+        wrote |= write_history_prices(
+            conn,
+            &w.commodity_guid,
+            &w.currency_guid,
+            &w.prices,
+            w.source,
+        )?;
     }
-
-    // FX rates: each book currency quoted in the report currency.
-    let Some(report_guid) = report_currency_guid.as_deref() else {
-        return Ok(wrote);
-    };
-    for (mnemonic, history) in fx_prices {
-        let Some(commodity_guid) = conn
-            .query_row(
-                "SELECT guid FROM commodities WHERE mnemonic = ?1 AND namespace = 'CURRENCY'",
-                [mnemonic],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-        else {
-            continue;
-        };
-
-        wrote |= write_history_prices(conn, &commodity_guid, report_guid, history)?;
-    }
-
     Ok(wrote)
 }
 
@@ -455,23 +461,71 @@ pub(crate) async fn fetch_prices_remote(
 ) -> Result<(PricesResult, PendingPriceWrites), AppError> {
     let now = utils::iso_now();
     let symbols = plan_symbols(&pre)?;
-    let outcome = fetch_all_histories(&symbols).await;
+    let report = pre.report_currency.clone().unwrap_or_default();
+    let security_requests: Vec<(String, Option<i64>)> = symbols
+        .all_symbols
+        .iter()
+        .map(|sym| {
+            (
+                sym.clone(),
+                symbols.symbol_period1.get(sym).copied().flatten(),
+            )
+        })
+        .collect();
+
+    // Securities from Yahoo while the ECB answers for the exchange rates;
+    // then Yahoo again, only for the rates the ECB couldn't give.
+    let ecb = Ecb::new();
+    let ((mut yahoo_history, mut yahoo_errors), ecb_fx) = tokio::join!(
+        fetch_all_histories(Yahoo, security_requests, symbols.period2),
+        fetch_ecb_rates(&ecb, &symbols.fx_pairs, &report, symbols.period2),
+    );
+    let fallback = yahoo_fx_requests(&symbols.fx_pairs, &ecb_fx, &report);
+    if !symbols.fx_pairs.is_empty() {
+        log::info!(
+            "exchange rates: {} of {} from {}, the rest from {}",
+            symbols.fx_pairs.len() - fallback.len() / 2,
+            symbols.fx_pairs.len(),
+            ecb.name(),
+            Yahoo.name()
+        );
+    }
+    if !fallback.is_empty() {
+        let (history, errors) = fetch_all_histories(Yahoo, fallback, symbols.period2).await;
+        yahoo_history.extend(history);
+        yahoo_errors.extend(errors);
+    }
+
+    let outcome = FetchOutcome {
+        yahoo_history,
+        yahoo_errors,
+        ecb_fx,
+    };
     Ok(assemble_result(pre, symbols, outcome, now))
 }
 
+/// A book currency to fetch an exchange rate for: one unit of it in the
+/// report currency, written to its own commodity GUID.
+struct FxPair {
+    currency_guid: String,
+    mnemonic: String,
+    period1: Option<i64>,
+}
+
 /// Everything the fetch phase needs: Yahoo symbol candidates per commodity
-/// (in preference order), plus FX pairs.
+/// (in preference order), plus the exchange rates.
 struct SymbolPlan {
     /// Commodity GUID -> candidate Yahoo symbols in preference order. Keeping
     /// this per commodity (instead of a symbol -> mnemonic map) is what makes
     /// same-ticker commodities independent and the winning candidate
     /// deterministic.
     candidates_by_commodity: HashMap<String, Vec<String>>,
+    /// Every security symbol to fetch from Yahoo.
     all_symbols: Vec<String>,
     /// Earliest period1 per Yahoo symbol (across commodities sharing it).
     symbol_period1: HashMap<String, Option<i64>>,
-    /// (symbol, currency_mnemonic, is_inverse) FX pairs.
-    fx_symbols: Vec<(String, String, bool)>,
+    /// Each book currency other than the report currency.
+    fx_pairs: Vec<FxPair>,
     period2: i64,
 }
 
@@ -520,31 +574,21 @@ fn plan_symbols(pre: &PriceFetchPlan) -> Result<SymbolPlan, AppError> {
         }
     }
 
-    // FX symbols: each book currency quoted in the report currency.
-    // Yahoo convention: "USDEUR=X" = price of 1 USD in EUR. Fetch both directions
-    // and prefer the direct quote, falling back to the inverted pair.
-    let mut fx_symbols: Vec<(String, String, bool)> = vec![]; // (symbol, currency_mnemonic, is_inverse)
-    if let Some(report_mnemonic) = &pre.report_currency {
-        for (guid, mnemonic) in &pre.currencies {
-            if mnemonic == report_mnemonic {
-                continue;
-            }
-            let primary = format!("{}{}=X", mnemonic, report_mnemonic);
-            let inverse = format!("{}{}=X", report_mnemonic, mnemonic);
-            let period1_for_currency: Option<i64> =
-                pre.latest_dates.get(guid).and_then(|d| date_to_period1(d));
-            if !all_symbols.contains(&primary) {
-                all_symbols.push(primary.clone());
-                symbol_period1.insert(primary.clone(), period1_for_currency);
-                fx_symbols.push((primary, mnemonic.clone(), false));
-            }
-            if !all_symbols.contains(&inverse) {
-                all_symbols.push(inverse.clone());
-                symbol_period1.insert(inverse.clone(), period1_for_currency);
-                fx_symbols.push((inverse, mnemonic.clone(), true));
-            }
-        }
-    }
+    // Exchange rates: each book currency quoted in the report currency,
+    // fetched from where its latest stored rate left off.
+    let fx_pairs: Vec<FxPair> = match &pre.report_currency {
+        Some(report) => pre
+            .currencies
+            .iter()
+            .filter(|(_, mnemonic)| mnemonic != report)
+            .map(|(guid, mnemonic)| FxPair {
+                currency_guid: guid.clone(),
+                mnemonic: mnemonic.clone(),
+                period1: pre.latest_dates.get(guid).and_then(|d| date_to_period1(d)),
+            })
+            .collect(),
+        None => vec![],
+    };
 
     // Remove duplicates
     all_symbols.sort();
@@ -554,35 +598,46 @@ fn plan_symbols(pre: &PriceFetchPlan) -> Result<SymbolPlan, AppError> {
         candidates_by_commodity,
         all_symbols,
         symbol_period1,
-        fx_symbols,
+        fx_pairs,
         period2,
     })
 }
 
-/// Fetched Yahoo histories and per-symbol failures.
+/// Fetched histories and per-symbol failures.
 struct FetchOutcome {
-    yahoo_history: HashMap<String, YahooHistory>,
+    /// Yahoo history per symbol: securities, and the exchange-rate pairs
+    /// fetched as a fallback.
+    yahoo_history: HashMap<String, FetchedHistory>,
     yahoo_errors: HashMap<String, String>,
+    /// The ECB's answer per currency GUID of `SymbolPlan::fx_pairs`.
+    ecb_fx: HashMap<String, Result<FetchedHistory, String>>,
 }
 
-/// Fetch all planned symbols concurrently with a concurrency limit.
-async fn fetch_all_histories(symbols: &SymbolPlan) -> FetchOutcome {
-    let mut yahoo_history: HashMap<String, YahooHistory> = HashMap::new();
-    let mut yahoo_errors: HashMap<String, String> = HashMap::new();
+/// Fetch every `(symbol, period1)` from `source` concurrently, with a
+/// concurrency limit: (histories, errors) by symbol.
+async fn fetch_all_histories<S>(
+    source: S,
+    requests: Vec<(String, Option<i64>)>,
+    period2: i64,
+) -> (HashMap<String, FetchedHistory>, HashMap<String, String>)
+where
+    S: PriceSource + Copy + Send + Sync + 'static,
+{
+    let mut histories: HashMap<String, FetchedHistory> = HashMap::new();
+    let mut errors: HashMap<String, String> = HashMap::new();
 
-    // Fetch prices concurrently with a concurrency limit
     let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_FETCHES));
     let mut handles = Vec::new();
-    for sym in &symbols.all_symbols {
-        let sym = sym.clone();
-        let p1 = symbols.symbol_period1.get(&sym).copied().flatten();
-        let p2 = symbols.period2;
+    for (sym, p1) in requests {
         let permit = std::sync::Arc::clone(&semaphore);
         handles.push(tokio::spawn(async move {
             // A closed semaphore would mean the runtime is shutting down; map
             // it into the result tuple instead of panicking the task.
             match permit.acquire().await {
-                Ok(_guard) => (sym.clone(), fetch_single_yahoo_history(&sym, p1, p2).await),
+                Ok(_guard) => {
+                    let result = source.fetch_history(&sym, p1, period2).await;
+                    (sym, result)
+                }
                 Err(e) => (sym, Err(format!("Fetch scheduler unavailable: {e}"))),
             }
         }));
@@ -591,28 +646,99 @@ async fn fetch_all_histories(symbols: &SymbolPlan) -> FetchOutcome {
     let results = futures::future::join_all(handles).await;
     for result in results {
         match result {
-            Ok((sym, Ok(prices))) => {
-                yahoo_history.insert(sym, prices);
+            Ok((sym, Ok(history))) => {
+                histories.insert(sym, history);
             }
             Ok((sym, Err(e))) => {
-                yahoo_errors.insert(sym, e);
+                errors.insert(sym, e);
             }
             Err(e) => {
-                yahoo_errors.insert("unknown".to_string(), format!("Task failed: {}", e));
+                errors.insert("unknown".to_string(), format!("Task failed: {}", e));
             }
         }
     }
 
-    FetchOutcome {
-        yahoo_history,
-        yahoo_errors,
+    (histories, errors)
+}
+
+/// The ECB's history for each pair into `report`, by currency GUID. One feed
+/// serves them all, so they're asked for in turn.
+async fn fetch_ecb_rates(
+    ecb: &Ecb,
+    pairs: &[FxPair],
+    report: &str,
+    period2: i64,
+) -> HashMap<String, Result<FetchedHistory, String>> {
+    let mut out = HashMap::with_capacity(pairs.len());
+    for pair in pairs {
+        let symbol = Ecb::pair(&pair.mnemonic, report);
+        let result = ecb.fetch_history(&symbol, pair.period1, period2).await;
+        out.insert(pair.currency_guid.clone(), result);
     }
+    out
+}
+
+/// Yahoo `(symbol, period1)` requests, both directions, for the pairs the ECB
+/// didn't answer (a currency it doesn't publish, or its feed failed).
+fn yahoo_fx_requests(
+    pairs: &[FxPair],
+    ecb_fx: &HashMap<String, Result<FetchedHistory, String>>,
+    report: &str,
+) -> Vec<(String, Option<i64>)> {
+    pairs
+        .iter()
+        .filter(|pair| !matches!(ecb_fx.get(&pair.currency_guid), Some(Ok(_))))
+        .flat_map(|pair| {
+            [
+                (fx_pair_symbol(&pair.mnemonic, report), pair.period1),
+                (fx_pair_symbol(report, &pair.mnemonic), pair.period1),
+            ]
+        })
+        .collect()
+}
+
+/// One exchange rate's history and where it came from: the ECB's when it
+/// answered, else Yahoo's direct quote (`USDEUR=X`), else Yahoo's inverted
+/// one (`EURUSD=X`). `Err` holds the message to show.
+fn choose_fx_history(
+    pair: &FxPair,
+    report: &str,
+    outcome: &FetchOutcome,
+) -> Result<(Vec<(i64, f64)>, PriceOrigin), String> {
+    let ecb = outcome.ecb_fx.get(&pair.currency_guid);
+    if let Some(Ok(history)) = ecb {
+        return Ok((history.prices.clone(), PriceOrigin::Ecb));
+    }
+    let primary = fx_pair_symbol(&pair.mnemonic, report);
+    let inverse = fx_pair_symbol(report, &pair.mnemonic);
+    if let Some(history) = outcome.yahoo_history.get(&primary) {
+        return Ok((history.prices.clone(), PriceOrigin::Yahoo));
+    }
+    if let Some(history) = outcome.yahoo_history.get(&inverse) {
+        // Guard the division even though the fetch path filters: a zero
+        // rate would become `inf` and poison every conversion.
+        let inverted = history
+            .prices
+            .iter()
+            .filter(|(_, p)| p.is_finite() && *p > 0.0)
+            .map(|(ts, p)| (*ts, 1.0 / *p))
+            .collect();
+        return Ok((inverted, PriceOrigin::Yahoo));
+    }
+    Err(outcome
+        .yahoo_errors
+        .get(&primary)
+        .or_else(|| outcome.yahoo_errors.get(&inverse))
+        .or_else(|| ecb.and_then(|r| r.as_ref().err()))
+        .cloned()
+        .unwrap_or_else(|| format!("No FX rate found (tried: ECB, {primary}, {inverse})")))
 }
 
 /// Fold fetched histories into the user-facing result and the DB write set:
-/// direct-quote FX wins over inverted pairs; commodities with neither fresh
-/// nor previously-fetched prices surface errors (`already_fetched` only
-/// suppresses the error — the stale price is kept).
+/// exchange rates come from the ECB, Yahoo only filling in for it;
+/// commodities with neither fresh nor previously-fetched prices surface
+/// errors (`already_fetched` only suppresses the error — the stale price is
+/// kept).
 fn assemble_result(
     pre: PriceFetchPlan,
     symbols: SymbolPlan,
@@ -624,46 +750,17 @@ fn assemble_result(
         already_fetched,
         report_currency_guid,
         report_currency,
-        currencies,
         currency_guid_map,
         existing_live_prices,
         ..
     } = pre;
     let SymbolPlan {
         candidates_by_commodity,
-        fx_symbols,
+        fx_pairs,
         ..
     } = symbols;
-    let FetchOutcome {
-        yahoo_history,
-        yahoo_errors,
-    } = outcome;
-
-    // FX rates in report currency per currency mnemonic.
-    let mut fx_primary_done: HashSet<String> = HashSet::new();
-    let mut fx_history: HashMap<String, Vec<(i64, f64)>> = HashMap::new();
-    for (sym, mnemonic, is_inverse) in &fx_symbols {
-        let Some(history) = yahoo_history.get(sym) else {
-            continue;
-        };
-        if *is_inverse {
-            if fx_primary_done.contains(mnemonic) {
-                continue;
-            }
-            // Guard the division even though the fetch path filters: a zero
-            // rate would become `inf` and poison every conversion.
-            let inverted: Vec<(i64, f64)> = history
-                .prices
-                .iter()
-                .filter(|entry| entry.1.is_finite() && entry.1 > 0.0)
-                .map(|(ts, p)| (*ts, 1.0 / *p))
-                .collect();
-            fx_history.insert(mnemonic.clone(), inverted);
-        } else {
-            fx_history.insert(mnemonic.clone(), history.prices.clone());
-            fx_primary_done.insert(mnemonic.clone());
-        }
-    }
+    let yahoo_history = &outcome.yahoo_history;
+    let yahoo_errors = &outcome.yahoo_errors;
 
     let mut assigned_guids: HashSet<String> = HashSet::new();
     let mut latest_prices: Vec<PriceEntry> = vec![];
@@ -743,6 +840,7 @@ fn assemble_result(
                 commodity_guid: c.guid.clone(),
                 currency_guid: cg,
                 prices: history.prices.clone(),
+                source: PriceOrigin::Yahoo,
             });
         }
     }
@@ -773,30 +871,24 @@ fn assemble_result(
         }
     }
 
-    // Surface FX failures so missing conversions are visible.
-    if let Some(report_mnemonic) = &report_currency {
-        for (_, mnemonic) in &currencies {
-            if mnemonic == report_mnemonic {
-                continue;
+    // Exchange rates, written to each currency's own GUID; failures are
+    // surfaced so missing conversions are visible.
+    if let (Some(report), Some(report_guid)) = (&report_currency, &report_currency_guid) {
+        for pair in &fx_pairs {
+            match choose_fx_history(pair, report, &outcome) {
+                Ok((prices, source)) => writes.push(PendingPriceWrite {
+                    commodity_guid: pair.currency_guid.clone(),
+                    currency_guid: report_guid.clone(),
+                    prices,
+                    source,
+                }),
+                Err(error) => errors.push(PriceError {
+                    mnemonic: format!("{} (FX)", pair.mnemonic),
+                    error,
+                }),
             }
-            if fx_history.contains_key(mnemonic) {
-                continue;
-            }
-            let primary = format!("{}{}=X", mnemonic, report_mnemonic);
-            let inverse = format!("{}{}=X", report_mnemonic, mnemonic);
-            let first_error = yahoo_errors
-                .get(&primary)
-                .or_else(|| yahoo_errors.get(&inverse))
-                .cloned()
-                .unwrap_or_else(|| format!("No FX rate found (tried: {}, {})", primary, inverse));
-            errors.push(PriceError {
-                mnemonic: format!("{} (FX)", mnemonic),
-                error: first_error,
-            });
         }
     }
-
-    let fx_prices: Vec<(String, Vec<(i64, f64)>)> = fx_history.into_iter().collect();
 
     (
         PricesResult {
@@ -804,11 +896,7 @@ fn assemble_result(
             fetched_at: now,
             errors,
         },
-        PendingPriceWrites {
-            writes,
-            report_currency_guid,
-            fx_prices,
-        },
+        PendingPriceWrites { writes },
     )
 }
 
@@ -1127,7 +1215,7 @@ mod tests {
             (ts + 172_800, f64::INFINITY),
             (ts + 259_200, 12.5),
         ];
-        write_history_prices(&conn, "c-aapl", "c-eur", &history).unwrap();
+        write_history_prices(&conn, "c-aapl", "c-eur", &history, PriceOrigin::Yahoo).unwrap();
 
         let rows: Vec<(String, i64)> = {
             let mut stmt = conn
@@ -1228,15 +1316,15 @@ mod tests {
                     commodity_guid: "c-bhp-us".to_string(),
                     currency_guid: "c-eur".to_string(),
                     prices: vec![(1_700_000_000, 5.0)],
+                    source: PriceOrigin::Yahoo,
                 },
                 PendingPriceWrite {
                     commodity_guid: "c-bhp-au".to_string(),
                     currency_guid: "c-eur".to_string(),
                     prices: vec![(1_700_000_000, 7.0)],
+                    source: PriceOrigin::Yahoo,
                 },
             ],
-            report_currency_guid: None,
-            fx_prices: vec![],
         };
         assert!(write_price_data(&conn, &data).unwrap());
 
@@ -1272,27 +1360,28 @@ mod tests {
             )]),
             all_symbols: vec![],
             symbol_period1: HashMap::new(),
-            fx_symbols: vec![],
+            fx_pairs: vec![],
             period2: 0,
         };
         let outcome = FetchOutcome {
             yahoo_history: HashMap::from([
                 (
                     "FOO.AS".to_string(),
-                    YahooHistory {
+                    FetchedHistory {
                         prices: vec![(1_700_000_000, 10.0)],
                         currency: Some("EUR".to_string()),
                     },
                 ),
                 (
                     "FOO.PA".to_string(),
-                    YahooHistory {
+                    FetchedHistory {
                         prices: vec![(1_700_000_000, 20.0)],
                         currency: Some("EUR".to_string()),
                     },
                 ),
             ]),
             yahoo_errors: HashMap::new(),
+            ecb_fx: HashMap::new(),
         };
 
         let (result, writes) = assemble_result(pre, symbols, outcome, "now".to_string());
@@ -1301,6 +1390,7 @@ mod tests {
         assert_eq!(writes.writes.len(), 1);
         assert_eq!(writes.writes[0].commodity_guid, "c-foo");
         assert_eq!(writes.writes[0].prices, vec![(1_700_000_000, 10.0)]);
+        assert_eq!(writes.writes[0].source, PriceOrigin::Yahoo);
         assert_eq!(result.prices.len(), 1);
         assert!((result.prices[0].price - 10.0).abs() < 1e-9);
     }
@@ -1308,11 +1398,7 @@ mod tests {
     #[test]
     fn write_prices_and_log_only_logs_a_nonempty_write() {
         let conn = setup_commodities();
-        let empty = PendingPriceWrites {
-            writes: vec![],
-            report_currency_guid: Some("c-eur".to_string()),
-            fx_prices: vec![],
-        };
+        let empty = PendingPriceWrites { writes: vec![] };
         write_prices_and_log(&conn, &empty).unwrap();
         assert_eq!(get_last_refresh_timestamp(&conn).unwrap(), None);
 
@@ -1321,11 +1407,256 @@ mod tests {
                 commodity_guid: "c-aapl".to_string(),
                 currency_guid: "c-eur".to_string(),
                 prices: vec![(1_700_000_000, 12.5)],
+                source: PriceOrigin::Yahoo,
             }],
-            report_currency_guid: Some("c-eur".to_string()),
-            fx_prices: vec![],
         };
         write_prices_and_log(&conn, &with_write).unwrap();
         assert!(get_last_refresh_timestamp(&conn).unwrap().is_some());
+    }
+
+    /// Midnight UTC of `day`, as fetched histories stamp their points.
+    fn ts(day: &str) -> i64 {
+        chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp()
+    }
+
+    fn history(prices: Vec<(i64, f64)>, currency: &str) -> FetchedHistory {
+        FetchedHistory {
+            prices,
+            currency: Some(currency.to_string()),
+        }
+    }
+
+    /// A EUR book holding USD, GBP and ARS, with no securities.
+    fn fx_plan() -> (PriceFetchPlan, SymbolPlan) {
+        let currencies = vec![
+            ("c-ars".to_string(), "ARS".to_string()),
+            ("c-eur".to_string(), "EUR".to_string()),
+            ("c-gbp".to_string(), "GBP".to_string()),
+            ("c-usd".to_string(), "USD".to_string()),
+        ];
+        let pre = PriceFetchPlan {
+            commodities: vec![],
+            already_fetched: HashSet::new(),
+            latest_dates: HashMap::new(),
+            report_currency_guid: Some("c-eur".to_string()),
+            report_currency: Some("EUR".to_string()),
+            currency_guid_map: currencies
+                .iter()
+                .map(|(g, m)| (m.clone(), g.clone()))
+                .collect(),
+            currencies,
+            existing_live_prices: vec![],
+            overrides: HashMap::new(),
+        };
+        let symbols = plan_symbols(&pre).unwrap();
+        (pre, symbols)
+    }
+
+    #[test]
+    fn plans_a_rate_for_every_currency_but_the_report_one() {
+        let (_, symbols) = fx_plan();
+        let pairs: Vec<&str> = symbols
+            .fx_pairs
+            .iter()
+            .map(|p| p.mnemonic.as_str())
+            .collect();
+        assert_eq!(pairs, ["ARS", "GBP", "USD"]);
+        // Exchange rates aren't fetched from Yahoo up front.
+        assert!(symbols.all_symbols.is_empty());
+    }
+
+    #[test]
+    fn yahoo_is_asked_only_for_rates_the_ecb_did_not_give() {
+        let (_, symbols) = fx_plan();
+        let ecb_fx = HashMap::from([
+            (
+                "c-ars".to_string(),
+                Err("The ECB doesn't publish ARS".to_string()),
+            ),
+            (
+                "c-gbp".to_string(),
+                Err("Couldn't reach the ECB".to_string()),
+            ),
+            (
+                "c-usd".to_string(),
+                Ok(history(vec![(ts("2026-12-10"), 0.92)], "EUR")),
+            ),
+        ]);
+        let requests: Vec<String> = yahoo_fx_requests(&symbols.fx_pairs, &ecb_fx, "EUR")
+            .into_iter()
+            .map(|(sym, _)| sym)
+            .collect();
+        assert_eq!(requests, ["ARSEUR=X", "EURARS=X", "GBPEUR=X", "EURGBP=X"]);
+    }
+
+    #[test]
+    fn exchange_rates_come_from_the_ecb_with_yahoo_filling_in() {
+        let (pre, symbols) = fx_plan();
+        let day = ts("2026-12-10");
+        let outcome = FetchOutcome {
+            yahoo_history: HashMap::from([
+                // Never asked for, but even so it can't beat the ECB.
+                ("USDEUR=X".to_string(), history(vec![(day, 0.5)], "EUR")),
+                // Only the inverted pair answered.
+                ("EURGBP=X".to_string(), history(vec![(day, 0.8)], "GBP")),
+            ]),
+            yahoo_errors: HashMap::from([
+                (
+                    "ARSEUR=X".to_string(),
+                    "Yahoo sent back no prices".to_string(),
+                ),
+                ("EURARS=X".to_string(), "Yahoo hiccupped".to_string()),
+            ]),
+            ecb_fx: HashMap::from([
+                (
+                    "c-ars".to_string(),
+                    Err("The ECB doesn't publish ARS".to_string()),
+                ),
+                (
+                    "c-gbp".to_string(),
+                    Err("Couldn't reach the ECB".to_string()),
+                ),
+                ("c-usd".to_string(), Ok(history(vec![(day, 0.92)], "EUR"))),
+            ]),
+        };
+        let (result, pending) = assemble_result(pre, symbols, outcome, "now".to_string());
+
+        // (commodity, quote currency, prices, source) per write.
+        type WriteRow<'a> = (&'a str, &'a str, Vec<(i64, f64)>, PriceOrigin);
+        let writes: Vec<WriteRow> = pending
+            .writes
+            .iter()
+            .map(|w| {
+                (
+                    w.commodity_guid.as_str(),
+                    w.currency_guid.as_str(),
+                    w.prices.clone(),
+                    w.source,
+                )
+            })
+            .collect();
+        assert_eq!(
+            writes,
+            [
+                ("c-gbp", "c-eur", vec![(day, 1.25)], PriceOrigin::Yahoo),
+                ("c-usd", "c-eur", vec![(day, 0.92)], PriceOrigin::Ecb),
+            ]
+        );
+        // Neither had ARS: Yahoo's own error is the one to show.
+        assert_eq!(result.errors.len(), 1);
+        assert_eq!(result.errors[0].mnemonic, "ARS (FX)");
+        assert_eq!(result.errors[0].error, "Yahoo sent back no prices");
+    }
+
+    #[test]
+    fn an_ecb_rate_with_nothing_new_is_no_failure() {
+        let (pre, symbols) = fx_plan();
+        let outcome = FetchOutcome {
+            yahoo_history: HashMap::new(),
+            yahoo_errors: HashMap::new(),
+            ecb_fx: HashMap::from([
+                ("c-ars".to_string(), Ok(history(vec![], "EUR"))),
+                ("c-gbp".to_string(), Ok(history(vec![], "EUR"))),
+                ("c-usd".to_string(), Ok(history(vec![], "EUR"))),
+            ]),
+        };
+        let (result, pending) = assemble_result(pre, symbols, outcome, "now".to_string());
+        assert!(result.errors.is_empty());
+        assert!(pending.writes.iter().all(|w| w.prices.is_empty()));
+    }
+
+    #[test]
+    fn stored_prices_record_their_source() {
+        let conn = setup_commodities();
+        conn.execute(
+            "INSERT INTO commodities (guid, mnemonic, namespace, fullname)
+             VALUES ('c-usd', 'USD', 'CURRENCY', NULL)",
+            [],
+        )
+        .unwrap();
+        let data = PendingPriceWrites {
+            writes: vec![
+                PendingPriceWrite {
+                    commodity_guid: "c-aapl".to_string(),
+                    currency_guid: "c-usd".to_string(),
+                    prices: vec![(ts("2026-12-09"), 190.0), (ts("2026-12-10"), 191.5)],
+                    source: PriceOrigin::Yahoo,
+                },
+                PendingPriceWrite {
+                    commodity_guid: "c-usd".to_string(),
+                    currency_guid: "c-eur".to_string(),
+                    prices: vec![(ts("2026-12-10"), 0.9212)],
+                    source: PriceOrigin::Ecb,
+                },
+            ],
+        };
+        write_prices_and_log(&conn, &data).unwrap();
+
+        let aapl = get_price_history(&conn, "c-aapl").unwrap();
+        assert_eq!(aapl.len(), 2);
+        assert!(aapl.iter().all(|p| p.source == Some(PriceOrigin::Yahoo)));
+        let usd = get_price_history(&conn, "c-usd").unwrap();
+        assert_eq!(usd.len(), 1);
+        assert_eq!(usd[0].source, Some(PriceOrigin::Ecb));
+        assert!((usd[0].price - 0.9212).abs() < 1e-9);
+        // The rate is the currency's, in the report currency.
+        let fx = fx::get_fx_map(&conn, None).unwrap();
+        assert!((fx["USD"] - 0.9212).abs() < 1e-9);
+    }
+
+    #[test]
+    fn refresh_replaces_fetched_prices_but_keeps_sources_it_does_not_know() {
+        let conn = setup_commodities();
+        // An older Spendo's price (no source) and one from a source a newer
+        // Spendo added, on days the refresh covers.
+        conn.execute_batch(
+            "INSERT INTO prices (guid, commodity_guid, currency_guid, value_num, value_denom, date)
+             VALUES ('p-old', 'c-aapl', 'c-eur', 100, 1, '2026-12-09');
+             INSERT INTO prices
+                 (guid, commodity_guid, currency_guid, value_num, value_denom, date, source)
+             VALUES ('p-newer', 'c-aapl', 'c-eur', 150, 1, '2026-12-10', 'manual');",
+        )
+        .unwrap();
+        let history = [(ts("2026-12-09"), 101.0), (ts("2026-12-10"), 102.0)];
+        write_history_prices(&conn, "c-aapl", "c-eur", &history, PriceOrigin::Yahoo).unwrap();
+
+        let mut stmt = conn
+            .prepare("SELECT guid, date, source FROM prices ORDER BY date, guid")
+            .unwrap();
+        let rows: Vec<(String, String, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let yahoo = Some("yahoo".to_string());
+        assert_eq!(
+            rows,
+            [
+                (
+                    "c-aapl-2026-12-09".to_string(),
+                    "2026-12-09".to_string(),
+                    yahoo.clone()
+                ),
+                (
+                    "c-aapl-2026-12-10".to_string(),
+                    "2026-12-10".to_string(),
+                    yahoo
+                ),
+                (
+                    "p-newer".to_string(),
+                    "2026-12-10".to_string(),
+                    Some("manual".to_string())
+                ),
+            ]
+        );
+        // An unknown source reads as unknown, not as an error.
+        let entries = get_price_history(&conn, "c-aapl").unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.iter().filter(|e| e.source.is_none()).count(), 1);
     }
 }

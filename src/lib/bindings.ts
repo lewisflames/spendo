@@ -1186,7 +1186,26 @@ export type PriceHistoryEntry = {
 	date: string,
 	price: number,
 	currency: string,
+	/**
+	 *  Where the price came from; `None` when unknown (stored before
+	 *  version 6, by an older Spendo, or from a source this one doesn't know).
+	 */
+	source: PriceOrigin | null,
 };
+
+/**
+ *  What a stored price came from (`prices.source`). Stored lowercase; a NULL
+ *  source (prices from before version 6, or written by an older Spendo) or
+ *  one a newer Spendo added reads as unknown.
+ */
+export type PriceOrigin = 
+/**
+ *  Yahoo Finance's chart API: securities, and exchange rates the ECB
+ *  doesn't publish.
+ */
+"yahoo" | 
+/**  The European Central Bank's euro reference rates. */
+"ecb";
 
 export type PricesResult = {
 	prices: PriceEntry[],
