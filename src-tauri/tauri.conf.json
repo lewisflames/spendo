@@ -43,9 +43,31 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "fileAssociations": [
+      {
+        "ext": ["spendo"],
+        "name": "Spendo book",
+        "description": "Spendo book",
+        "mimeType": "application/x-spendo",
+        "role": "Editor",
+        "rank": "Owner",
+        "exportedType": {
+          "identifier": "com.spendo.desktop.book",
+          "conformsTo": ["public.database", "public.data"]
+        }
+      }
+    ],
     "linux": {
       "deb": {
-        "desktopTemplate": "../spendo.desktop"
+        "desktopTemplate": "../spendo.desktop",
+        "files": {
+          "/usr/share/mime/packages/spendo.xml": "../packaging/linux/spendo.xml"
+        }
+      },
+      "appimage": {
+        "files": {
+          "/usr/share/mime/packages/spendo.xml": "../packaging/linux/spendo.xml"
+        }
       }
     }
   },
