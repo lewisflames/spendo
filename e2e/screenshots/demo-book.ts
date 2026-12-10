@@ -982,6 +982,7 @@ export const DEMO_BOOK: DemoBook = {
   list_sync_conflicts: [],
   check_journal_ignore: null,
   take_pending_book_open: null,
+  fetch_install_kind: 'selfUpdate',
   fetch_home_data: {
     hasData: true,
     summary: {

@@ -4,11 +4,20 @@
   import * as Card from '$lib/components/ui/card';
   import { Button } from '$lib/components/ui/button';
   import { Progress } from '$lib/components/ui/progress';
+  import { Switch } from '$lib/components/ui/switch';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
-  import { checkForUpdates, installUpdate, updates } from '$lib/stores/updates.svelte';
+  import SettingSelectRow from '$lib/features/settings/setting-select-row.svelte';
+  import { appSettings, saveSettings } from '$lib/stores/settings.svelte';
+  import {
+    canSelfUpdate,
+    checkForUpdates,
+    installUpdate,
+    updates
+  } from '$lib/stores/updates.svelte';
 
   const AUR_URL = 'https://aur.archlinux.org/packages/spendo-bin';
   const AUR_COMMAND = 'yay -Syu spendo-bin';
+  const RELEASES_URL = 'https://github.com/lewisflames/spendo/releases/latest';
 
   let percent = $derived(
     updates.value.progress === null ? null : Math.round(updates.value.progress * 100)
@@ -23,7 +32,7 @@
   }
 
   function handleRetry() {
-    if (updates.value.canSelfUpdate && updates.value.version) {
+    if (canSelfUpdate() && updates.value.version) {
       void installUpdate();
     } else {
       void checkForUpdates();
@@ -34,9 +43,13 @@
     // Native opener; a failure is non-fatal, the command is on screen.
     void openUrl(AUR_URL).catch(() => {});
   }
+
+  function handleViewRelease() {
+    void openUrl(RELEASES_URL).catch(() => {});
+  }
 </script>
 
-<Card.Root>
+<Card.Root id="updates" class="scroll-mt-(--page-padding)">
   <IconCardHeader title="Updates">
     {#snippet icon()}
       <RefreshCw aria-hidden="true" class="size-4 text-muted-foreground" />
@@ -64,21 +77,31 @@
             {updates.value.notes}
           </p>
         {/if}
-        {#if updates.value.canSelfUpdate}
+        {#if updates.value.installKind === 'selfUpdate'}
           <Button onclick={handleInstall}>
             <RefreshCw aria-hidden="true" class="size-4" />
             Download &amp; install
           </Button>
-        {:else}
+        {:else if updates.value.installKind === 'packageManager'}
           <p class="text-sm text-muted-foreground">
-            This copy of Spendo is managed by your package manager, so update it there. On Arch
-            Linux:
+            Update through your package manager. On Arch Linux:
           </p>
           <code class="block rounded-md bg-muted px-2 py-1 font-mono text-xs">{AUR_COMMAND}</code>
           <div class="flex flex-wrap items-center gap-2">
             <Button variant="outline" onclick={handleViewAur}>
               <ExternalLink aria-hidden="true" class="size-4" />
               View on AUR
+            </Button>
+            <Button variant="outline" onclick={handleCheck}>Check again</Button>
+          </div>
+        {:else}
+          <p class="text-sm text-muted-foreground">
+            This build of Spendo can’t update itself. Download the new release instead.
+          </p>
+          <div class="flex flex-wrap items-center gap-2">
+            <Button variant="outline" onclick={handleViewRelease}>
+              <ExternalLink aria-hidden="true" class="size-4" />
+              View release
             </Button>
             <Button variant="outline" onclick={handleCheck}>Check again</Button>
           </div>
@@ -93,5 +116,16 @@
         <Button variant="outline" onclick={handleRetry}>Try again</Button>
       {/if}
     </div>
+    <SettingSelectRow
+      class="w-full border-t pt-4"
+      label="Check automatically"
+      description="After startup, then once a day; nothing installs without you"
+    >
+      <Switch
+        checked={appSettings.value.autoUpdateCheck}
+        onCheckedChange={(v) => saveSettings({ autoUpdateCheck: v })}
+        aria-label="Check for updates automatically"
+      />
+    </SettingSelectRow>
   </Card.Content>
 </Card.Root>

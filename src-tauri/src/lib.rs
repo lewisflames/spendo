@@ -42,6 +42,7 @@ mod transit;
 mod tree;
 mod undo;
 mod units;
+mod updates;
 mod utils;
 #[cfg(test)]
 mod visibility_tests;
@@ -297,6 +298,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             export::export_realized_gains_csv,
             search::search_global,
             logging::open_logs_folder,
+            updates::fetch_install_kind,
         ])
         // Counts and ids are far below 2^53; they already cross IPC as numbers.
         .dangerously_cast_bigints_to_number()

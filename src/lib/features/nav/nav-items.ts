@@ -6,6 +6,7 @@ import {
   Briefcase,
   ChartColumnStacked,
   CalendarClock,
+  CircleArrowUp,
   HandCoins,
   Landmark,
   LayoutDashboard,
@@ -198,3 +199,13 @@ export const NAV_GROUPS: NavGroup[] = [
     ]
   }
 ];
+
+/** Sidebar footer entry while a newer release is available (`updateNavEntry`
+ * in `$lib/stores/nav.svelte.ts`): it opens the About page's Updates card. */
+export const UPDATE_NAV_ITEM = {
+  id: 'update-available',
+  label: 'Update available',
+  icon: CircleArrowUp,
+  href: '/about',
+  hash: '#updates'
+} as const satisfies { id: string; label: string; icon: Component; href: Pathname; hash: string };

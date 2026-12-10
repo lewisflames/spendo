@@ -32,9 +32,9 @@
     exportTransactionsCsvViaDialog,
     openCsvImport
   } from '$lib/features/book/import-export-actions';
-  import { NAV_GROUPS } from '$lib/features/nav/nav-items';
+  import { NAV_GROUPS, UPDATE_NAV_ITEM } from '$lib/features/nav/nav-items';
   import { activeBookPath, dbSession } from '$lib/stores/db.svelte';
-  import { navBadges } from '$lib/stores/nav.svelte';
+  import { navBadges, updateNavEntry } from '$lib/stores/nav.svelte';
   import { keyboardShortcutsDialog } from '$lib/stores/ui.svelte';
   import { bookDisplayName, bookFolder } from '$lib/utils/book';
   import { plural } from '$lib/utils/format.svelte';
@@ -51,6 +51,8 @@
     const count = plural(session.summary.totalTransactions, 'transaction');
     return currency ? `${currency} · ${count}` : count;
   });
+
+  const updateEntry = $derived(updateNavEntry());
 
   // Resolve active state and badge counts once per render pass.
   const groups = $derived(
@@ -132,6 +134,28 @@
   </Sidebar.Content>
   <Sidebar.Footer class="pr-0">
     <Sidebar.Menu>
+      {#if updateEntry}
+        <Sidebar.MenuItem>
+          <Sidebar.MenuButton
+            size="sm"
+            class="text-muted-foreground"
+            tooltipContent={`${UPDATE_NAV_ITEM.label} · version ${updateEntry.version}`}
+          >
+            {#snippet child({ props })}
+              <!-- eslint-disable svelte/no-navigation-without-resolve -- resolved, plus the card's hash -->
+              <a
+                href={`${resolve(UPDATE_NAV_ITEM.href)}${UPDATE_NAV_ITEM.hash}`}
+                aria-label={UPDATE_NAV_ITEM.label}
+                {...props}
+              >
+                <UPDATE_NAV_ITEM.icon aria-hidden="true" />
+                <span class="group-data-[collapsible=icon]:hidden">{UPDATE_NAV_ITEM.label}</span>
+              </a>
+              <!-- eslint-enable svelte/no-navigation-without-resolve -->
+            {/snippet}
+          </Sidebar.MenuButton>
+        </Sidebar.MenuItem>
+      {/if}
       <Sidebar.MenuItem>
         <DropdownMenu.Root>
           <DropdownMenu.Trigger>
