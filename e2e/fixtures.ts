@@ -11,13 +11,15 @@ export type BackendMocks = { [K in keyof CommandResults]?: CommandResults[K] };
 
 /** Answers every session needs: the layout checks the book file on focus,
  * looks for sync conflict copies next to it, reads its `.stignore` and, in
- * the desktop shell, takes a book another launch handed over. */
+ * the desktop shell, takes a book another launch handed over and asks how
+ * this install updates. */
 const DEFAULT_MOCKS: BackendMocks = {
   reload_changed_book: null,
   list_sync_conflicts: [],
   check_journal_ignore: null,
   fetch_book_holder: null,
-  take_pending_book_open: null
+  take_pending_book_open: null,
+  fetch_install_kind: 'selfUpdate'
 };
 
 /**

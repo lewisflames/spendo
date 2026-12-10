@@ -26,6 +26,7 @@
   } from '$lib/stores/db.svelte';
   import { NAV_CHORD_TARGETS } from '$lib/features/nav/nav-items';
   import { refreshNav } from '$lib/stores/nav.svelte';
+  import { startAutoUpdateChecks } from '$lib/stores/updates.svelte';
   import { autoPostForBook } from '$lib/features/schedules/auto-post';
   import {
     listenForOpenRequests,
@@ -124,6 +125,13 @@
       disposed = true;
       unlisten?.();
     };
+  });
+
+  // Look for a new release a short while after startup, then once a day,
+  // unless turned off on the About page; an update only shows in the sidebar.
+  $effect(() => {
+    if (!isTauri() || !appSettings.value.autoUpdateCheck) return;
+    return startAutoUpdateChecks();
   });
 
   // Another device may have replaced the book file (synced folder): check on

@@ -217,6 +217,8 @@ export const commands = {
 	 *  opener runs in Rust, so no capability scope is needed for the path.
 	 */
 	openLogsFolder: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_logs_folder", undefined, options),
+	/**  How this install gets new releases (see [`InstallKind`]). */
+	fetchInstallKind: (options?: InvokeOptions) => __TAURI_INVOKE<InstallKind>("fetch_install_kind", undefined, options),
 };
 
 /* Types */
@@ -960,6 +962,24 @@ export type ImportRuleInput = {
 	pattern: string,
 	accountGuid: string,
 };
+
+/**  Who replaces this install's files with a new release. */
+export type InstallKind = 
+/**
+ *  The updater can: the macOS app bundle, a running AppImage, or a
+ *  Windows installer.
+ */
+"selfUpdate" | 
+/**
+ *  A system package (deb or rpm, such as the AUR's `spendo-bin`) owns the
+ *  files, so updates come through the package manager.
+ */
+"packageManager" | 
+/**
+ *  Nothing to update through: a development or `--no-bundle` build, or an
+ *  AppImage that was extracted and runs without its runtime.
+ */
+"unbundled";
 
 export type JournalIgnoreWarning = {
 	/**  The `.stignore` that lets the journal sync. */

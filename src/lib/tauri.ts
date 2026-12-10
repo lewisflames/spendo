@@ -110,6 +110,7 @@ export const {
   exportAttachment,
   openAttachment,
   openLogsFolder,
+  fetchInstallKind,
   fetchReconcileInfo,
   reopenLastReconciliation,
   fetchReconcileSummaries,

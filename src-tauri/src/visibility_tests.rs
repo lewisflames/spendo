@@ -153,6 +153,7 @@ const NOT_CURRENT_STATE: &[&str] = &[
     "save_allocation_targets",
     "set_dividend_links",
     "open_logs_folder",
+    "fetch_install_kind",
 ];
 
 /// Snapshots a today-dated row can't move, though a future one would:

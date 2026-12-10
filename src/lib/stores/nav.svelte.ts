@@ -1,4 +1,5 @@
 import { fetchNavBadges, type NavBadges } from '$lib/tauri';
+import { updates } from './updates.svelte';
 
 export const navBadges = $state<{ value: NavBadges }>({
   value: { dueSchedules: 0, unclearedTransactions: 0 }
@@ -29,4 +30,11 @@ export async function refreshNav(): Promise<void> {
 export function resetNav(): void {
   requestSeq += 1;
   navBadges.value = { dueSchedules: 0, unclearedTransactions: 0 };
+}
+
+/** The sidebar's "Update available" entry: the newer version a check found,
+ * or `null` to hide it. Reactive (reads the updates store). */
+export function updateNavEntry(): { version: string } | null {
+  const { status, version } = updates.value;
+  return status === 'available' && version ? { version } : null;
 }
