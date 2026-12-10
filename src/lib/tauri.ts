@@ -58,6 +58,7 @@ export const {
   fetchNetWorthTrend,
   fetchActiveBook,
   bookFilesExist,
+  takePendingBookOpen,
   openBook,
   createBookAt,
   saveBookAs,

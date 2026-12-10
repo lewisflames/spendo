@@ -3,6 +3,7 @@ import { resolve } from '$app/paths';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { basename } from '@tauri-apps/api/path';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { toast } from '$lib/components/ui/sonner';
 import {
   activeBookPath,
@@ -24,6 +25,7 @@ import {
   restoreBackup,
   saveBookAs,
   takeOverBook,
+  takePendingBookOpen,
   type DataSummary
 } from '$lib/tauri';
 import { ensureSpendoExtension } from '$lib/utils/book';
@@ -97,6 +99,31 @@ async function openBookAtPath(path: string): Promise<boolean> {
   } finally {
     switching = false;
   }
+}
+
+/** Sent by `launch.rs` when another launch handed over a book to open. */
+const BOOK_OPEN_REQUESTED = 'book-open-requested';
+
+/**
+ * Open the book another launch asked for (`spendo <file>` while Spendo is
+ * already running hands its arguments to this window), unless it is the open
+ * one already. Goes through `openBookAt`, so unsaved edits are asked about.
+ */
+export async function openRequestedBook(): Promise<boolean> {
+  let path: string | null;
+  try {
+    path = await takePendingBookOpen();
+  } catch (e: unknown) {
+    toast.error(errMsg(e, 'We couldn’t open that book'));
+    return false;
+  }
+  if (!path || path === activeBookPath.value) return false;
+  return openBookAt(path);
+}
+
+/** Open each book another launch hands over (see `openRequestedBook`). */
+export function listenForOpenRequests(): Promise<UnlistenFn> {
+  return listen(BOOK_OPEN_REQUESTED, () => void openRequestedBook());
 }
 
 export async function openBookViaDialog(): Promise<boolean> {

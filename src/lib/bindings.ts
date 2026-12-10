@@ -20,6 +20,8 @@ export const commands = {
 	 *  so missing ones can be shown as such instead of failing on click.
 	 */
 	bookFilesExist: (paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<boolean[]>("book_files_exist", { paths }, options),
+	/**  Take the book a launch asked to open, if any (`null` otherwise). */
+	takePendingBookOpen: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("take_pending_book_open", undefined, options),
 	openBook: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<OpenedBook>("open_book", { path }, options),
 	createBookAt: (path: string, currency: string, options?: InvokeOptions) => __TAURI_INVOKE<OpenedBook>("create_book_at", { path, currency }, options),
 	saveBookAs: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<OpenedBook>("save_book_as", { path }, options),

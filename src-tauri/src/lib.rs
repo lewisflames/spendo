@@ -14,6 +14,7 @@ mod fx;
 mod home;
 mod import_rules;
 mod init;
+mod launch;
 mod logging;
 mod lots;
 mod migrations;
@@ -49,7 +50,13 @@ use tauri::Manager;
 
 pub fn run() {
     let builder = specta_builder();
-    tauri::Builder::default()
+    let mut app = tauri::Builder::default();
+    // Dev builds skip it: `tauri:dev` shares the identifier with an installed
+    // Spendo (or another checkout's dev run) and would hand over to it and quit.
+    if !cfg!(debug_assertions) {
+        app = app.plugin(launch::single_instance_plugin());
+    }
+    app.manage(launch::PendingOpen::default())
         .plugin(logging::plugin())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -151,6 +158,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             home::fetch_net_worth_trend,
             books::fetch_active_book,
             books::book_files_exist,
+            launch::take_pending_book_open,
             books::open_book,
             books::create_book_at,
             books::save_book_as,
