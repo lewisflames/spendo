@@ -6,7 +6,7 @@ A local-first personal finance app for macOS and Linux. Your money lives in a si
 
 - Accounts, transactions and split entries
 - Yearly budgets, profit and loss, and a balance sheet
-- Investment portfolio with prices from Yahoo Finance
+- Investment portfolio with prices from Yahoo Finance, or entered by hand
 - Statement reconciliation and scheduled transactions
 - Import bank CSV statements, with rules that pick categories
 - Automatic daily backups, plus a safety snapshot before every import or reset
