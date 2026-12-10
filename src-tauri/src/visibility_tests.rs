@@ -76,6 +76,7 @@ const INCLUDES_FUTURE: &[&str] = &["export_transactions_csv"];
 const NOT_CURRENT_STATE: &[&str] = &[
     "fetch_active_book",
     "book_files_exist",
+    "take_pending_book_open",
     "open_book",
     "create_book_at",
     "save_book_as",
