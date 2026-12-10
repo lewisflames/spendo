@@ -426,7 +426,7 @@ fn build_filter_conditions(
     param_offset: usize,
 ) -> Result<sql::WhereBuilder, AppError> {
     let mut w = sql::WhereBuilder::new(param_offset);
-    w.push_raw(utils::VISIBLE_TX_FILTER);
+    w.visible();
 
     if let Some(ref f) = filters {
         let from = utils::validate_optional_iso_date(f.date_from.as_deref())?;

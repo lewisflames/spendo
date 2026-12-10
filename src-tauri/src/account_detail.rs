@@ -165,20 +165,17 @@ fn load_account_header(conn: &Connection, guid: &str) -> Result<AccountHeader, A
     .ok_or_else(|| AppError::NotFound(format!("Account not found: {}", guid)))
 }
 
-/// Shared transaction-filter WHERE builder for this module's queries. All
-/// queries here alias `transactions` as `t`; date/search semantics come from
-/// `sql::push_tx_date_search`.
+/// Shared transaction-filter WHERE builder for this module's queries, always
+/// inside the visibility window. All queries here alias `transactions` as `t`;
+/// date/search semantics come from `sql::push_tx_date_search`.
 fn filter_clauses(
     date_from: Option<&str>,
     date_to: Option<&str>,
     search: Option<&str>,
     param_offset: usize,
-    include_baseline: bool,
 ) -> Result<sql::WhereBuilder, AppError> {
     let mut w = sql::WhereBuilder::new(param_offset);
-    if include_baseline {
-        w.push_raw(utils::VISIBLE_TX_FILTER);
-    }
+    w.visible();
     let from = utils::validate_optional_iso_date(date_from)?;
     let to = utils::validate_optional_iso_date(date_to)?;
     sql::push_tx_date_search(&mut w, from.as_deref(), to.as_deref(), search);
@@ -199,8 +196,7 @@ fn compute_summary(
     let in_list = sql::in_clause(sub_guids.len());
     let sub_params = sql::string_param_refs(sub_guids);
 
-    let w = filter_clauses(None, None, search, sub_guids.len(), false)?;
-    let sum_extra_sql = w.and_clause("AND");
+    let w = filter_clauses(None, None, search, sub_guids.len())?;
 
     let summary_sql = format!(
         "SELECT t.guid, c.mnemonic, a.account_type, SUM({}) as effect
@@ -210,12 +206,10 @@ fn compute_summary(
          JOIN commodities c ON c.guid = a.commodity_guid
          WHERE s.account_guid IN ({})
          AND {}
-         {}
          GROUP BY t.guid, c.mnemonic, a.account_type",
         utils::signed_amount_expr(VALUE_UNITS, "a.account_type"),
         in_list,
-        utils::VISIBLE_TX_FILTER,
-        sum_extra_sql
+        w.joined()
     );
 
     let mut summary_stmt = conn.prepare(&summary_sql)?;
@@ -400,7 +394,6 @@ fn count_subtree_transactions(
         query.date_to,
         query.search,
         sub_guids.len(),
-        true,
     )?;
     let count_sql = format!(
         "SELECT COUNT(DISTINCT t.guid) as cnt
@@ -434,7 +427,7 @@ fn fetch_tx_effects(
     sub_guids: &[String],
     query: &TxQuery<'_>,
 ) -> Result<Vec<TxEffect>, AppError> {
-    let w = filter_clauses(query.date_from, query.date_to, query.search, 1, true)?;
+    let w = filter_clauses(query.date_from, query.date_to, query.search, 1)?;
 
     let grouped_balance = utils::signed_amount_expr("t.raw_amount", "t.account_type");
 
