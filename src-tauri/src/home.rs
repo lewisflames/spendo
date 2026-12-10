@@ -160,7 +160,9 @@ struct Position {
 /// balance trend, each point is valued as of its own date: cash at that
 /// date's FX rates and holdings at that date's prices, so the last point
 /// matches the summary's net worth.
-fn fetch_net_worth_trend_inner(conn: &Connection) -> Result<Vec<NetWorthPoint>, AppError> {
+pub(crate) fn fetch_net_worth_trend_inner(
+    conn: &Connection,
+) -> Result<Vec<NetWorthPoint>, AppError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT substr(t.post_date, 1, 7) as ym, c.guid, c.mnemonic,
                 COALESCE(SUM(CASE WHEN a.account_type IN ({cash}) THEN {raw} ELSE 0 END), 0),

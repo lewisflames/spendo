@@ -106,14 +106,14 @@ pub struct AccountDetailResult {
 /// Ledger query parameters shared by the count and page queries. Balance
 /// views (header, summary, children, pie) always reflect current state; the
 /// transaction ledger keeps its own `date_from`/`date_to` filters.
-struct TxQuery<'a> {
-    page: i64,
-    page_size: i64,
-    date_from: Option<&'a str>,
-    date_to: Option<&'a str>,
-    search: Option<&'a str>,
-    sort_by: Option<TxSortKey>,
-    sort_dir: Option<SortDir>,
+pub(crate) struct TxQuery<'a> {
+    pub(crate) page: i64,
+    pub(crate) page_size: i64,
+    pub(crate) date_from: Option<&'a str>,
+    pub(crate) date_to: Option<&'a str>,
+    pub(crate) search: Option<&'a str>,
+    pub(crate) sort_by: Option<TxSortKey>,
+    pub(crate) sort_dir: Option<SortDir>,
 }
 
 /// Grouped per-transaction effects keyed by GUID: `(post_date, description,
@@ -261,7 +261,7 @@ fn compute_summary(
     })
 }
 
-fn fetch_account_detail_inner(
+pub(crate) fn fetch_account_detail_inner(
     conn: &Connection,
     guid: &str,
     query: TxQuery<'_>,
@@ -852,7 +852,7 @@ fn subtree_deltas_by_day(
 /// the net worth trend approach in `home.rs`: all-time daily deltas are
 /// accumulated per currency; share quantities are valued at the latest cached
 /// prices and cash currencies converted with historical FX rates.
-fn fetch_account_balance_trend_inner(
+pub(crate) fn fetch_account_balance_trend_inner(
     conn: &Connection,
     guid: &str,
 ) -> Result<Vec<AccountBalancePoint>, AppError> {

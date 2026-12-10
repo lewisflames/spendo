@@ -138,7 +138,7 @@ pub(crate) fn payee_name(conn: &Connection, guid: &str) -> Result<Option<String>
 
 /// Every payee, most used first. Counts and dates honor the visibility window
 /// like the transaction list the counts link to.
-fn fetch_payees_inner(conn: &Connection) -> Result<Vec<PayeeSummary>, AppError> {
+pub(crate) fn fetch_payees_inner(conn: &Connection) -> Result<Vec<PayeeSummary>, AppError> {
     let sql = format!(
         "SELECT p.guid, p.name, COUNT(t.guid), MAX(t.post_date)
          FROM payees p

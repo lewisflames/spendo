@@ -74,7 +74,9 @@ fn price_for(amount: f64, quantity: f64) -> f64 {
     }
 }
 
-fn fetch_export_transactions_inner(conn: &Connection) -> Result<Vec<ExportSplitRow>, AppError> {
+pub(crate) fn fetch_export_transactions_inner(
+    conn: &Connection,
+) -> Result<Vec<ExportSplitRow>, AppError> {
     let metas = tree::load_account_metas(conn)?;
     let mut path_cache: HashMap<String, String> = HashMap::new();
     for guid in metas.keys() {

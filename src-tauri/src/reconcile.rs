@@ -484,7 +484,7 @@ fn attach_counter_accounts(
     Ok(())
 }
 
-fn fetch_reconcile_info_inner(
+pub(crate) fn fetch_reconcile_info_inner(
     conn: &Connection,
     account_guid: &str,
     statement_date: &str,
@@ -706,7 +706,7 @@ fn reopen_last_reconciliation_inner(
     })
 }
 
-fn fetch_reconcile_summaries_inner(
+pub(crate) fn fetch_reconcile_summaries_inner(
     conn: &Connection,
 ) -> Result<Vec<ReconcileAccountSummary>, AppError> {
     let signed = utils::signed_amount_expr(VALUE_UNITS, "a.account_type");

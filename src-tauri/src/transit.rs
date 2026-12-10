@@ -62,7 +62,7 @@ fn unmatched(legs: Vec<Leg>, window: i64) -> Vec<Leg> {
     open
 }
 
-fn fetch_transit_check_inner(
+pub(crate) fn fetch_transit_check_inner(
     conn: &Connection,
     today: NaiveDate,
 ) -> Result<TransitCheck, AppError> {

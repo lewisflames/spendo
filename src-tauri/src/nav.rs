@@ -17,7 +17,7 @@ pub struct NavBadges {
     pub uncleared_transactions: i64,
 }
 
-fn nav_badges_inner(conn: &Connection) -> Result<NavBadges, AppError> {
+pub(crate) fn nav_badges_inner(conn: &Connection) -> Result<NavBadges, AppError> {
     let due_schedules: i64 = conn.query_row(
         "SELECT COUNT(*) FROM recurring_schedules
              WHERE active = 1 AND next_due_date IS NOT NULL

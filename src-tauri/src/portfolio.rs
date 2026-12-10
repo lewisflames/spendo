@@ -1671,7 +1671,7 @@ fn fetch_holding_transactions(
     })
 }
 
-fn fetch_holding_detail_inner(
+pub(crate) fn fetch_holding_detail_inner(
     conn: &Connection,
     commodity_guid: &str,
     page: i64,

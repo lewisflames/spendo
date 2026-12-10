@@ -204,7 +204,7 @@ fn search_budgets_inner(
     Ok(rows)
 }
 
-fn search_global_inner(
+pub(crate) fn search_global_inner(
     conn: &Connection,
     query: &str,
     limit_per_group: Option<i64>,
