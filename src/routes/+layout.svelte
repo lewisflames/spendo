@@ -279,7 +279,7 @@
               {#if bookHolder.value}
                 <BookHolderBanner holder={bookHolder.value} />
               {:else}
-                <ReadOnlyBanner />
+                <ReadOnlyBanner minWriterVersion={dbSession.value.summary.minWriterVersion} />
               {/if}
             {/if}
             {#if shownConflicts.length > 0 && page.url.pathname !== '/sync-conflict'}

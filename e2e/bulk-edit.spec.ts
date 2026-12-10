@@ -61,7 +61,8 @@ const LEDGER: BackendMocks = {
       earliestDate: '2024-01-01',
       latestDate: '2024-01-03',
       netWorth: 0,
-      readOnly: false
+      readOnly: false,
+      minWriterVersion: null
     }
   },
   fetch_nav_badges: { dueSchedules: 0, unclearedTransactions: 0 },

@@ -370,7 +370,8 @@ where
 
 const SCHEMA: &str = "
 -- Core tables are STRICT with foreign keys between them (schema version 3);
--- split amounts are integer units (version 4).
+-- split amounts are integer units (version 4); `book_meta` holds the
+-- compatibility minimums (version 5).
 -- Account deletion stays guarded in `accounts_mut.rs`; the FKs back it up.
 CREATE TABLE IF NOT EXISTS commodities (
 	guid TEXT PRIMARY KEY,
@@ -604,6 +605,14 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	key TEXT PRIMARY KEY,
 	value TEXT NOT NULL
 );
+
+-- The oldest schema versions that can still read and write this book
+-- (`min_reader_version`, `min_writer_version`; version 5), from what each
+-- migration declares it breaks (`migrations::Breaks`).
+CREATE TABLE IF NOT EXISTS book_meta (
+	key TEXT PRIMARY KEY,
+	value INTEGER NOT NULL
+) STRICT;
 ";
 
 /// Refusal for any write on a read-only book.
@@ -997,6 +1006,7 @@ mod tests {
             "allocation_targets",
             "app_settings",
             "attachments",
+            "book_meta",
             "budgets",
             "commodities",
             "payees",

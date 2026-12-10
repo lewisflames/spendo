@@ -19,8 +19,12 @@ pub struct DataSummary {
     pub earliest_date: Option<String>,
     pub latest_date: Option<String>,
     pub net_worth: f64,
-    /// Opened read-only (saved by a newer Spendo): every write is refused.
+    /// Opened read-only (saved by a newer Spendo, or held by another
+    /// device): every write is refused.
     pub read_only: bool,
+    /// Saved by a newer Spendo that this one can't write: the book format
+    /// (schema version) needed to edit it. `None` for any other book.
+    pub min_writer_version: Option<i32>,
 }
 
 #[derive(serde::Serialize, specta::Type)]
@@ -122,6 +126,10 @@ pub fn get_summary(conn: &Connection) -> Result<DataSummary, AppError> {
         latest_date,
         net_worth,
         read_only: conn.is_readonly(rusqlite::MAIN_DB)?,
+        min_writer_version: match crate::migrations::book_access(conn)? {
+            crate::migrations::BookAccess::ReadOnly { min_writer } => Some(min_writer),
+            _ => None,
+        },
     })
 }
 

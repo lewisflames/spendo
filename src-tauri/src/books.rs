@@ -5,7 +5,7 @@ use tauri::State;
 
 use crate::db::{self, AppState};
 use crate::home::{get_summary, HomeDataResult, OpenedBook};
-use crate::migrations;
+use crate::migrations::{self, BookAccess};
 use crate::presence::{Access, BookHolder, Claim, Presence};
 
 #[derive(Debug, serde::Serialize, specta::Type)]
@@ -62,10 +62,13 @@ pub(crate) fn open_book_inner(
 }
 
 /// Connect to a Spendo book file as the active book. One saved by a newer
-/// Spendo (schema version above ours) opens read-only and is left exactly as
-/// it is, and so does one another device holds (`presence`; `claim` says how
-/// its markers count). Any other is migrated to the current schema (with a
-/// safety snapshot when `app_data_dir` is given), stamped, and gets any
+/// Spendo (schema version above ours) is never migrated: it is refused when
+/// its `book_meta` says this version can't read it, and opens read-only and
+/// left exactly as it is when this version can't write it
+/// (`migrations::book_access`). So does one another device holds
+/// (`presence`; `claim` says how its markers count). Any other is migrated to
+/// the current schema (with a safety snapshot when `app_data_dir` is given;
+/// a newer one this version can write stays as it is), stamped, and gets any
 /// missing canonical root accounts. The returned `Access` goes to
 /// `Presence::adopt` once the connection is active.
 ///
@@ -78,19 +81,37 @@ fn connect_book(
     claim: Claim,
 ) -> Result<(rusqlite::Connection, Access), AppError> {
     let open_err = |e: rusqlite::Error| AppError::Io(format!("Failed to open book: {}", e));
-    let (version, presence_on) = {
+    let (version, book_access, presence_on) = {
         let probe = db::connect_read_only(path).map_err(open_err)?;
         let version = migrations::schema_version(&probe).map_err(open_err)?;
-        (version, crate::settings::device_presence_enabled(&probe)?)
+        let book_access = migrations::book_access(&probe).map_err(open_err)?;
+        (
+            version,
+            book_access,
+            crate::settings::device_presence_enabled(&probe)?,
+        )
     };
-    if version > migrations::CURRENT_VERSION {
-        let conn = db::connect_book_read_only(path).map_err(open_err)?;
-        log::info!(
-            "opened {} read-only: schema v{version} is newer than v{}",
-            path.display(),
-            migrations::CURRENT_VERSION
-        );
-        return Ok((conn, Access::Untracked));
+    match book_access {
+        BookAccess::ReadWrite => {}
+        BookAccess::ReadOnly { min_writer } => {
+            let conn = db::connect_book_read_only(path).map_err(open_err)?;
+            log::info!(
+                "opened {} read-only: schema v{version} needs v{min_writer} to write, this is v{}",
+                path.display(),
+                migrations::CURRENT_VERSION
+            );
+            return Ok((conn, Access::Untracked));
+        }
+        BookAccess::Refused { min_reader } => {
+            log::info!(
+                "refused {}: schema v{version} needs v{min_reader} to read, this is v{}",
+                path.display(),
+                migrations::CURRENT_VERSION
+            );
+            return Err(AppError::Validation(migrations::unreadable_message(
+                min_reader,
+            )));
+        }
     }
     let access = presence.decide(path, presence_on, claim);
     if matches!(access, Access::Elsewhere(_)) {
@@ -634,12 +655,18 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// A current book file re-stamped as saved by a newer Spendo.
-    fn newer_book(path: &Path) {
+    /// A current book file re-stamped as saved by a newer Spendo whose
+    /// `book_meta` asks for `(min reader, min writer)`.
+    fn newer_book(path: &Path, (reader, writer): (i32, i32)) {
         let conn = create_book_at_inner(path, "EUR").unwrap();
         conn.execute(
             "INSERT INTO transactions (guid, post_date, description) VALUES ('t1', '2024-01-02', 'Coffee')",
             [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE book_meta SET value = CASE key WHEN 'min_reader_version' THEN ?1 ELSE ?2 END",
+            [reader, writer],
         )
         .unwrap();
         conn.pragma_update(None, "user_version", migrations::CURRENT_VERSION + 1)
@@ -651,13 +678,15 @@ mod tests {
         let dir = tmp_dir("newer");
         let app = dir.join("app");
         let path = dir.join("newer.spendo");
-        newer_book(&path);
+        let next = migrations::CURRENT_VERSION + 1;
+        newer_book(&path, (migrations::MIN_READER_VERSION, next));
         let before = std::fs::read(&path).unwrap();
 
         let conn = open_book_inner(&path, &app, &presence(), Claim::Open)
             .unwrap()
             .0;
         assert!(get_summary(&conn).unwrap().read_only);
+        assert_eq!(get_summary(&conn).unwrap().min_writer_version, Some(next));
         assert_eq!(get_summary(&conn).unwrap().total_transactions, 1);
 
         // SQLite refuses writes of any kind, typed as `readOnly`.
@@ -704,6 +733,59 @@ mod tests {
             migrations::schema_version(&fresh).unwrap(),
             migrations::CURRENT_VERSION + 1
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn newer_books_with_only_additive_changes_open_writable() {
+        let dir = tmp_dir("newer-compatible");
+        let app = dir.join("app");
+        let path = dir.join("newer.spendo");
+        newer_book(
+            &path,
+            (migrations::MIN_READER_VERSION, migrations::CURRENT_VERSION),
+        );
+
+        let (conn, access) = open_book_inner(&path, &app, &presence(), Claim::Open).unwrap();
+        // Tracked like any writable book, unlike a read-only newer one.
+        assert!(matches!(access, Access::Holding { .. }), "{access:?}");
+        let summary = get_summary(&conn).unwrap();
+        assert!(!summary.read_only);
+        assert_eq!(summary.min_writer_version, None);
+        conn.execute(
+            "INSERT INTO transactions (guid, post_date, description) VALUES ('t2', '2024-01-03', 'Tea')",
+            [],
+        )
+        .unwrap();
+        // Never migrated, snapshotted or re-stamped down to our version.
+        assert_eq!(
+            migrations::schema_version(&conn).unwrap(),
+            migrations::CURRENT_VERSION + 1
+        );
+        assert_eq!(
+            migrations::stored_minimums(&conn).unwrap(),
+            Some((migrations::MIN_READER_VERSION, migrations::CURRENT_VERSION))
+        );
+        assert!(!app.join("backups").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn newer_books_this_version_cannot_read_are_refused() {
+        let dir = tmp_dir("newer-unreadable");
+        let path = dir.join("newer.spendo");
+        let next = migrations::CURRENT_VERSION + 1;
+        newer_book(&path, (next, next));
+        let before = std::fs::read(&path).unwrap();
+
+        let err = open_book_inner(&path, &dir.join("app"), &presence(), Claim::Open).unwrap_err();
+        assert_eq!(err.kind(), "validation");
+        assert!(
+            err.to_string()
+                .contains(&format!("needs book format {next} or later")),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -7,7 +7,8 @@ const summary = (readOnly: boolean) => ({
   earliestDate: null,
   latestDate: null,
   netWorth: 0,
-  readOnly
+  readOnly,
+  minWriterVersion: null
 });
 
 const BOOK: BackendMocks = {
