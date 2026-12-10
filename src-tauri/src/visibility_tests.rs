@@ -237,13 +237,15 @@ fn book(year: i32) -> Connection {
     conn.execute_batch(
         "INSERT INTO commodities (guid, mnemonic, namespace, fullname) VALUES
            ('c-eur', 'EUR', 'CURRENCY', NULL),
-           ('aapl', 'AAPL', 'NASDAQ', 'Apple Inc');
+           ('aapl', 'AAPL', 'NASDAQ', 'Apple Inc'),
+           ('msft', 'MSFT', 'NASDAQ', 'Microsoft Corp');
          INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid) VALUES
            ('root', 'Root', 'ROOT', NULL, 0, 'c-eur'),
            ('checking', 'Checking', 'BANK', 'root', 0, 'c-eur'),
            ('card', 'Card', 'CREDIT', 'root', 0, 'c-eur'),
            ('transit', 'Transfers', 'ASSET', 'root', 0, 'c-eur'),
            ('broker', 'Brokerage', 'STOCK', 'root', 0, 'aapl'),
+           ('broker-msft', 'Brokerage MSFT', 'STOCK', 'root', 0, 'msft'),
            ('equity', 'Opening', 'EQUITY', 'root', 0, 'c-eur'),
            ('salary', 'Salary', 'INCOME', 'root', 0, 'c-eur'),
            ('divinc', 'Dividends', 'INCOME', 'root', 0, 'c-eur'),
@@ -400,6 +402,16 @@ fn add_probes(c: &Connection, date: &str) {
             ("fees", 300, None),
             ("checking", -24_300, None),
         ],
+    );
+    // MSFT has no price and no earlier trade: only this makes it a holding.
+    tx(
+        c,
+        "probe-msft",
+        date,
+        "Visibility probe first MSFT",
+        None,
+        &[],
+        &[("broker-msft", 5_000, Some(1)), ("checking", -5_000, None)],
     );
     tx(
         c,
@@ -664,10 +676,12 @@ fn snapshots(c: &Connection, p: &Probe) -> Vec<(String, String)> {
         "fetch_realized_gains",
         json("gains", portfolio::realized_gains_inner(c, p.year)),
     );
-    add(
-        "search_global",
-        json("search", search::search_global_inner(c, "probe", None)),
-    );
+    for term in ["probe", "MSFT"] {
+        add(
+            &format!("search_global {term}"),
+            json(term, search::search_global_inner(c, term, None)),
+        );
+    }
     out
 }
 
@@ -803,7 +817,7 @@ fn transactions_export_keeps_future_rows() {
     add_probes(&conn, &probe.date);
     let rows = export::fetch_export_transactions_inner(&conn).unwrap();
     let future: Vec<_> = rows.iter().filter(|r| r.post_date == probe.date).collect();
-    assert_eq!(future.len(), 17, "every probe split is exported");
+    assert_eq!(future.len(), 19, "every probe split is exported");
 }
 
 /// Without a currency on the root, the report currency is the one with the
