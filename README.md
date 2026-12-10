@@ -55,6 +55,8 @@ chmod +x Spendo_*_amd64.AppImage && ./Spendo_*_amd64.AppImage
 
 **Arch Linux:** install [`spendo-bin`](https://aur.archlinux.org/packages/spendo-bin) from the AUR (`yay -S spendo-bin`) and update it with your AUR helper.
 
+Spendo asks GitHub for a newer release shortly after it starts and then once a day, and shows **Update available** in the sidebar when there is one. It never installs anything by itself, and **About → Updates** turns the check off.
+
 ## Getting started
 
 1. Create a new book or open an existing `.spendo` file from the welcome screen. With the Mac app or the AUR package you can also double-click a `.spendo` file in Finder or your file manager.
