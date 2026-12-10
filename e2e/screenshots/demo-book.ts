@@ -978,6 +978,7 @@ export const DEMO_BOOK: DemoBook = {
   fetch_book_holder: null,
   list_sync_conflicts: [],
   check_journal_ignore: null,
+  take_pending_book_open: null,
   fetch_home_data: {
     hasData: true,
     summary: {

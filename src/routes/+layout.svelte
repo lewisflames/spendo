@@ -3,6 +3,7 @@
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import { untrack } from 'svelte';
+  import { isTauri } from '@tauri-apps/api/core';
   import { MediaQuery } from 'svelte/reactivity';
   import * as Sidebar from '$lib/components/ui/sidebar/index.js';
   import { AppSidebar } from '$lib/components/layout/app-sidebar';
@@ -26,7 +27,11 @@
   import { NAV_CHORD_TARGETS } from '$lib/features/nav/nav-items';
   import { refreshNav } from '$lib/stores/nav.svelte';
   import { autoPostForBook } from '$lib/features/schedules/auto-post';
-  import { reloadBookIfChanged } from '$lib/features/book/book-actions';
+  import {
+    listenForOpenRequests,
+    openRequestedBook,
+    reloadBookIfChanged
+  } from '$lib/features/book/book-actions';
   import { undoLastChange } from '$lib/features/undo/undo-actions';
   import { onBookChanged } from '$lib/tauri';
   import { TitleBar } from '$lib/components/layout/title-bar';
@@ -92,10 +97,33 @@
   // bootstrap flag, so a later navigation retries; pages that need the
   // session surface their own errors. The path loads afterwards: setting the
   // session bumps its sequence, which would discard a path fetched in parallel.
+  // A book another launch asked to open waits until then, so it doesn't race
+  // the bootstrap.
   $effect(() => {
     ensureDbSessionLoaded()
       .catch(() => {})
-      .then(() => loadActiveBook());
+      .then(() => loadActiveBook())
+      .then(() => {
+        if (isTauri()) void openRequestedBook();
+      });
+  });
+
+  // Launching Spendo again hands over to this window (single instance), with
+  // the book it was given, if any.
+  $effect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    listenForOpenRequests()
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   });
 
   // Another device may have replaced the book file (synced folder): check on
