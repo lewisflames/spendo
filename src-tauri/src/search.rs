@@ -145,9 +145,9 @@ fn search_holdings_inner(
     limit: i64,
 ) -> Result<Vec<SearchHolding>, AppError> {
     // Mirror the portfolio universe: non-currency commodities that either
-    // have investment splits or at least one stored price (sold-out /
+    // have visible investment splits or at least one stored price (sold-out /
     // watch-only rows stay reachable, anything else has no detail page).
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT c.guid, c.mnemonic, c.fullname, c.namespace
              FROM commodities c
              WHERE c.namespace != 'CURRENCY'
@@ -156,12 +156,14 @@ fn search_holdings_inner(
                     OR c.fullname LIKE '%' || ?1 || '%' ESCAPE '\\')
                AND (EXISTS (SELECT 1 FROM accounts a
                             JOIN splits s ON s.account_guid = a.guid
-                            WHERE a.commodity_guid = c.guid)
+                            JOIN transactions t ON t.guid = s.tx_guid
+                            WHERE a.commodity_guid = c.guid AND {})
                     OR EXISTS (SELECT 1 FROM prices p
                                WHERE p.commodity_guid = c.guid))
              ORDER BY c.mnemonic COLLATE NOCASE
              LIMIT ?2",
-    )?;
+        utils::VISIBLE_TX_FILTER
+    ))?;
     let rows = stmt
         .query_map(rusqlite::params![like, limit], |row| {
             Ok(SearchHolding {
