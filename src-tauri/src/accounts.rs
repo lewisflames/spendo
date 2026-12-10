@@ -747,6 +747,49 @@ mod tests {
         assert_eq!(subtree.unwrap().balance, Units::from_f64(2000.0));
     }
 
+    /// A holding no source lists (XYZ) is valued from a manual price, now
+    /// and on the balance sheet, and stops counting as missing a price.
+    #[test]
+    fn manual_prices_value_holdings_no_source_lists() {
+        let conn = setup_investments();
+        crate::manual_prices::set_manual_prices_only_inner(&conn, "c-xyz", true).unwrap();
+        crate::manual_prices::save_manual_price_inner(
+            &conn,
+            crate::manual_prices::ManualPriceInput {
+                commodity_guid: "c-xyz".to_string(),
+                guid: None,
+                date: "2024-02-20".to_string(),
+                price: "16".to_string(),
+            },
+        )
+        .unwrap();
+
+        // Cash 500 + AAPL 1500 + 5 XYZ at 16.
+        let now = fetch_accounts_inner(&conn).unwrap();
+        assert_eq!(
+            now.by_type.get("ASSET").unwrap().total_balance,
+            Units::from_f64(2080.0)
+        );
+        assert!(now.missing_prices.is_empty());
+        // Market 80 - cost 700 for XYZ, 1500 - 1000 for AAPL.
+        assert_eq!(now.unrealized_gains, Units::from_f64(-120.0));
+
+        let sheet = fetch_balance_sheet_inner(
+            &conn,
+            BalanceSheetInput {
+                as_of: Some("2024-02-25".into()),
+                compare_to: None,
+            },
+        )
+        .unwrap();
+        // 25 Feb: cash 500 + AAPL at its only price, from March (150) + XYZ 80.
+        assert_eq!(
+            sheet.current.by_type.get("ASSET").unwrap().total_balance,
+            Units::from_f64(2080.0)
+        );
+        assert!(sheet.current.missing_prices.is_empty());
+    }
+
     #[test]
     fn balance_sheet_values_each_date_with_its_own_splits_and_prices() {
         let conn = setup_investments();

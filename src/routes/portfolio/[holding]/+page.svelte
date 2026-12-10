@@ -5,13 +5,17 @@
   import { resolve } from '$app/paths';
   import { Button } from '$lib/components/ui/button';
   import * as Tabs from '$lib/components/ui/tabs';
-  import { ArrowLeft, TrendingUp, TriangleAlert } from '@lucide/svelte';
+  import { ArrowLeft, Plus, TrendingUp, TriangleAlert } from '@lucide/svelte';
+  import { Switch } from '$lib/components/ui/switch';
+  import { tooltip } from '$lib/attachments/tooltip';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { appSettings, applyPageSize } from '$lib/stores/settings.svelte';
-  import { fetchHoldingDetail, fetchSymbolOverrides } from '$lib/tauri';
+  import { fetchHoldingDetail, fetchSymbolOverrides, setManualPricesOnly } from '$lib/tauri';
   import type { PriceHistoryEntry } from '$lib/tauri';
   import { toast } from '$lib/components/ui/sonner';
+  import { errMsg } from '$lib/utils/error';
   import SymbolOverrideDialog from '$lib/features/portfolio/symbol-override-dialog.svelte';
+  import ManualPriceDialog from '$lib/features/portfolio/manual-price-dialog.svelte';
   import DividendLinksDialog from '$lib/features/portfolio/dividend-links-dialog.svelte';
   import HoldingDividendsTable from '$lib/features/portfolio/holding-dividends-table.svelte';
   import HoldingLotsTable from '$lib/features/portfolio/holding-lots-table.svelte';
@@ -95,6 +99,34 @@
   );
   let symbolDialogOpen = $state(false);
   let dividendsDialogOpen = $state(false);
+  let priceDialogOpen = $state(false);
+  /** The manual price being edited; null while adding one. */
+  let editingPrice = $state<PriceHistoryEntry | null>(null);
+
+  let writable = $derived(!!dbSession.value && !dbSession.value.summary.readOnly);
+
+  function openPriceDialog(entry: PriceHistoryEntry | null) {
+    editingPrice = entry;
+    priceDialogOpen = true;
+  }
+
+  let savingManualOnly = $state(false);
+  async function toggleManualOnly(manualOnly: boolean) {
+    const guid = holdingGuid;
+    if (!guid) return;
+    savingManualOnly = true;
+    try {
+      await setManualPricesOnly(guid, manualOnly);
+      toast.success(
+        manualOnly ? 'Refresh will skip this holding' : 'Refresh will look this holding up again'
+      );
+      res.reload();
+    } catch (e: unknown) {
+      toast.error(errMsg(e, 'We couldn’t change how this holding is priced'));
+    } finally {
+      savingManualOnly = false;
+    }
+  }
 
   const priceRefresh = createPriceRefresh(() => res.reload());
 
@@ -184,6 +216,22 @@
           currentSymbol={overrideSymbol}
           onSave={() => void handleSymbolSave()}
         />
+        <ManualPriceDialog
+          bind:open={priceDialogOpen}
+          commodityGuid={holdingGuid ?? ''}
+          mnemonic={holding.mnemonic}
+          currency={priceCurrency}
+          entry={editingPrice}
+          priceHistory={res.data.priceHistory}
+          onSaved={() => {
+            toast.success(editingPrice ? 'Price saved' : 'Price added');
+            res.reload();
+          }}
+          onDeleted={() => {
+            toast.success('Price deleted');
+            res.reload();
+          }}
+        />
         <DividendLinksDialog
           bind:open={dividendsDialogOpen}
           commodityGuid={holdingGuid ?? ''}
@@ -202,7 +250,7 @@
           title="Price history"
           description={priceHistoryDescription}
           loading={false}
-          emptyMessage="No price history found. Set the Yahoo symbol, then refresh prices."
+          emptyMessage="No prices yet. Set the Yahoo symbol and refresh, or add a price on the Prices tab."
           data={res.data.priceHistory}
           getX={(d: PriceHistoryEntry) => parseLocalDate(d.date)}
           yField="price"
@@ -235,7 +283,7 @@
 
       <!-- Activity / prices (tabbed to overlap; one toolbar row for both) -->
       <Tabs.Root bind:value={tab} class="flex flex-col gap-4">
-        <div class="flex items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <Tabs.List aria-label="Holding data">
             <Tabs.Trigger value="activity">Activity</Tabs.Trigger>
             <Tabs.Trigger value="lots">Lots</Tabs.Trigger>
@@ -246,6 +294,25 @@
             {#if tab === 'activity'}
               <ColumnsMenu columns={ACTIVITY_COLUMNS} cols={activityCols} />
             {:else if tab === 'prices'}
+              <label
+                class="flex items-center gap-2 text-sm text-muted-foreground"
+                {@attach tooltip('Refresh skips this holding instead of looking it up')}
+              >
+                <Switch
+                  size="sm"
+                  bind:checked={
+                    () => res.data?.manualPricesOnly ?? false, (v) => void toggleManualOnly(v)
+                  }
+                  disabled={!writable || savingManualOnly}
+                />
+                Manual prices only
+              </label>
+              {#if writable}
+                <Button variant="outline" size="sm" onclick={() => openPriceDialog(null)}>
+                  <Plus aria-hidden="true" class="size-4" />
+                  Add price
+                </Button>
+              {/if}
               <ColumnsMenu columns={PRICE_COLUMNS} cols={priceCols} />
             {/if}
           </div>
@@ -270,6 +337,9 @@
             priceHistory={res.data.priceHistory}
             {priceCurrency}
             cols={priceCols}
+            manualOnly={res.data.manualPricesOnly}
+            onAdd={writable ? () => openPriceDialog(null) : undefined}
+            onEdit={writable ? (entry) => openPriceDialog(entry) : undefined}
           />
         </Tabs.Content>
         <Tabs.Content value="dividends">

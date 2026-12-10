@@ -15,7 +15,8 @@ export function priceStaleDays(priceDate: string): number {
 
 const PRICE_SOURCE_LABELS: Record<PriceOrigin, string> = {
   yahoo: 'Yahoo Finance',
-  ecb: 'ECB'
+  ecb: 'ECB',
+  manual: 'Manual'
 };
 
 /**
@@ -24,6 +25,26 @@ const PRICE_SOURCE_LABELS: Record<PriceOrigin, string> = {
  */
 export function priceSourceLabel(source: PriceOrigin | null): string | null {
   return source === null ? null : (PRICE_SOURCE_LABELS[source] ?? null);
+}
+
+/** Most decimals a manual price keeps, mirrored from `manual_prices.rs`. */
+export const MAX_PRICE_DECIMALS = 8;
+
+/**
+ * Why `text` can’t be saved as a manual price, or '' when it can: a positive
+ * decimal with a point (or a comma) and at most `MAX_PRICE_DECIMALS`
+ * decimals, no thousands separators. Mirrors `manual_prices::parse_price`.
+ */
+export function manualPriceError(text: string): string {
+  const t = text.trim();
+  if (!t) return 'Enter a price';
+  const normalized = t.includes('.') ? t : t.replace(',', '.');
+  const match = /^(\d*)(?:\.(\d*))?$/.exec(normalized);
+  if (!match || (!match[1] && !match[2])) return 'Enter the price as a number, like 12.34';
+  const decimals = (match[2] ?? '').replace(/0+$/, '');
+  if (decimals.length > MAX_PRICE_DECIMALS) return `Use at most ${MAX_PRICE_DECIMALS} decimals`;
+  if (!/[1-9]/.test(normalized)) return 'A price must be more than zero';
+  return '';
 }
 
 /** Display label of a holding: full name when known, else the ticker mnemonic. */

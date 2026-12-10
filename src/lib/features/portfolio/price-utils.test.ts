@@ -7,6 +7,7 @@ import {
   dayChangePct,
   range52w,
   priceSourceLabel,
+  manualPriceError,
   toastPriceResult
 } from './price-utils';
 
@@ -115,5 +116,26 @@ describe('toastPriceResult', () => {
     expect(mockedToast.success).toHaveBeenCalledWith('Prices are up to date');
     toastPriceResult({ prices: [price], errors: [] }, { fixHint: true });
     expect(mockedToast.success).toHaveBeenCalledWith('Prices refreshed');
+  });
+});
+
+describe('manualPriceError', () => {
+  it('accepts positive decimals with a point or a comma', () => {
+    for (const ok of ['12.34', ' 12,5 ', '7', '.5', '0.00012', '1.12345678', '7.500000000']) {
+      expect(manualPriceError(ok), ok).toBe('');
+    }
+  });
+
+  it('explains what it refuses', () => {
+    expect(manualPriceError('')).toBe('Enter a price');
+    expect(manualPriceError('0,00')).toBe('A price must be more than zero');
+    expect(manualPriceError('1.123456789')).toBe('Use at most 8 decimals');
+    for (const bad of ['.', '-1', '1e3', '1.2.3', '1,234.5', 'abc']) {
+      expect(manualPriceError(bad), bad).toBe('Enter the price as a number, like 12.34');
+    }
+  });
+
+  it('labels manual prices', () => {
+    expect(priceSourceLabel('manual')).toBe('Manual');
   });
 });

@@ -165,6 +165,9 @@ export const commands = {
 	fetchSymbolOverrides: (options?: InvokeOptions) => __TAURI_INVOKE<SymbolOverride[]>("fetch_symbol_overrides", undefined, options),
 	setSymbolOverride: (commodityGuid: string, symbol: string, options?: InvokeOptions) => __TAURI_INVOKE<SymbolOverride>("set_symbol_override", { commodityGuid, symbol }, options),
 	deleteSymbolOverride: (commodityGuid: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_symbol_override", { commodityGuid }, options),
+	saveManualPrice: (input: ManualPriceInput, options?: InvokeOptions) => __TAURI_INVOKE<PriceHistoryEntry>("save_manual_price", { input }, options),
+	deleteManualPrice: (guid: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_manual_price", { guid }, options),
+	setManualPricesOnly: (commodityGuid: string, manualOnly: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_manual_prices_only", { commodityGuid, manualOnly }, options),
 	setBudgetYearAmount: (accountGuid: string, year: number, amount: number & { readonly __brand: "Units" }, options?: InvokeOptions) => __TAURI_INVOKE<Budget>("set_budget_year_amount", { accountGuid, year, amount }, options),
 	fetchBudgetYears: (accountGuid: string, options?: InvokeOptions) => __TAURI_INVOKE<number[]>("fetch_budget_years", { accountGuid }, options),
 	deleteBudgetYear: (accountGuid: string, year: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_budget_year", { accountGuid, year }, options),
@@ -895,6 +898,8 @@ export type HoldingDetail = {
 	/**  Lots still held, oldest first. */
 	openLots: OpenLot[],
 	priceHistory: PriceHistoryEntry[],
+	/**  Priced by hand only: a refresh skips it (`manual_price_commodities`). */
+	manualPricesOnly: boolean,
 	valueTrend: PortfolioValuePoint[],
 	transactions: HoldingTransaction[],
 	total: number,
@@ -961,6 +966,17 @@ export type JournalIgnoreWarning = {
 	ignoreFile: string,
 	/**  The line to add to it. */
 	line: string,
+};
+
+/**  A manual price to add, or to change when `guid` names one. */
+export type ManualPriceInput = {
+	commodityGuid: string,
+	/**  The manual price being edited; `None` adds one. */
+	guid?: string | null,
+	/**  `YYYY-MM-DD`, today at the latest. */
+	date: string,
+	/**  Decimal text in the price's quote currency, like `12.3456`. */
+	price: string,
 };
 
 export type MarkReconcileInput = {
@@ -1183,6 +1199,8 @@ export type PriceError = {
 };
 
 export type PriceHistoryEntry = {
+	/**  The price row's guid: what editing or deleting a manual price names. */
+	guid: string,
 	date: string,
 	price: number,
 	currency: string,
@@ -1205,7 +1223,12 @@ export type PriceOrigin =
  */
 "yahoo" | 
 /**  The European Central Bank's euro reference rates. */
-"ecb";
+"ecb" | 
+/**
+ *  Entered by hand on a holding's Prices tab (`manual_prices.rs`). Wins
+ *  over a fetched price for the same day, and no refresh replaces it.
+ */
+"manual";
 
 export type PricesResult = {
 	prices: PriceEntry[],

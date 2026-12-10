@@ -51,6 +51,7 @@ const MOCKS: BackendMocks = {
       { acquired: '2024-01-10', shares: 10, basis: 1000, marketValue: 1500, unrealizedGain: 500 }
     ],
     priceHistory: [],
+    manualPricesOnly: false,
     valueTrend: [],
     transactions: [],
     total: 0,

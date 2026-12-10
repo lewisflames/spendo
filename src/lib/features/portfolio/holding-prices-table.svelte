@@ -13,7 +13,9 @@
 <script lang="ts">
   import * as Table from '$lib/components/ui/table';
   import { useResetPageOnChange } from '$lib/hooks/use-page-reset.svelte';
-  import { TrendingUp } from '@lucide/svelte';
+  import { Pencil, Plus, TrendingUp } from '@lucide/svelte';
+  import { Button } from '$lib/components/ui/button';
+  import Amount from '$lib/components/shared/amount.svelte';
   import TableShell from '$lib/components/shared/table-shell.svelte';
   import EmptyState from '$lib/components/shared/empty-state.svelte';
   import EmptyValue from '$lib/components/shared/empty-value.svelte';
@@ -28,11 +30,20 @@
   let {
     priceHistory,
     priceCurrency,
-    cols
+    cols,
+    manualOnly = false,
+    onAdd,
+    onEdit
   }: {
     priceHistory: PriceHistoryEntry[];
     priceCurrency: string;
     cols: ColumnVisibility<PriceColumnId>;
+    /** Priced by hand only, so the empty state doesn’t point at Yahoo. */
+    manualOnly?: boolean;
+    /** Add a manual price; omitted on a read-only book. */
+    onAdd?: () => void;
+    /** Edit a manual price; omitted on a read-only book. */
+    onEdit?: (entry: PriceHistoryEntry) => void;
   } = $props();
 
   interface PriceRow extends PriceHistoryEntry {
@@ -80,10 +91,20 @@
   <EmptyState
     card
     title="No prices yet"
-    description="No prices yet. Set the Yahoo symbol above, then hit refresh."
+    description={manualOnly
+      ? 'Add a price by hand to value this holding.'
+      : 'Set the Yahoo symbol and hit refresh, or add a price by hand.'}
   >
     {#snippet icon()}
       <TrendingUp aria-hidden="true" class="text-muted-foreground" />
+    {/snippet}
+    {#snippet action()}
+      {#if onAdd}
+        <Button variant="outline" onclick={onAdd}>
+          <Plus aria-hidden="true" class="size-4" />
+          Add price
+        </Button>
+      {/if}
     {/snippet}
   </EmptyState>
 {:else}
@@ -101,17 +122,20 @@
           {#if cols.isVisible('source')}
             <Table.Head class="text-muted-foreground">Source</Table.Head>
           {/if}
+          {#if onEdit}
+            <Table.Head class="w-10"><span class="sr-only">Actions</span></Table.Head>
+          {/if}
         </Table.Row>
       </Table.Header>
       <Table.Body>
-        {#each pageRows as row, i (`${row.date}:${i}`)}
+        {#each pageRows as row (row.guid)}
           <Table.Row>
             <Table.Cell class="py-2.5 whitespace-nowrap text-muted-foreground tabular-nums">
               {formatDate(row.date)}
             </Table.Cell>
             {#if cols.isVisible('price')}
-              <Table.Cell class="py-2.5 text-right font-medium tabular-nums">
-                {formatCurrency(row.price, priceCurrency)}
+              <Table.Cell class="py-2.5 text-right">
+                <Amount value={row.price} format={(n) => formatCurrency(n, priceCurrency)} />
               </Table.Cell>
             {/if}
             {#if cols.isVisible('change')}
@@ -137,6 +161,21 @@
                   >
                 {:else}
                   {source}
+                {/if}
+              </Table.Cell>
+            {/if}
+            {#if onEdit}
+              <Table.Cell class="py-1 text-right">
+                {#if row.source === 'manual'}
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    class="size-8"
+                    aria-label="Edit price for {formatDate(row.date)}"
+                    onclick={() => onEdit(row)}
+                  >
+                    <Pencil aria-hidden="true" class="size-4" />
+                  </Button>
                 {/if}
               </Table.Cell>
             {/if}

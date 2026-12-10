@@ -80,6 +80,7 @@ const MOCKS: BackendMocks = {
     dividendAccounts: [{ accountGuid: 'div', accountName: 'Dividends' }],
     openLots: [],
     priceHistory: [],
+    manualPricesOnly: false,
     valueTrend: [],
     transactions: [],
     total: 0,
