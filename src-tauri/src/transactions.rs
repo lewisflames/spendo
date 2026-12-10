@@ -659,7 +659,7 @@ fn fetch_tx_totals(
         .collect())
 }
 
-fn fetch_transactions_inner(
+pub(crate) fn fetch_transactions_inner(
     conn: &Connection,
     page: i64,
     page_size: i64,
@@ -796,7 +796,7 @@ fn fetch_transactions_inner(
 
 /// Per-day transaction counts for the activity heatmap, honoring the same
 /// filters and visibility window as the ledger list.
-fn fetch_transaction_heatmap_inner(
+pub(crate) fn fetch_transaction_heatmap_inner(
     conn: &Connection,
     filters: Option<Filters>,
 ) -> Result<Vec<HeatmapPoint>, AppError> {
@@ -881,7 +881,7 @@ fn neighbor_guid(
         .map_err(AppError::from)
 }
 
-fn fetch_transaction_inner(
+pub(crate) fn fetch_transaction_inner(
     conn: &Connection,
     guid: &str,
 ) -> Result<Option<TransactionDetailResult>, AppError> {
@@ -986,7 +986,7 @@ pub struct PayeeTemplate {
 /// Latest visible transaction with this payee (same-day ties go to the one
 /// entered last), `None` when it has none. Memos stay behind: they describe
 /// that one occurrence.
-fn fetch_payee_template_inner(
+pub(crate) fn fetch_payee_template_inner(
     conn: &Connection,
     payee_guid: &str,
 ) -> Result<Option<PayeeTemplate>, AppError> {

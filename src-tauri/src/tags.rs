@@ -170,7 +170,7 @@ pub(crate) fn tag_name(conn: &Connection, guid: &str) -> Result<Option<String>, 
 
 /// Every tag, most used first. Counts and dates honor the visibility window
 /// like the transaction list the counts link to.
-fn fetch_tags_inner(conn: &Connection) -> Result<Vec<TagSummary>, AppError> {
+pub(crate) fn fetch_tags_inner(conn: &Connection) -> Result<Vec<TagSummary>, AppError> {
     let sql = format!(
         "SELECT g.guid, g.name, COUNT(t.guid), MAX(t.post_date)
          FROM tags g

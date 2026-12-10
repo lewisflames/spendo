@@ -641,7 +641,7 @@ pub(crate) fn fetch_budget_vs_actual_inner(
     ))
 }
 
-fn fetch_budget_detail_inner(
+pub(crate) fn fetch_budget_detail_inner(
     conn: &Connection,
     account_guid: &str,
     year: i32,
@@ -740,7 +740,9 @@ fn fetch_budget_detail_inner(
     })
 }
 
-fn fetch_budget_date_range_inner(conn: &Connection) -> Result<BudgetDateRange, AppError> {
+pub(crate) fn fetch_budget_date_range_inner(
+    conn: &Connection,
+) -> Result<BudgetDateRange, AppError> {
     let (earliest, latest) = utils::visible_tx_window(conn)?;
 
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();

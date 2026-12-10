@@ -650,7 +650,7 @@ pub struct PnlTrendPoint {
 /// trend chart. Shares the monthly-bucket engine (and month-end FX) with the
 /// statement, so chart and table always agree. Months without activity are
 /// zero-filled for a continuous series.
-fn fetch_pnl_trend_inner(
+pub(crate) fn fetch_pnl_trend_inner(
     conn: &Connection,
     date_from: &str,
     date_to: &str,

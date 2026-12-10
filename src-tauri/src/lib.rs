@@ -39,6 +39,8 @@ mod tree;
 mod undo;
 mod units;
 mod utils;
+#[cfg(test)]
+mod visibility_tests;
 mod yahoo;
 
 use std::sync::atomic::AtomicU64;
