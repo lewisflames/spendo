@@ -1,13 +1,14 @@
 import { type BackendMocks, expect, mockBackend, pnlReport, test } from './fixtures';
 
-const summary = (readOnly: boolean) => ({
+const summary = (readOnly: boolean, minWriterVersion: number | null = null) => ({
   currency: 'EUR',
   totalAccounts: 3,
   totalTransactions: 0,
   earliestDate: null,
   latestDate: null,
   netWorth: 0,
-  readOnly
+  readOnly,
+  minWriterVersion
 });
 
 const BOOK: BackendMocks = {
@@ -20,16 +21,20 @@ const BOOK: BackendMocks = {
   post_due_schedules: { posted: 0, failed: [] }
 };
 
-const BANNER = 'This book was saved by a newer Spendo. Update to edit it';
+const BANNER = 'This book was saved by a newer Spendo.';
 
 test('a book from a newer Spendo shows the read-only banner', async ({ page }) => {
   await mockBackend(page, {
     ...BOOK,
-    fetch_home_data: { hasData: true, summary: summary(true) }
+    fetch_home_data: { hasData: true, summary: summary(true, 7) }
   });
   await page.goto('/');
 
-  await expect(page.getByRole('status').filter({ hasText: BANNER })).toBeVisible();
+  await expect(
+    page.getByRole('status').filter({
+      hasText: `${BANNER} Update to one that supports book format 7 to edit it`
+    })
+  ).toBeVisible();
   await expect(page.getByRole('link', { name: 'Check for updates' })).toHaveAttribute(
     'href',
     '/about'
@@ -45,4 +50,16 @@ test('a writable book shows no banner', async ({ page }) => {
 
   await expect(page.getByText('Net worth over time')).toBeVisible();
   await expect(page.getByText(BANNER)).toHaveCount(0);
+});
+
+test('a read-only book without a needed version says only to update', async ({ page }) => {
+  await mockBackend(page, {
+    ...BOOK,
+    fetch_home_data: { hasData: true, summary: summary(true) }
+  });
+  await page.goto('/');
+
+  const banner = page.getByRole('status').filter({ hasText: BANNER });
+  await expect(banner).toContainText(`${BANNER} Update to edit it`);
+  await expect(banner).not.toContainText('book format');
 });

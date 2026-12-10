@@ -35,7 +35,8 @@ const BOOK: BackendMocks = {
       earliestDate: null,
       latestDate: null,
       netWorth: 0,
-      readOnly: false
+      readOnly: false,
+      minWriterVersion: null
     }
   },
   fetch_nav_badges: { dueSchedules: 0, unclearedTransactions: 0 },

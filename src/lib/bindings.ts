@@ -755,8 +755,16 @@ export type DataSummary = {
 	earliestDate: string | null,
 	latestDate: string | null,
 	netWorth: number,
-	/**  Opened read-only (saved by a newer Spendo): every write is refused. */
+	/**
+	 *  Opened read-only (saved by a newer Spendo, or held by another
+	 *  device): every write is refused.
+	 */
 	readOnly: boolean,
+	/**
+	 *  Saved by a newer Spendo that this one can't write: the book format
+	 *  (schema version) needed to edit it. `None` for any other book.
+	 */
+	minWriterVersion: number | null,
 };
 
 /**

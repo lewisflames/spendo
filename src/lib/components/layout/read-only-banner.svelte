@@ -3,8 +3,10 @@
   import { Lock } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
 
-  // Shown while the open book was saved by a newer Spendo (schema version
-  // above this build's): the backend opened it read-only and refuses writes.
+  // Shown while the open book was saved by a newer Spendo that this one can't
+  // write (`DataSummary.minWriterVersion`): the backend opened it read-only
+  // and refuses writes.
+  let { minWriterVersion = null }: { minWriterVersion?: number | null } = $props();
 </script>
 
 <div
@@ -14,7 +16,12 @@
   <Lock aria-hidden="true" class="size-4 shrink-0 text-warning" />
   <p class="min-w-0 flex-1">
     <span class="font-medium">Read-only.</span>
-    This book was saved by a newer Spendo. Update to edit it
+    This book was saved by a newer Spendo.
+    {#if minWriterVersion !== null}
+      Update to one that supports book format {minWriterVersion} to edit it
+    {:else}
+      Update to edit it
+    {/if}
   </p>
   <Button variant="outline" size="sm" href={resolve('/about')}>Check for updates</Button>
 </div>

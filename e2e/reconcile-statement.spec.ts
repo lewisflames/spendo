@@ -94,7 +94,8 @@ const BOOK: BackendMocks = {
       earliestDate: '2026-03-01',
       latestDate: '2026-03-10',
       netWorth: 0,
-      readOnly: false
+      readOnly: false,
+      minWriterVersion: null
     }
   },
   fetch_nav_badges: { dueSchedules: 0, unclearedTransactions: 3 },

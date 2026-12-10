@@ -987,7 +987,8 @@ export const DEMO_BOOK: DemoBook = {
       earliestDate: '2023-01-02',
       latestDate: TODAY,
       netWorth: netWorth[netWorth.length - 1].netWorth,
-      readOnly: false
+      readOnly: false,
+      minWriterVersion: null
     }
   },
   fetch_nav_badges: { dueSchedules: 1, unclearedTransactions: 0 },

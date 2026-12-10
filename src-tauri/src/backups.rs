@@ -376,8 +376,9 @@ impl Drop for StagedSource {
 }
 
 /// Open the snapshot to restore from at the current schema version: as is
-/// when it already is, else through a migrated staging copy in `dir`. A
-/// snapshot from a newer Spendo is refused.
+/// when it already is (or is newer but still writable here, like a book
+/// `migrations::book_access` opens read-write), else through a migrated
+/// staging copy in `dir`. Any other snapshot from a newer Spendo is refused.
 fn open_restore_source(
     dir: &Path,
     source_path: &Path,
@@ -389,6 +390,9 @@ fn open_restore_source(
         return Ok((source, None));
     }
     if version > crate::migrations::CURRENT_VERSION {
+        if crate::migrations::book_access(&source)? == crate::migrations::BookAccess::ReadWrite {
+            return Ok((source, None));
+        }
         return Err(AppError::Validation(
             "That backup was saved by a newer Spendo. Update to restore it".to_string(),
         ));
@@ -752,7 +756,7 @@ mod tests {
 
     /// A snapshot file in `dir` saved at `version`: the frozen version 1
     /// fixture (legacy tables included) when older, the current schema when
-    /// newer.
+    /// newer, that only a Spendo of that version can write.
     fn snapshot_at_version(dir: &Path, version: i32) -> String {
         std::fs::create_dir_all(dir).unwrap();
         let name = file_name_for(Utc::now() - chrono::Duration::days(1), BackupReason::Manual);
@@ -763,6 +767,11 @@ mod tests {
                 .unwrap();
         } else {
             db::init_db(&old).unwrap();
+            old.execute(
+                "UPDATE book_meta SET value = ?1 WHERE key = 'min_writer_version'",
+                [version],
+            )
+            .unwrap();
         }
         db::stamp_app_id(&old);
         old.pragma_update(None, "user_version", version).unwrap();
@@ -811,6 +820,30 @@ mod tests {
         assert_eq!(err.kind(), "validation");
         assert!(err.to_string().contains("newer Spendo"), "{err}");
         assert_eq!(tx_count(&conn), 1);
+        std::fs::remove_dir_all(&app).ok();
+    }
+
+    #[test]
+    fn restoring_a_newer_snapshot_this_version_can_write_keeps_it() {
+        let app = tmp_dir("restore-new-compatible");
+        let mut conn = book_with_tx(&app.join("book.spendo"));
+        let dir = dir_for_conn(&app, &conn).unwrap();
+        let name = snapshot_at_version(&dir, crate::migrations::CURRENT_VERSION + 1);
+        let snapshot = db::connect_db(&dir.join(&name)).unwrap();
+        snapshot
+            .execute(
+                "UPDATE book_meta SET value = ?1 WHERE key = 'min_writer_version'",
+                [crate::migrations::CURRENT_VERSION],
+            )
+            .unwrap();
+        drop(snapshot);
+
+        restore_backup_inner(&mut conn, &app, &name).unwrap();
+        assert_eq!(
+            crate::migrations::schema_version(&conn).unwrap(),
+            crate::migrations::CURRENT_VERSION + 1
+        );
+        assert_eq!(tx_count(&conn), 0);
         std::fs::remove_dir_all(&app).ok();
     }
 

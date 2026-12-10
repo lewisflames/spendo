@@ -9,32 +9,113 @@
 //! - Change `db::SCHEMA` in the same commit so a fresh book matches a migrated
 //!   one (`migrated_books_match_a_fresh_one` checks it), and freeze a fixture of
 //!   the old version in `migrations/fixtures/` for the tests.
+//! - Every migration declares what it [`Breaks`] for older Spendo versions.
+//!   An additive one (a new table, or a column that is nullable or has a
+//!   default) breaks nothing: rows older code inserts must stay valid, so it
+//!   never adds a `NOT NULL` column without a default or a constraint older
+//!   writers don't know to keep. The declarations give the book's
+//!   `book_meta` minimums ([`MIN_READER_VERSION`], [`MIN_WRITER_VERSION`]),
+//!   stamped on every new and migrated book.
 //! - Migrations run in one transaction with foreign keys off (so a table can be
 //!   rebuilt without cascading), after a `beforeMigrate` safety snapshot. Any
 //!   failure, including a new foreign-key violation, rolls the whole upgrade
 //!   back and leaves the file as it was.
 //! - A book from a newer Spendo (`user_version > CURRENT_VERSION`) is never
-//!   migrated: it opens read-only (`books::connect_book`).
+//!   migrated. [`book_access`] reads its minimums: it opens read-write when
+//!   this version can still write it, read-only when it can only read it, and
+//!   is refused otherwise (`books::connect_book`).
 
-use rusqlite::{Connection, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 use std::path::Path;
 
 use crate::backups::{self, BackupReason};
 use crate::db::AppError;
 
 /// Schema version `db::SCHEMA` creates and every opened book is migrated to.
-pub const CURRENT_VERSION: i32 = 4;
+pub const CURRENT_VERSION: i32 = 5;
 
-/// One upgrade step, run inside the migration transaction.
-type Migration = fn(&Transaction) -> rusqlite::Result<()>;
+/// What a migration breaks for Spendo versions older than it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Breaks {
+    /// Additive (a new table, a nullable or defaulted column): older versions
+    /// keep reading and writing the book, and rows they insert stay valid.
+    Nothing,
+    /// Older versions can still read the book but would write it incorrectly
+    /// (an invariant they don't know to keep): they open it read-only.
+    // No released migration needs it yet.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Writers,
+    /// Older versions can't read it (a table or column they query is gone or
+    /// means something else): they refuse to open it.
+    Readers,
+}
+
+/// One upgrade step, run inside the migration transaction, and what it
+/// breaks for older versions.
+#[derive(Clone, Copy)]
+pub(crate) struct Migration {
+    run: fn(&Transaction) -> rusqlite::Result<()>,
+    breaks: Breaks,
+}
 
 /// `MIGRATIONS[i]` upgrades a book from version `i + 1` to `i + 2`.
-const MIGRATIONS: &[Migration] = &[drop_legacy_tables, strict_core_tables, integer_split_units];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        run: drop_legacy_tables,
+        breaks: Breaks::Nothing,
+    },
+    Migration {
+        run: strict_core_tables,
+        breaks: Breaks::Readers,
+    },
+    Migration {
+        run: integer_split_units,
+        breaks: Breaks::Readers,
+    },
+    Migration {
+        run: book_meta,
+        breaks: Breaks::Nothing,
+    },
+];
 
 const _: () = assert!(MIGRATIONS.len() as i32 == CURRENT_VERSION - 1);
 
-/// Shown (banner and refused writes) for a book saved by a newer Spendo.
+/// The oldest schema version that can read a book of `CURRENT_VERSION`: the
+/// last migration that breaks readers.
+pub const MIN_READER_VERSION: i32 = minimums(MIGRATIONS).0;
+/// The oldest schema version that can write a book of `CURRENT_VERSION`: the
+/// last migration that breaks readers or writers.
+pub const MIN_WRITER_VERSION: i32 = minimums(MIGRATIONS).1;
+
+/// `(min reader, min writer)` of a book that went through every step.
+const fn minimums(steps: &[Migration]) -> (i32, i32) {
+    let (mut reader, mut writer) = (1, 1);
+    let mut i = 0;
+    while i < steps.len() {
+        let version = i as i32 + 2;
+        match steps[i].breaks {
+            Breaks::Nothing => {}
+            Breaks::Writers => writer = version,
+            Breaks::Readers => {
+                reader = version;
+                writer = version;
+            }
+        }
+        i += 1;
+    }
+    (reader, writer)
+}
+
+/// Refused writes on a book saved by a newer Spendo.
 pub const NEWER_BOOK_MESSAGE: &str = "This book was saved by a newer Spendo. Update to edit it";
+
+/// Refusal to open a book whose format needs schema version `min_reader`.
+pub(crate) fn unreadable_message(min_reader: i32) -> String {
+    format!(
+        "This book was saved by a newer Spendo and needs book format {min_reader} or later \
+         (this one reads up to {CURRENT_VERSION}). Update to open it"
+    )
+}
 
 /// Tables every version 1 book has. Unversioned books (saved before
 /// versioning) are adopted as version 1 only when all of them exist; each
@@ -442,14 +523,106 @@ fn upgrade_to_v4(tx: &Transaction) -> rusqlite::Result<Vec<String>> {
     Ok(rounded)
 }
 
+/// `book_meta`, frozen as `db::SCHEMA` first created it.
+const V5_BOOK_META: &str = "
+CREATE TABLE book_meta (
+	key TEXT PRIMARY KEY,
+	value INTEGER NOT NULL
+) STRICT;
+";
+
+/// v4 → v5: `book_meta`, which holds the oldest schema versions that can
+/// still read and write the book (`min_reader_version`/`min_writer_version`,
+/// stamped by [`apply`]). Older versions never look at it.
+fn book_meta(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(V5_BOOK_META)
+}
+
 /// Schema version stored in the book (`0` for books saved before versioning).
 pub fn schema_version(conn: &Connection) -> rusqlite::Result<i32> {
     conn.query_row("PRAGMA user_version", [], |r| r.get(0))
 }
 
-/// Record `CURRENT_VERSION` in a book whose schema `db::SCHEMA` just created.
+/// Record `CURRENT_VERSION` and its minimums in a book whose schema
+/// `db::SCHEMA` just created.
 pub(crate) fn stamp_current(conn: &Connection) -> rusqlite::Result<()> {
+    stamp_minimums(conn, (MIN_READER_VERSION, MIN_WRITER_VERSION))?;
     conn.pragma_update(None, "user_version", CURRENT_VERSION)
+}
+
+fn stamp_minimums(conn: &Connection, (reader, writer): (i32, i32)) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO book_meta (key, value)
+         VALUES ('min_reader_version', ?1), ('min_writer_version', ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        [reader, writer],
+    )?;
+    Ok(())
+}
+
+/// `(min_reader_version, min_writer_version)` stored in the book, or `None`
+/// when it has no `book_meta` (books before version 5) or either is missing.
+pub(crate) fn stored_minimums(conn: &Connection) -> rusqlite::Result<Option<(i32, i32)>> {
+    let has_meta: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'book_meta')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_meta {
+        return Ok(None);
+    }
+    let value = |key: &str| -> rusqlite::Result<Option<i32>> {
+        conn.query_row("SELECT value FROM book_meta WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .optional()
+    };
+    Ok(value("min_reader_version")?.zip(value("min_writer_version")?))
+}
+
+/// How this Spendo may open a book.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BookAccess {
+    /// Our version or older (migrated on open), or newer with only changes
+    /// this version can keep writing.
+    ReadWrite,
+    /// Newer, with a change this version would write incorrectly: editing it
+    /// needs schema version `min_writer`.
+    ReadOnly { min_writer: i32 },
+    /// Newer, with a change this version can't read: opening it needs schema
+    /// version `min_reader`.
+    Refused { min_reader: i32 },
+}
+
+/// [`BookAccess`] for a book at schema `version` with `stored` minimums, for
+/// a Spendo that knows up to `current`. A newer book without minimums (none
+/// is written before version 5) opens read-only, as every newer book did.
+fn access_for(version: i32, stored: Option<(i32, i32)>, current: i32) -> BookAccess {
+    if version <= current {
+        return BookAccess::ReadWrite;
+    }
+    let (reader, writer) = stored.unwrap_or((1, version));
+    if reader > current {
+        BookAccess::Refused { min_reader: reader }
+    } else if writer > current {
+        BookAccess::ReadOnly { min_writer: writer }
+    } else {
+        BookAccess::ReadWrite
+    }
+}
+
+/// How this Spendo may open the book on `conn` (see [`BookAccess`]). Reads
+/// `book_meta` only for a book newer than `CURRENT_VERSION`.
+pub(crate) fn book_access(conn: &Connection) -> rusqlite::Result<BookAccess> {
+    access_at(conn, CURRENT_VERSION)
+}
+
+fn access_at(conn: &Connection, current: i32) -> rusqlite::Result<BookAccess> {
+    let version = schema_version(conn)?;
+    if version <= current {
+        return Ok(BookAccess::ReadWrite);
+    }
+    Ok(access_for(version, stored_minimums(conn)?, current))
 }
 
 /// Bring an open, writable book to `CURRENT_VERSION`. With `app_data_dir`, a
@@ -467,7 +640,11 @@ fn run_migrations(
     let target = migrations.len() as i32 + 1;
     let version = schema_version(conn)?;
     if version > target {
-        return Err(AppError::ReadOnly(NEWER_BOOK_MESSAGE.to_string()));
+        // A newer book this version can still write is used as it is.
+        return match access_at(conn, target)? {
+            BookAccess::ReadWrite => Ok(()),
+            _ => Err(AppError::ReadOnly(NEWER_BOOK_MESSAGE.to_string())),
+        };
     }
     if version == target {
         return Ok(());
@@ -490,7 +667,7 @@ fn run_migrations(
     // `foreign_keys` can't change inside a transaction, so it is switched off
     // around it and restored on every path.
     conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
-    let result = apply(conn, &migrations[(version.max(1) - 1) as usize..], target);
+    let result = apply(conn, migrations, version.max(1));
     let restore = conn.execute_batch("PRAGMA foreign_keys = ON;");
     result.map_err(|e| {
         log::error!("book upgrade to schema v{target} failed, rolled back: {e}");
@@ -503,13 +680,14 @@ fn run_migrations(
     Ok(())
 }
 
-/// Run `steps` and set `target` in one transaction; dropping it on any error
+/// Run the steps of `migrations` after `version`, then stamp the last
+/// version and its minimums, in one transaction; dropping it on any error
 /// rolls everything back.
-fn apply(conn: &Connection, steps: &[Migration], target: i32) -> Result<(), AppError> {
+fn apply(conn: &Connection, migrations: &[Migration], version: i32) -> Result<(), AppError> {
     let tx = conn.unchecked_transaction()?;
     let violations_before = foreign_key_violations(&tx)?;
-    for step in steps {
-        step(&tx)?;
+    for step in &migrations[(version - 1) as usize..] {
+        (step.run)(&tx)?;
     }
     // Books may carry old violations; only new ones are the migration's fault.
     if foreign_key_violations(&tx)? > violations_before {
@@ -517,7 +695,8 @@ fn apply(conn: &Connection, steps: &[Migration], target: i32) -> Result<(), AppE
             "The upgrade would break links between records".to_string(),
         ));
     }
-    tx.pragma_update(None, "user_version", target)?;
+    stamp_minimums(&tx, minimums(migrations))?;
+    tx.pragma_update(None, "user_version", migrations.len() as i32 + 1)?;
     tx.commit()?;
     Ok(())
 }
@@ -563,6 +742,9 @@ mod tests {
     /// The same household at version 3, with imported fractions finer than a
     /// unit (see the file header).
     const FIXTURE_V3: &str = include_str!("migrations/fixtures/v3.sql");
+    /// The version 3 household as a version 4 book stores it, before
+    /// `book_meta`.
+    const FIXTURE_V4: &str = include_str!("migrations/fixtures/v4.sql");
 
     /// Tables a version 3 book no longer has.
     const GONE_IN_V3: &[&str] = &[
@@ -661,6 +843,7 @@ mod tests {
             (1, FIXTURE_V1, 2, 4, ("t-1", "Mercado")),
             (2, FIXTURE_V2, 14, 32, ("t-rent1", "Landlord")),
             (3, FIXTURE_V3, 20, 46, ("t-rent1", "Landlord")),
+            (4, FIXTURE_V4, 20, 46, ("t-rent1", "Landlord")),
         ] {
             let dir = tmp_dir(&format!("v{version}"));
             let app = dir.join("app");
@@ -669,6 +852,10 @@ mod tests {
             migrate(&conn, Some(&app)).unwrap();
 
             assert_eq!(schema_version(&conn).unwrap(), CURRENT_VERSION);
+            assert_eq!(
+                stored_minimums(&conn).unwrap(),
+                Some((MIN_READER_VERSION, MIN_WRITER_VERSION))
+            );
             assert_healthy(&conn);
             let tables = table_names(&conn);
             for gone in GONE_IN_V3 {
@@ -1017,12 +1204,22 @@ mod tests {
     #[test]
     fn migrated_books_match_a_fresh_one() {
         let fresh = db::open_placeholder().unwrap();
-        for (sql, version) in [(FIXTURE_V1, 1), (FIXTURE_V2, 2), (FIXTURE_V3, 3)] {
+        for (sql, version) in [
+            (FIXTURE_V1, 1),
+            (FIXTURE_V2, 2),
+            (FIXTURE_V3, 3),
+            (FIXTURE_V4, 4),
+        ] {
             let conn = memory_book(sql, version);
             migrate(&conn, None).unwrap();
             assert_eq!(
                 schema_of(&conn),
                 schema_of(&fresh),
+                "from version {version}"
+            );
+            assert_eq!(
+                stored_minimums(&conn).unwrap(),
+                stored_minimums(&fresh).unwrap(),
                 "from version {version}"
             );
         }
@@ -1055,7 +1252,13 @@ mod tests {
 
         let conn = db::connect_db(&path).unwrap();
         // The real step runs first, then one that fails half-way.
-        let steps: &[Migration] = &[drop_legacy_tables, failing_step];
+        let steps: &[Migration] = &[
+            MIGRATIONS[0],
+            Migration {
+                run: failing_step,
+                breaks: Breaks::Nothing,
+            },
+        ];
         let err = run_migrations(&conn, steps, Some(&app)).unwrap_err();
         assert!(err.to_string().contains("left as it was"), "{err}");
 
@@ -1085,19 +1288,117 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(FIXTURE_V1).unwrap();
         conn.pragma_update(None, "user_version", 1).unwrap();
-        let steps: &[Migration] = &[orphan_budget];
+        let steps: &[Migration] = &[Migration {
+            run: orphan_budget,
+            breaks: Breaks::Nothing,
+        }];
         assert!(run_migrations(&conn, steps, None).is_err());
         assert_eq!(count(&conn, "budgets"), 1);
         assert_eq!(schema_version(&conn).unwrap(), 1);
     }
 
+    /// A current book re-stamped as saved by a newer Spendo, with
+    /// `minimums` in its `book_meta`.
+    fn newer_book(minimums: (i32, i32)) -> Connection {
+        let conn = db::open_placeholder().unwrap();
+        stamp_minimums(&conn, minimums).unwrap();
+        conn.pragma_update(None, "user_version", CURRENT_VERSION + 2)
+            .unwrap();
+        conn
+    }
+
     #[test]
     fn newer_books_are_never_migrated() {
-        let conn = db::open_placeholder().unwrap();
-        conn.pragma_update(None, "user_version", CURRENT_VERSION + 1)
+        let next = CURRENT_VERSION + 1;
+        for minimums in [(1, next), (next, next), (1, 1)] {
+            let conn = newer_book(minimums);
+            let result = migrate(&conn, None);
+            if minimums.1 > CURRENT_VERSION {
+                assert_eq!(result.unwrap_err().kind(), "readOnly");
+            } else {
+                result.unwrap();
+            }
+            assert_eq!(schema_version(&conn).unwrap(), CURRENT_VERSION + 2);
+            assert_eq!(stored_minimums(&conn).unwrap(), Some(minimums));
+        }
+    }
+
+    #[test]
+    fn migrations_declare_the_minimums_every_book_is_stamped_with() {
+        // v3 and v4 rebuilt tables older versions read; v2 and v5 only
+        // dropped unused tables or added one.
+        assert_eq!((MIN_READER_VERSION, MIN_WRITER_VERSION), (4, 4));
+        let fresh = db::open_placeholder().unwrap();
+        assert_eq!(stored_minimums(&fresh).unwrap(), Some((4, 4)));
+
+        let step = |breaks| Migration {
+            run: drop_legacy_tables,
+            breaks,
+        };
+        use Breaks::*;
+        assert_eq!(minimums(&[]), (1, 1));
+        assert_eq!(minimums(&[step(Nothing), step(Nothing)]), (1, 1));
+        assert_eq!(minimums(&[step(Readers), step(Writers)]), (2, 3));
+        assert_eq!(
+            minimums(&[step(Writers), step(Readers), step(Nothing)]),
+            (3, 3)
+        );
+    }
+
+    #[test]
+    fn newer_books_open_by_what_their_minimums_allow() {
+        let current = CURRENT_VERSION;
+        let next = current + 1;
+        // Ours and older books are always ours to write (and migrate).
+        assert_eq!(access_for(current, None, current), BookAccess::ReadWrite);
+        assert_eq!(access_for(1, Some((9, 9)), current), BookAccess::ReadWrite);
+        // Newer with only additive changes since ours: still writable.
+        assert_eq!(
+            access_for(next + 3, Some((2, current)), current),
+            BookAccess::ReadWrite
+        );
+        // A change older writers would get wrong: read-only, naming it.
+        assert_eq!(
+            access_for(next + 3, Some((current, next + 1)), current),
+            BookAccess::ReadOnly {
+                min_writer: next + 1
+            }
+        );
+        // A change older readers can't follow: refused.
+        assert_eq!(
+            access_for(next, Some((next, next)), current),
+            BookAccess::Refused { min_reader: next }
+        );
+        // No minimums recorded: read-only, as every newer book was.
+        assert_eq!(
+            access_for(next, None, current),
+            BookAccess::ReadOnly { min_writer: next }
+        );
+
+        assert_eq!(
+            book_access(&newer_book((1, current))).unwrap(),
+            BookAccess::ReadWrite
+        );
+        assert_eq!(
+            book_access(&newer_book((1, next))).unwrap(),
+            BookAccess::ReadOnly { min_writer: next }
+        );
+        let conn = newer_book((1, 1));
+        conn.execute("DELETE FROM book_meta WHERE key = 'min_writer_version'", [])
             .unwrap();
-        let err = migrate(&conn, None).unwrap_err();
-        assert_eq!(err.kind(), "readOnly");
-        assert_eq!(schema_version(&conn).unwrap(), CURRENT_VERSION + 1);
+        assert_eq!(stored_minimums(&conn).unwrap(), None);
+        assert_eq!(
+            book_access(&conn).unwrap(),
+            BookAccess::ReadOnly {
+                min_writer: current + 2
+            }
+        );
+    }
+
+    #[test]
+    fn books_before_version_5_have_no_minimums() {
+        let conn = memory_book(FIXTURE_V4, 4);
+        assert_eq!(stored_minimums(&conn).unwrap(), None);
+        assert_eq!(book_access(&conn).unwrap(), BookAccess::ReadWrite);
     }
 }

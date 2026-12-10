@@ -11,7 +11,8 @@ const BASE: BackendMocks = {
       earliestDate: '2023-01-10',
       latestDate: '2024-03-10',
       netWorth: 1500,
-      readOnly: false
+      readOnly: false,
+      minWriterVersion: null
     }
   },
   fetch_nav_badges: { dueSchedules: 0, unclearedTransactions: 0 }

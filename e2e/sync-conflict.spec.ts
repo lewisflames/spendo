@@ -27,7 +27,8 @@ const BOOK: BackendMocks = {
       earliestDate: null,
       latestDate: null,
       netWorth: 0,
-      readOnly: false
+      readOnly: false,
+      minWriterVersion: null
     }
   },
   fetch_active_book: { path: '/sync/home.spendo' },
