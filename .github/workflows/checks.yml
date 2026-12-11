@@ -148,3 +148,52 @@ jobs:
           name: playwright-report
           path: test-results/
           if-no-files-found: ignore
+
+  # The built app with both halves real: a debug build driven through
+  # tauri-driver and WebKitWebDriver under xvfb (`bun run test:smoke`), so a
+  # command missing from `specta_builder`, a missing capability or a broken
+  # event fails here. Pinned for the same reason as `e2e`.
+  smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      # The suite builds its fixture book with `node:sqlite`, which the image's
+      # default Node may not have.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      # A third-party list the image ships (packages.microsoft.com) sometimes
+      # fails the update with a 403; the install still fails on a missing package.
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update || echo "::warning::apt-get update failed; installing from the lists it got"
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf webkit2gtk-driver xvfb
+
+      - run: bun install --frozen-lockfile
+
+      - name: Build the app and install tauri-driver
+        run: bun scripts/smoke-setup.ts
+
+      - name: Run the smoke suite
+        run: xvfb-run --auto-servernum bunx playwright test -c playwright.smoke.config.ts
+
+      - name: Upload screenshots and logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-report
+          path: test-results/smoke/
+          if-no-files-found: ignore
