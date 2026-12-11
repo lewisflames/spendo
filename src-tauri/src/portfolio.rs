@@ -1428,7 +1428,9 @@ pub async fn fetch_realized_gains(
 /// target sum (e.g. 33.4 + 33.3 + 33.3).
 const TARGET_SUM_EPSILON: f64 = 1e-6;
 
-fn fetch_allocation_targets_inner(conn: &Connection) -> Result<Vec<AllocationTarget>, AppError> {
+pub(crate) fn fetch_allocation_targets_inner(
+    conn: &Connection,
+) -> Result<Vec<AllocationTarget>, AppError> {
     let mut stmt = conn
         .prepare(
             "SELECT t.commodity_guid, t.target_pct

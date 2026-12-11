@@ -252,7 +252,9 @@ fn symbol_override_map(conn: &Connection) -> Result<HashMap<String, String>, App
     Ok(rows.collect::<Result<HashMap<_, _>, _>>()?)
 }
 
-fn fetch_symbol_overrides_inner(conn: &Connection) -> Result<Vec<SymbolOverride>, AppError> {
+pub(crate) fn fetch_symbol_overrides_inner(
+    conn: &Connection,
+) -> Result<Vec<SymbolOverride>, AppError> {
     let commodities = list_commodities(conn)?;
     let overrides = symbol_override_map(conn)?;
     Ok(commodities

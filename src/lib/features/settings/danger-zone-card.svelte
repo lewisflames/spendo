@@ -5,7 +5,7 @@
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import SettingSelectRow from './setting-select-row.svelte';
   import { Trash2, RotateCcw } from '@lucide/svelte';
-  import { dbSession, refreshSession } from '$lib/stores/db.svelte';
+  import { dbSession } from '$lib/stores/db.svelte';
   import { resetBookSettings } from '$lib/stores/book-settings.svelte';
   import { clearAppDb } from '$lib/tauri';
   import { errMsg } from '$lib/utils/error';
@@ -23,7 +23,6 @@
       await clearAppDb();
       // Stay in the book: the shell now shows its empty states, so the user
       // can import fresh data without hunting for the file again.
-      refreshSession();
       resetBookSettings();
       clearDialogOpen = false;
       toast.success('Book cleared');

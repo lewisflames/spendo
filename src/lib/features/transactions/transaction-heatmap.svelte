@@ -15,12 +15,9 @@
   import { isBoolean, usePersistedState } from '$lib/hooks/use-persisted-state.svelte';
 
   let {
-    filters,
-    refreshKey = 0
+    filters
   }: {
     filters: Filters;
-    /** Bump to refetch after the ledger changed underneath the same filters. */
-    refreshKey?: number;
   } = $props();
 
   // Mount the grid only once the browser is idle (or after two frames):
@@ -93,9 +90,8 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value && mounted && !collapsed.value,
-    // Reads `debouncedFilters` and `refreshKey`, so changing a filter refetches
-    // (debounced) and a bump refetches right away.
-    fetch: () => (void refreshKey, fetchTransactionHeatmap(debouncedFilters)),
+    // Reads `debouncedFilters`, so changing a filter refetches (debounced).
+    fetch: () => fetchTransactionHeatmap(debouncedFilters),
     label: 'We couldn’t load recent activity'
   });
 

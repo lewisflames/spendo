@@ -10,13 +10,12 @@
     csvPreview,
     deleteCsvPreset,
     fetchAccounts,
-    fetchHomeData,
     type AccountsResult,
     type CsvCommitResult,
     type CsvDetectResult,
     type CsvPreviewResult
   } from '$lib/tauri';
-  import { dbSession, setDbSession } from '$lib/stores/db.svelte';
+  import { dbSession } from '$lib/stores/db.svelte';
   import { errMsg } from '$lib/utils/error';
   import { plural } from '$lib/utils/format.svelte';
   import { flattenAccountsForPicker } from '$lib/features/accounts/account-picker-utils';
@@ -270,12 +269,6 @@
       commitResult = result;
       step = 'done';
       toast.success(`Imported ${plural(result.created, 'transaction')}`);
-      try {
-        const home = await fetchHomeData();
-        setDbSession(home.summary);
-      } catch {
-        // Session refresh is best-effort; the ledger refetches on navigation.
-      }
     } catch (e: unknown) {
       commitError = errMsg(e, 'CSV import failed');
     } finally {

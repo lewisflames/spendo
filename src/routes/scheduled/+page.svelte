@@ -9,7 +9,7 @@
     skipScheduleOccurrence,
     type Schedule
   } from '$lib/tauri';
-  import { dbBootstrapping, dbSession, ensureDbSessionLoaded } from '$lib/stores/db.svelte';
+  import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import ScheduleTable from '$lib/features/schedules/schedule-table.svelte';
   import { Button } from '$lib/components/ui/button';
   import { Plus, CalendarClock } from '@lucide/svelte';
@@ -38,19 +38,12 @@
 
   let busyGuid = $state<string | null>(null);
 
-  async function refreshAfterMutation() {
-    res.reload();
-    // Posting changes ledger totals; keep the session KPIs honest.
-    await ensureDbSessionLoaded(true).catch(() => {});
-  }
-
   async function handlePost(schedule: Schedule) {
     if (busyGuid) return;
     busyGuid = schedule.guid;
     try {
       const txGuid = await postScheduleOccurrence(schedule.guid);
       toast.success(`Posted “${schedule.name}”`);
-      await refreshAfterMutation();
       await openTransaction(txGuid);
     } catch (e: unknown) {
       toast.error(errMsg(e, 'We couldn’t post that occurrence'));
@@ -69,7 +62,7 @@
           ? `Skipped “${schedule.name}”. Next due ${formatDate(next)}`
           : `Skipped “${schedule.name}”`
       );
-      await refreshAfterMutation();
+      res.reload();
     } catch (e: unknown) {
       toast.error(errMsg(e, 'We couldn’t skip that occurrence'));
     } finally {

@@ -617,4 +617,32 @@ mod tests {
         // Still there to retry.
         assert_eq!(stack.len(), 1);
     }
+
+    /// Applying an inverse changeset counts as a write, so an undo refreshes
+    /// mounted pages like the change it reverts (`db::with_conn`).
+    #[test]
+    fn an_undo_is_reported_as_a_write() {
+        let (conn, stack, generation) = setup();
+        record(
+            &conn,
+            &stack,
+            false,
+            |_: &()| Some("Tag renamed".to_string()),
+            || {
+                conn.execute("UPDATE tags SET name = 'other' WHERE guid = 'g1'", [])?;
+                Ok(())
+            },
+        )
+        .unwrap();
+        let writes = Arc::new(AtomicU64::new(0));
+        let sink = writes.clone();
+        let db = db::Database::new(conn, generation, move |_| {
+            sink.fetch_add(1, Ordering::SeqCst);
+        });
+        db::with_conn(&db, "test::undo", |conn| {
+            undo_inner(conn, &stack, None, None)
+        })
+        .unwrap();
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+    }
 }

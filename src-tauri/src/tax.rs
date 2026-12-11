@@ -194,7 +194,7 @@ fn effective_role(
         .find_map(|a| roles.get(a).copied())
 }
 
-fn fetch_tax_roles_inner(conn: &Connection) -> Result<Vec<TaxRoleAssignment>, AppError> {
+pub(crate) fn fetch_tax_roles_inner(conn: &Connection) -> Result<Vec<TaxRoleAssignment>, AppError> {
     let mut roles: Vec<TaxRoleAssignment> = load_roles(conn)?
         .into_iter()
         .map(|(account_guid, role)| TaxRoleAssignment { account_guid, role })

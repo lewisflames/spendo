@@ -45,12 +45,7 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: () => {
-      // Refetch when an account is created or deleted anywhere (the layout’s
-      // account dialog refreshes the session summary).
-      void dbSession.value?.summary.totalAccounts;
-      return fetchAccounts();
-    },
+    fetch: fetchAccounts,
     label: 'We couldn’t load your accounts'
   });
 

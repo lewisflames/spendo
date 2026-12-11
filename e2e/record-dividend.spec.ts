@@ -19,6 +19,7 @@ const MOCKS: BackendMocks = {
   fetch_active_book: { path: '/tmp/test.spendo' },
   fetch_home_data: {
     hasData: true,
+    bookGeneration: 0,
     summary: {
       currency: 'EUR',
       totalAccounts: 3,

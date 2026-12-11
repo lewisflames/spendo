@@ -192,11 +192,14 @@ fn swap_in_book(
     conn: &mut rusqlite::Connection,
     new_conn: rusqlite::Connection,
     generation: &std::sync::atomic::AtomicU64,
-) -> Result<crate::home::DataSummary, AppError> {
+) -> Result<OpenedBook, AppError> {
     let summary = get_summary(&new_conn)?;
     *conn = new_conn;
-    generation.fetch_add(1, Ordering::SeqCst);
-    Ok(summary)
+    Ok(OpenedBook {
+        has_data: true,
+        book_generation: generation.fetch_add(1, Ordering::SeqCst) + 1,
+        summary,
+    })
 }
 
 /// Swap the shared connection to `new_conn` and remember `new_path`.
@@ -211,7 +214,7 @@ async fn activate_book(
     access: Access,
 ) -> Result<OpenedBook, AppError> {
     let generation = state.book_generation.clone();
-    let summary = db::run_swap_blocking(state.db.clone(), move |conn| {
+    let opened = db::run_swap_blocking(state.db.clone(), move |conn| {
         db::checkpoint(conn);
         swap_in_book(conn, new_conn, &generation)
     })
@@ -227,10 +230,7 @@ async fn activate_book(
         log::warn!("couldn't remember the active book: {e}");
     }
     adopt_presence(state, Some(new_path), access).await?;
-    Ok(OpenedBook {
-        has_data: true,
-        summary,
-    })
+    Ok(opened)
 }
 
 /// Hand the active book (and how we hold it) to `Presence::adopt`, off the
@@ -256,13 +256,12 @@ async fn adopt_presence(
 #[specta::specta]
 pub async fn close_book(state: State<'_, AppState>) -> Result<HomeDataResult, AppError> {
     let generation = state.book_generation.clone();
-    db::run_swap_blocking(state.db.clone(), move |conn| {
+    let book_generation = db::run_swap_blocking(state.db.clone(), move |conn| {
         db::checkpoint(conn);
         let placeholder = db::open_placeholder()
             .map_err(|e| AppError::Io(format!("Failed to close book: {e}")))?;
         *conn = placeholder;
-        generation.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(generation.fetch_add(1, Ordering::SeqCst) + 1)
     })
     .await?;
     *db::lock(&state.db_path) = None;
@@ -271,6 +270,7 @@ pub async fn close_book(state: State<'_, AppState>) -> Result<HomeDataResult, Ap
     adopt_presence(&state, None, Access::Untracked).await?;
     Ok(HomeDataResult {
         has_data: false,
+        book_generation,
         summary: None,
     })
 }
@@ -412,9 +412,11 @@ pub async fn save_book_as(
         .as_ref()
         .is_some_and(|p| crate::utils::same_path(p, &new_path));
     if is_same {
+        let generation = state.book_generation.clone();
         return db::run_blocking(state.db.clone(), move |conn| {
             Ok(OpenedBook {
                 has_data: true,
+                book_generation: generation.load(Ordering::SeqCst),
                 summary: get_summary(conn)?,
             })
         })
@@ -441,11 +443,9 @@ pub async fn save_book_as(
     let fresh_path = new_path.clone();
     let generation = state.book_generation.clone();
     let presence = state.presence.clone();
-    let (summary, access) = db::run_swap_blocking(state.db.clone(), move |conn| {
+    let (opened, access) = db::run_swap_blocking(state.db.clone(), move |conn| {
         let (fresh, access) = save_book_as_inner(conn, &fresh_path, &presence)?;
-        *conn = fresh;
-        generation.fetch_add(1, Ordering::SeqCst);
-        Ok((get_summary(conn)?, access))
+        Ok((swap_in_book(conn, fresh, &generation)?, access))
     })
     .await?;
     *db::lock(&state.db_path) = Some(new_path.clone());
@@ -453,10 +453,7 @@ pub async fn save_book_as(
         log::warn!("couldn't remember the active book: {e}");
     }
     adopt_presence(&state, Some(new_path), access).await?;
-    Ok(OpenedBook {
-        has_data: true,
-        summary,
-    })
+    Ok(opened)
 }
 
 #[cfg(test)]

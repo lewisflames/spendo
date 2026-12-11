@@ -27,8 +27,8 @@ use crate::db::{init_db, AppError};
 use crate::spending::{self, SpendingInput};
 use crate::transactions::{self, Filters};
 use crate::{
-    budgets, export, fx, home, nav, payees, portfolio, reconcile, reports, search, tags, tax,
-    transit,
+    attachments, budgets, export, fx, home, import_rules, nav, payees, portfolio, prices,
+    reconcile, reports, schedules, search, settings, sync_conflicts, tags, tax, transit,
 };
 
 /// Commands whose output must ignore future-dated transactions; each has at
@@ -761,19 +761,24 @@ fn snapshots_cover_exactly_the_covered_commands() {
     );
 }
 
-/// Every command registered in `lib.rs` is covered, reuses a covered core,
-/// includes future rows by design, or doesn't report transaction state.
-#[test]
-fn every_command_is_classified() {
+/// The names in `lib.rs`'s `collect_commands!`.
+fn registered_commands() -> Vec<&'static str> {
     let lib = include_str!("lib.rs");
     let start = lib.find("collect_commands![").expect("command list") + 18;
     let end = start + lib[start..].find(']').unwrap();
-    let registered: Vec<&str> = lib[start..end]
+    lib[start..end]
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.rsplit("::").next().unwrap())
-        .collect();
+        .collect()
+}
+
+/// Every command registered in `lib.rs` is covered, reuses a covered core,
+/// includes future rows by design, or doesn't report transaction state.
+#[test]
+fn every_command_is_classified() {
+    let registered = registered_commands();
     assert!(registered.len() > 50, "parsed {registered:?}");
 
     let lists = [COVERED, REUSES_COVERED, INCLUDES_FUTURE, NOT_CURRENT_STATE];
@@ -791,6 +796,110 @@ fn every_command_is_classified() {
         .filter(|c| !registered.contains(c))
         .collect();
     assert!(stale.is_empty(), "no longer registered: {stale:?}");
+}
+
+/// Reads that never touch the book's connection.
+const NOT_BOOK_READS: &[&str] = &[
+    "fetch_active_book",
+    "fetch_book_holder",
+    "fetch_backups",
+    "list_sync_conflicts",
+    "check_journal_ignore",
+    "fetch_install_kind",
+];
+
+/// A write emits `book-mutated`, which makes every mounted page refetch
+/// (`db::with_conn`): a read that wrote would refetch itself in a loop. So
+/// every read runs here on a connection that refuses writes.
+#[test]
+fn read_commands_write_nothing() {
+    let clock = Connection::open_in_memory().unwrap();
+    let probe = Probe::at(&clock, "+0 days");
+    let c = book(probe.year);
+    add_probes(&c, &probe.date);
+    c.execute(
+        "INSERT INTO recurring_schedules
+           (guid, name, frequency, interval_mult, start_date, next_due_date, active, template_json, created_at)
+         VALUES ('rent', 'Rent', 'monthly', 1, '2024-01-01', '2024-01-01', 1,
+           '{\"splits\":[]}', '2024-01-01')",
+        [],
+    )
+    .unwrap();
+    c.execute_batch("PRAGMA query_only = ON;").unwrap();
+    let before = c.total_changes();
+
+    // `json` fails on an error, a refused write included.
+    let mut ran: Vec<String> = snapshots(&c, &probe)
+        .iter()
+        .map(|(label, _)| command_of(label).to_string())
+        .collect();
+    let mut read = |command: &str, _: String| ran.push(command.to_string());
+    read(
+        "fetch_nav_roots",
+        json("roots", accounts::nav_roots_inner(&c)),
+    );
+    read(
+        "fetch_book_currencies",
+        json("currencies", accounts::fetch_book_currencies_inner(&c)),
+    );
+    read(
+        "fetch_import_rules",
+        json("rules", import_rules::fetch_import_rules_inner(&c)),
+    );
+    read(
+        "fetch_tax_roles",
+        json("roles", tax::fetch_tax_roles_inner(&c)),
+    );
+    read(
+        "fetch_attachments",
+        json("attachments", attachments::list_attachments(&c, "div")),
+    );
+    read(
+        "fetch_symbol_overrides",
+        json("overrides", prices::fetch_symbol_overrides_inner(&c)),
+    );
+    read(
+        "fetch_budget_years",
+        json("years", budgets::fetch_budget_years_inner(&c, "groceries")),
+    );
+    read(
+        "fetch_schedules",
+        json("schedules", schedules::fetch_schedules_inner(&c)),
+    );
+    read(
+        "fetch_schedule",
+        json("schedule", schedules::fetch_schedule_inner(&c, "rent")),
+    );
+    read(
+        "fetch_allocation_targets",
+        json("targets", portfolio::fetch_allocation_targets_inner(&c)),
+    );
+    read(
+        "get_book_settings",
+        json("settings", settings::get_book_settings_inner(&c)),
+    );
+    read(
+        "review_sync_conflict",
+        json(
+            "snapshot",
+            sync_conflicts::read_snapshot(&c).map(|s| s.len()),
+        ),
+    );
+    assert_eq!(c.total_changes(), before);
+
+    let unchecked: Vec<_> = registered_commands()
+        .into_iter()
+        .filter(|name| {
+            ["fetch_", "get_", "search_", "list_", "review_", "check_"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+        })
+        .filter(|name| !NOT_BOOK_READS.contains(name) && !ran.iter().any(|r| r == name))
+        .collect();
+    assert!(
+        unchecked.is_empty(),
+        "run these in read_commands_write_nothing: {unchecked:?}"
+    );
 }
 
 /// The value trend starts at a book's first investment event, so a future

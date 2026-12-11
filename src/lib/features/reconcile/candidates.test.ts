@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { toUnits } from '$lib/utils/units';
 import type { ReconcileCandidate } from '$lib/tauri';
 import {
+  carryMarks,
   filterAndSortCandidates,
   pendingReconcileUpdates,
   type CandidateFilter
@@ -99,5 +100,39 @@ describe('pendingReconcileUpdates', () => {
       { splitGuid: 'z', state: 'n' }
     ]);
     expect(pendingReconcileUpdates(stored, new Set(['x', 'z']))).toEqual([]);
+  });
+});
+
+describe('carryMarks', () => {
+  const cleared = { reconcileState: 'c' } as const;
+
+  it('seeds from the stored states without an earlier load', () => {
+    const after = [candidate('a', '2026-01-01', 1), candidate('b', '2026-01-02', 2, cleared)];
+    // `checked` still holds another statement's ticks.
+    expect(carryMarks([], after, new Set(['a']))).toEqual(['b']);
+  });
+
+  it('keeps unsaved ticks and unticks', () => {
+    const list = [candidate('a', '2026-01-01', 1), candidate('b', '2026-01-02', 2, cleared)];
+    expect(carryMarks(list, list, new Set(['a']))).toEqual(['a']);
+  });
+
+  it('follows a stored state that changed under an untouched row', () => {
+    const before = [candidate('a', '2026-01-01', 1), candidate('b', '2026-01-02', 2, cleared)];
+    const after = [candidate('a', '2026-01-01', 1, cleared), candidate('b', '2026-01-02', 2)];
+    expect(carryMarks(before, after, new Set(['b']))).toEqual(['a']);
+  });
+
+  it('takes new rows as stored and drops the ones that left', () => {
+    const before = [candidate('gone', '2026-01-01', 1)];
+    const after = [candidate('n', '2026-01-03', 3), candidate('c', '2026-01-04', 4, cleared)];
+    expect(carryMarks(before, after, new Set(['gone']))).toEqual(['c']);
+  });
+
+  it('matches the stored states after a save', () => {
+    const before = [candidate('a', '2026-01-01', 1), candidate('b', '2026-01-02', 2, cleared)];
+    const after = [candidate('a', '2026-01-01', 1, cleared), candidate('b', '2026-01-02', 2)];
+    const checked = new Set(carryMarks(before, after, new Set(['a'])));
+    expect(pendingReconcileUpdates(after, checked)).toEqual([]);
   });
 });

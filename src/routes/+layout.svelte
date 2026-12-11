@@ -20,9 +20,9 @@
     dbBootstrapping,
     ensureDbSessionLoaded,
     loadActiveBook,
-    refreshSession,
     activeBookPath,
-    bookRevision
+    bookRevision,
+    dataRevision
   } from '$lib/stores/db.svelte';
   import { NAV_CHORD_TARGETS } from '$lib/features/nav/nav-items';
   import { refreshNav } from '$lib/stores/nav.svelte';
@@ -33,6 +33,7 @@
     openRequestedBook,
     reloadBookIfChanged
   } from '$lib/features/book/book-actions';
+  import { listenForBookMutations } from '$lib/features/book/book-mutations';
   import { undoLastChange } from '$lib/features/undo/undo-actions';
   import { onBookChanged } from '$lib/tauri';
   import { TitleBar } from '$lib/components/layout/title-bar';
@@ -134,6 +135,23 @@
     return startAutoUpdateChecks();
   });
 
+  // Every write refreshes what's mounted, whichever command made it.
+  $effect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    listenForBookMutations()
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  });
+
   // Another device may have replaced the book file (synced folder): check on
   // focus, and reload whenever a command was refused because of it.
   onBookChanged(() => void reloadBookIfChanged());
@@ -174,13 +192,18 @@
     void refreshJournalIgnore(conflictBookPath);
   }
 
-  // Keep sidebar roots + badges current while a book is open: they refresh on
-  // navigation and whenever the data summary changes (mutations that return no
-  // summary call `refreshSession()`, which forces a new summary).
+  // Chrome is always mounted now; only the sidebar depends on having a book.
+  // While book-less (welcome) the inset panel keeps its frame through the
+  // explicit classes below, because Sidebar.Inset’s peer-driven styles
+  // (rounded corners, gutter) need a rendered Sidebar.Root to match.
+  let showSidebar = $derived(!!dbSession.value);
+
+  // Keep the sidebar badges current: they refresh on navigation, when a book
+  // opens, and after every swap or write.
   $effect(() => {
-    void dbSession.value;
-    void dbSession.value?.summary.totalTransactions;
-    void dbSession.value?.summary.totalAccounts;
+    void showSidebar;
+    void bookRevision.value;
+    void dataRevision.value;
     void page.url.pathname;
     untrack(() => {
       void refreshNav();
@@ -192,12 +215,6 @@
     const path = dbSession.value ? activeBookPath.value : null;
     untrack(() => void autoPostForBook(path));
   });
-
-  // Chrome is always mounted now; only the sidebar depends on having a book.
-  // While book-less (welcome) the inset panel keeps its frame through the
-  // explicit classes below, because Sidebar.Inset’s peer-driven styles
-  // (rounded corners, gutter) need a rendered Sidebar.Root to match.
-  let showSidebar = $derived(!!dbSession.value);
 
   // Strict onboarding: any route other than the welcome page redirects home
   // while empty. `/about` stays reachable so the welcome footer’s link works.
@@ -343,9 +360,6 @@
 <AccountDialog
   bind:open={accountDialog.value}
   mode="create"
-  onSaved={() => {
-    refreshSession();
-    toast.success('Account created');
-  }}
+  onSaved={() => toast.success('Account created')}
   onError={(msg) => toast.error(msg)}
 />
