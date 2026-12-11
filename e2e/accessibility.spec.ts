@@ -1,4 +1,4 @@
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page } from '@playwright/test';
@@ -466,6 +466,14 @@ async function fitWindow(page: Page, root: Locator) {
  * theme runs only these. */
 const COLOR_RULES = ['color-contrast', 'link-in-text-block'];
 
+/** Switches the theme through the media query the app follows by default. */
+async function switchTheme(page: Page, colorScheme: 'light' | 'dark') {
+  await page.emulateMedia({ colorScheme });
+  await expect(page.locator('html')).toHaveClass(
+    colorScheme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/
+  );
+}
+
 /** Serious and critical violations in both themes, one readable line each. */
 async function violations(page: Page, where: string, root?: Locator): Promise<string[]> {
   const found: string[] = [];
@@ -475,10 +483,7 @@ async function violations(page: Page, where: string, root?: Locator): Promise<st
   const dark = await page.evaluate(() => document.documentElement.classList.contains('dark'));
   const themes = dark ? (['dark', 'light'] as const) : (['light', 'dark'] as const);
   for (const colorScheme of themes) {
-    await page.emulateMedia({ colorScheme });
-    await expect(page.locator('html')).toHaveClass(
-      colorScheme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/
-    );
+    await switchTheme(page, colorScheme);
     await expectStill(page);
     // No iframes, so axe can run in the page instead of opening a blank one
     // to merge the frames' results.
@@ -513,7 +518,7 @@ async function violations(page: Page, where: string, root?: Locator): Promise<st
   return found;
 }
 
-async function check(page: Page, visit: Visit) {
+async function openVisit(page: Page, visit: Visit) {
   await page.clock.setFixedTime(new Date(`${TODAY}T10:30:00`));
   // Skips the view transitions between pages.
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -531,7 +536,10 @@ async function check(page: Page, visit: Visit) {
     content: '*, *::before, *::after { transition: none !important; animation: none !important; }'
   });
   await expectSettled(page, visit.ready(page));
+}
 
+async function check(page: Page, visit: Visit) {
+  await openVisit(page, visit);
   const found = await violations(page, visit.name);
   for (const view of visit.views ?? []) {
     await test.step(view.name, async () => {
@@ -552,6 +560,56 @@ for (const visit of [...Object.values(ROUTES).flat(), ...OTHER]) {
     await check(page, visit);
   });
 }
+
+// The other tests only see the default accent. An accent mostly changes filled
+// buttons, so this measures one per fill token instead of every page again.
+test('text on filled buttons is readable in every accent', async ({ page }) => {
+  const css = readFileSync(fileURLToPath(new URL('../src/app.css', import.meta.url)), 'utf8');
+  // Zinc is the base palette and has no block of its own.
+  const accents = new Set(['zinc', ...[...css.matchAll(/data-accent='(\w+)'/g)].map((m) => m[1])]);
+  expect(accents.size).toBeGreaterThan(1);
+
+  await openVisit(page, ROUTES['/accounts'][0]);
+  // The element that holds each button's text, which is what axe reports.
+  const labels = {
+    '--primary': page.getByRole('button', { name: 'New account' }),
+    '--sidebar-primary': page
+      .getByRole('link', { name: 'New transaction' })
+      .getByText('New transaction')
+  };
+  for (const [token, label] of Object.entries(labels)) {
+    await label.evaluate((el, token) => el.setAttribute('data-axe-token', token), token);
+  }
+
+  const found: string[] = [];
+  let axeSource: string | undefined;
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await switchTheme(page, colorScheme);
+    for (const accent of accents) {
+      await page.evaluate((accent) => (document.documentElement.dataset.accent = accent), accent);
+      await expectStill(page);
+      const results = await new AxeBuilder({ page, axeSource })
+        .setLegacyMode()
+        .include('[data-axe-token]')
+        .withRules(COLOR_RULES)
+        .analyze();
+      axeSource = ';';
+      const measured = [...results.passes, ...results.violations]
+        .filter((r) => r.id === 'color-contrast')
+        .flatMap((r) => r.nodes);
+      for (const token of Object.keys(labels)) {
+        const where = `${accent} ${token} (${colorScheme})`;
+        const nodes = measured.filter((n) => n.html.includes(`data-axe-token="${token}"`));
+        expect(nodes.length, `${where}: its text was not measured`).toBeGreaterThan(0);
+      }
+      for (const node of results.violations.flatMap((v) => v.nodes)) {
+        const why = node.any.map((c) => c.message).join('; ');
+        found.push(`${accent} (${colorScheme}): ${node.html}\n    ${why}`);
+      }
+    }
+  }
+  expect(found, found.join('\n\n')).toEqual([]);
+});
 
 test('every route is checked or excluded with a reason', () => {
   const root = fileURLToPath(new URL('../src/routes', import.meta.url));
