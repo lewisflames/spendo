@@ -1,5 +1,6 @@
 import type { BackendErrorKind } from '$lib/tauri';
-import { bookRevision } from '$lib/stores/db.svelte';
+import { untrack } from 'svelte';
+import { bookRevision, dataRevision } from '$lib/stores/db.svelte';
 import { errKind, errMsg } from '$lib/utils/error';
 
 interface AsyncDataConfig<T> {
@@ -28,9 +29,14 @@ interface AsyncDataConfig<T> {
 /**
  * Effect-scoped async fetch with cancellation, replacing the repeated
  * `let cancelled = false; …; return () => { cancelled = true }` boilerplate.
- * Re-runs whenever the reactive state read by `enabled`/`fetch` changes, and
- * after the open book was reloaded in place (`bookRevision`);
- * stale results are dropped. Previous data is kept while refetching.
+ * Re-runs whenever the reactive state read by `enabled`/`fetch` changes, after
+ * the open book was swapped or reloaded in place (`bookRevision`) and after
+ * any write to it (`dataRevision`); stale results are dropped. Previous data is
+ * kept while refetching.
+ *
+ * A refetch after a write happens in the background: the user didn't ask for
+ * it and may be typing or ticking rows, so with data on screen it leaves
+ * `loading` alone (which dims the page and drops focus).
  */
 export function useAsyncData<T>({ enabled, fetch, onSuccess, onError, label }: AsyncDataConfig<T>) {
   let data = $state<T | null>(null);
@@ -38,9 +44,13 @@ export function useAsyncData<T>({ enabled, fetch, onSuccess, onError, label }: A
   let error = $state<string | null>(null);
   let errorKind = $state<BackendErrorKind | null>(null);
   let reloadSeq = $state(0);
+  // A boolean of its own, so a fresh session summary (after every write, with
+  // `enabled` reading `dbSession.value`) doesn't refetch a second time.
+  const active = $derived(enabled());
+  let seenRevision = untrack(() => dataRevision.value);
 
   $effect(() => {
-    if (!enabled()) {
+    if (!active) {
       data = null;
       loading = false;
       error = null;
@@ -51,9 +61,13 @@ export function useAsyncData<T>({ enabled, fetch, onSuccess, onError, label }: A
     let cancelled = false;
     void reloadSeq;
     void bookRevision.value;
-    loading = true;
-    error = null;
-    errorKind = null;
+    const afterWrite = dataRevision.value !== seenRevision;
+    seenRevision = dataRevision.value;
+    if (!afterWrite || untrack(() => data) === null) {
+      loading = true;
+      error = null;
+      errorKind = null;
+    }
 
     void (async () => {
       let result: T;
@@ -70,6 +84,8 @@ export function useAsyncData<T>({ enabled, fetch, onSuccess, onError, label }: A
       if (cancelled) return;
       data = result;
       loading = false;
+      error = null;
+      errorKind = null;
       onSuccess?.(result);
     })();
 

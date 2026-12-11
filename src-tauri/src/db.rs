@@ -1,10 +1,61 @@
 use rusqlite::{Connection, Result};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tauri::{AppHandle, Emitter, Runtime};
+
+/// The active book's connection, shared by every command. [`with_conn`]
+/// calls `on_write` after a command that wrote, so mounted pages refetch
+/// without each command (or page) having to ask for it.
+pub struct Database {
+    pub(crate) conn: Mutex<Connection>,
+    /// The same counter as `AppState::book_generation`.
+    generation: Arc<AtomicU64>,
+    on_write: Box<dyn Fn(u64) + Send + Sync>,
+}
+
+impl Database {
+    /// `on_write` gets the `book_generation` the write landed in. It runs
+    /// after the DB lock is released, on the command's blocking thread.
+    pub fn new(
+        conn: Connection,
+        generation: Arc<AtomicU64>,
+        on_write: impl Fn(u64) + Send + Sync + 'static,
+    ) -> Self {
+        Database {
+            conn: Mutex::new(conn),
+            generation,
+            on_write: Box::new(on_write),
+        }
+    }
+
+    /// A database nobody listens to.
+    #[cfg(test)]
+    pub(crate) fn unobserved(conn: Connection) -> Self {
+        Database::new(conn, Arc::default(), |_| {})
+    }
+}
+
+/// Frontend event: a command wrote to the open book (`book-mutations.ts`).
+const BOOK_MUTATED: &str = "book-mutated";
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BookMutated {
+    book_generation: u64,
+}
+
+/// The app's [`Database`] `on_write`: tell the frontend.
+pub fn emit_book_mutated<R: Runtime>(app: AppHandle<R>) -> impl Fn(u64) + Send + Sync {
+    move |book_generation| {
+        if let Err(e) = app.emit(BOOK_MUTATED, BookMutated { book_generation }) {
+            log::warn!("couldn't notify the window of a write: {e}");
+        }
+    }
+}
 
 pub struct AppState {
-    pub db: Arc<Mutex<Connection>>,
+    pub db: Arc<Database>,
     /// Bumped on every connection swap (open/create/save-as) while the DB lock
     /// is held. Long-running callers that await the network (price refresh,
     /// import) capture it before their fetch and discard the write if it
@@ -63,7 +114,7 @@ impl AppState {
 /// Run a closure with the DB connection on a blocking thread. Every DB-touching
 /// command must go through here so the tokio runtime threads are never blocked
 /// while the global mutex is held.
-pub async fn run_blocking<T, F>(db: Arc<Mutex<Connection>>, f: F) -> Result<T, AppError>
+pub async fn run_blocking<T, F>(db: Arc<Database>, f: F) -> Result<T, AppError>
 where
     F: FnOnce(&Connection) -> Result<T, AppError> + Send + 'static,
     T: Send + 'static,
@@ -94,31 +145,47 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// successful command that wrote while the file was replaced fails the same
 /// way, its write kept as a conflict copy (`book_file::keep_write_if_replaced`).
 /// Our own writes are adopted afterwards (`book_file::refresh`).
+///
+/// A command that wrote reports it through `Database::on_write`, failed ones
+/// included: `total_changes()` also counts rolled back rows, but a command can
+/// fail after committing part of its work (`post_due_schedules` commits each
+/// occurrence), and a needless refetch is cheaper than a stale page. Only
+/// `BookChanged` stays quiet: the frontend reloads the whole book for it.
+/// Commands a refetch runs must therefore never write, or pages refetch in a
+/// loop (`visibility_tests::read_commands_write_nothing`).
 pub(crate) fn with_conn<T>(
-    db: &Mutex<Connection>,
+    db: &Database,
     command: &str,
     f: impl FnOnce(&mut Connection) -> Result<T, AppError>,
 ) -> Result<T, AppError> {
-    let mut conn = lock(db);
+    let mut conn = lock(&db.conn);
     crate::book_file::ensure_unchanged(&conn)?;
     let changes_before = conn.total_changes();
     let result = guarded(&mut conn, command, f);
-    if result.is_ok() && conn.total_changes() != changes_before {
+    let wrote = conn.total_changes() != changes_before;
+    if wrote && result.is_ok() {
         crate::book_file::keep_write_if_replaced(&conn)?;
     }
     crate::book_file::refresh(&conn);
+    // Swaps bump it under the same lock, so this is the book written to.
+    let generation = db.generation.load(Ordering::SeqCst);
+    drop(conn);
+    if wrote && !matches!(result, Err(AppError::BookChanged(_))) {
+        (db.on_write)(generation);
+    }
     result
 }
 
 /// [`with_conn`] for book swaps: no file check up front (switching away from,
 /// or reloading, a replaced book must work), and a successful closure starts
-/// watching whatever file the connection now has open.
+/// watching whatever file the connection now has open. Never reports a write:
+/// the frontend adopts the new book, and refetches, from the swap's result.
 fn with_swap_conn<T>(
-    db: &Mutex<Connection>,
+    db: &Database,
     command: &str,
     f: impl FnOnce(&mut Connection) -> Result<T, AppError>,
 ) -> Result<T, AppError> {
-    let mut conn = lock(db);
+    let mut conn = lock(&db.conn);
     let result = guarded(&mut conn, command, f);
     if result.is_ok() {
         crate::book_file::watch(&conn);
@@ -206,7 +273,7 @@ where
 /// the `run_blocking` closure that performs the write: connection swaps also
 /// take the DB lock, so the check is authoritative once the lock is held.
 pub(crate) fn ensure_same_book(book_generation: &AtomicU64, expected: u64) -> Result<(), AppError> {
-    if book_generation.load(std::sync::atomic::Ordering::SeqCst) != expected {
+    if book_generation.load(Ordering::SeqCst) != expected {
         return Err(AppError::Validation(
             "Book changed while the operation was preparing. Please try again".to_string(),
         ));
@@ -357,7 +424,7 @@ impl From<rusqlite::Error> for AppError {
 /// Unlike `run_blocking` it skips the book-file check (see [`with_swap_conn`]),
 /// so in-place rewrites such as a restore must call
 /// `book_file::ensure_unchanged` themselves.
-pub async fn run_swap_blocking<T, F>(db: Arc<Mutex<Connection>>, f: F) -> Result<T, AppError>
+pub async fn run_swap_blocking<T, F>(db: Arc<Database>, f: F) -> Result<T, AppError>
 where
     F: FnOnce(&mut Connection) -> Result<T, AppError> + Send + 'static,
     T: Send + 'static,
@@ -1185,17 +1252,17 @@ mod tests {
     fn ensure_same_book_rejects_stale_generation() {
         let generation = AtomicU64::new(7);
         assert!(ensure_same_book(&generation, 7).is_ok());
-        generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        generation.fetch_add(1, Ordering::SeqCst);
         assert!(ensure_same_book(&generation, 7).is_err());
     }
 
-    fn shared_db() -> Arc<Mutex<Connection>> {
+    fn shared_db() -> Arc<Database> {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE t (x INTEGER)").unwrap();
-        Arc::new(Mutex::new(conn))
+        Arc::new(Database::unobserved(conn))
     }
 
-    fn count_rows(db: &Arc<Mutex<Connection>>) -> Result<i64, AppError> {
+    fn count_rows(db: &Arc<Database>) -> Result<i64, AppError> {
         tauri::async_runtime::block_on(run_blocking(db.clone(), |conn| {
             Ok(conn.query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))?)
         }))
@@ -1218,7 +1285,7 @@ mod tests {
             message.contains("db::tests::panic_in_run_blocking_leaves_later_commands_working"),
             "{message}"
         );
-        assert!(!db.is_poisoned());
+        assert!(!db.conn.is_poisoned());
         // The panicked insert rolled back and the connection still serves.
         assert_eq!(count_rows(&db).unwrap(), 0);
     }
@@ -1235,7 +1302,7 @@ mod tests {
         ))
         .unwrap_err();
         assert_eq!(err.kind(), "internal");
-        assert!(lock(&db).is_autocommit());
+        assert!(lock(&db.conn).is_autocommit());
         assert_eq!(count_rows(&db).unwrap(), 0);
     }
 
@@ -1244,12 +1311,165 @@ mod tests {
         let db = shared_db();
         let poisoner = db.clone();
         std::thread::spawn(move || {
-            let _guard = poisoner.lock().unwrap();
+            let _guard = poisoner.conn.lock().unwrap();
             panic!("poison");
         })
         .join()
         .unwrap_err();
-        assert!(db.is_poisoned());
+        assert!(db.conn.is_poisoned());
         assert_eq!(count_rows(&db).unwrap(), 0);
+    }
+
+    /// A database recording the generation of every reported write.
+    fn observed_db() -> (Arc<Database>, Arc<AtomicU64>, Arc<Mutex<Vec<u64>>>) {
+        let conn = Connection::open_in_memory().unwrap();
+        configure_connection(&conn, false).unwrap();
+        init_db(&conn).unwrap();
+        let generation = Arc::new(AtomicU64::new(3));
+        let writes: Arc<Mutex<Vec<u64>>> = Arc::default();
+        let sink = writes.clone();
+        let db = Database::new(conn, generation.clone(), move |g| lock(&sink).push(g));
+        (Arc::new(db), generation, writes)
+    }
+
+    fn insert_tag(conn: &Connection, name: &str) -> Result<(), AppError> {
+        conn.execute(
+            "INSERT INTO tags (guid, name, created_at) VALUES (?1, ?1, '2026-01-01')",
+            [name],
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_write_is_reported_once_with_its_generation_and_a_read_never() {
+        let (db, generation, writes) = observed_db();
+        with_conn(&db, "test::write", |conn| {
+            insert_tag(conn, "a")?;
+            insert_tag(conn, "b")
+        })
+        .unwrap();
+        assert_eq!(*lock(&writes), [3], "one report per command");
+
+        generation.fetch_add(1, Ordering::SeqCst);
+        tauri::async_runtime::block_on(run_blocking(db.clone(), |conn| insert_tag(conn, "c")))
+            .unwrap();
+        assert_eq!(*lock(&writes), [3, 4]);
+
+        with_conn(&db, "test::read", |conn| {
+            Ok(conn.query_row("SELECT COUNT(*) FROM tags", [], |r| r.get::<_, i64>(0))?)
+        })
+        .unwrap();
+        // A statement that matched no row changed nothing either.
+        with_conn(&db, "test::noop", |conn| {
+            Ok(conn.execute("DELETE FROM tags WHERE guid = 'none'", [])?)
+        })
+        .unwrap();
+        with_conn(&db, "test::refused", |_| -> Result<(), AppError> {
+            Err(AppError::Validation("no".to_string()))
+        })
+        .unwrap_err();
+        assert_eq!(*lock(&writes), [3, 4]);
+    }
+
+    #[test]
+    fn the_report_runs_after_the_lock_is_released() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        let slot: Arc<std::sync::OnceLock<Arc<Database>>> = Arc::default();
+        let free = Arc::new(Mutex::new(false));
+        let (db_slot, seen) = (slot.clone(), free.clone());
+        let db = Arc::new(Database::new(conn, Arc::default(), move |_| {
+            *lock(&seen) = db_slot.get().unwrap().conn.try_lock().is_ok();
+        }));
+        slot.set(db.clone()).ok().unwrap();
+        with_conn(&db, "test::write", |conn| insert_tag(conn, "a")).unwrap();
+        assert!(*lock(&free));
+    }
+
+    /// `total_changes()` counts rolled back rows, so a failed write reports
+    /// too. That over-report is wanted: the counter can't tell it from a
+    /// command that committed some of its work before failing.
+    #[test]
+    fn a_failed_command_that_touched_rows_is_reported() {
+        let (db, _, writes) = observed_db();
+        with_conn(&db, "test::partial", |conn| -> Result<(), AppError> {
+            with_tx_err(conn, || insert_tag(conn, "kept"))?;
+            Err(AppError::Internal("later step failed".to_string()))
+        })
+        .unwrap_err();
+        assert_eq!(*lock(&writes), [3], "committed work is shown");
+
+        with_conn(&db, "test::rolled_back", |conn| {
+            with_tx_err(conn, || -> Result<(), AppError> {
+                insert_tag(conn, "gone")?;
+                Err(AppError::Validation("no".to_string()))
+            })
+        })
+        .unwrap_err();
+        assert_eq!(*lock(&writes), [3, 3]);
+        let tags: i64 = lock(&db.conn)
+            .query_row("SELECT COUNT(*) FROM tags", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(tags, 1);
+    }
+
+    /// The frontend reloads the book for `bookChanged`; refetching through
+    /// the orphaned connection as well would only fail again.
+    #[test]
+    fn a_write_to_a_replaced_book_is_not_reported() {
+        let (dir, path) = tmp_book("mutated-replaced");
+        let conn = connect_db(&path).unwrap();
+        init_db(&conn).unwrap();
+        crate::book_file::watch(&conn);
+        let writes: Arc<Mutex<Vec<u64>>> = Arc::default();
+        let sink = writes.clone();
+        let db = Database::new(conn, Arc::default(), move |g| lock(&sink).push(g));
+        let incoming = dir.join("incoming.spendo");
+        drop(connect_db(&incoming).unwrap());
+        let err = with_conn(&db, "test::write", |conn| {
+            with_tx_err(conn, || {
+                insert_tag(conn, "a")?;
+                std::fs::rename(&incoming, &path).unwrap();
+                Ok::<_, AppError>(())
+            })
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), "bookChanged");
+        assert!(lock(&writes).is_empty());
+        drop(db);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The listener is hand-written, so nothing else ties the two ends.
+    #[test]
+    fn the_frontend_listens_for_the_emitted_event() {
+        let listener = include_str!("../../src/lib/features/book/book-mutations.ts");
+        assert!(listener.contains(&format!("const BOOK_MUTATED = '{BOOK_MUTATED}';")));
+        assert!(listener.contains("event.payload.bookGeneration"));
+        let payload = serde_json::to_value(BookMutated { book_generation: 3 }).unwrap();
+        assert_eq!(payload, serde_json::json!({ "bookGeneration": 3 }));
+    }
+
+    /// A swap's result already carries the new book to the frontend.
+    #[test]
+    fn swaps_are_not_reported() {
+        let (db, _, writes) = observed_db();
+        tauri::async_runtime::block_on(run_swap_blocking(db, |conn| insert_tag(conn, "a")))
+            .unwrap();
+        assert!(lock(&writes).is_empty());
+    }
+
+    /// Clear all data goes through `run_blocking`, not a swap: it reports the
+    /// generation it bumped to, so the frontend doesn't drop it as stale.
+    #[test]
+    fn clearing_a_book_is_reported_with_the_new_generation() {
+        let (db, generation, writes) = observed_db();
+        with_conn(&db, "test::clear", |conn| {
+            clear_db(conn)?;
+            generation.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(*lock(&writes), [4]);
     }
 }

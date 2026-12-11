@@ -227,6 +227,7 @@ pub(crate) fn refresh(conn: &Connection) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::Database;
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -339,7 +340,7 @@ mod tests {
         let (dir, path) = tmp_book("refused");
         let conn = open(&path);
         watch(&conn);
-        let db = Mutex::new(conn);
+        let db = Database::unobserved(conn);
         db::with_conn(&db, "test::write", |conn| {
             insert_commodity(conn, "c-before");
             Ok(())
@@ -380,7 +381,7 @@ mod tests {
         let (dir, path) = tmp_book("mid-command");
         let conn = open(&path);
         watch(&conn);
-        let db = Mutex::new(conn);
+        let db = Database::unobserved(conn);
 
         let incoming = dir.join("incoming.spendo");
         {
@@ -421,7 +422,7 @@ mod tests {
         let probe = db::with_conn(&db, "test::probe", |_| Ok(())).unwrap_err();
         assert_eq!(probe.kind(), "bookChanged");
         {
-            let mut guard = db::lock(&db);
+            let mut guard = db::lock(&db.conn);
             *guard = open(&path);
             watch(&guard);
         }
@@ -443,7 +444,7 @@ mod tests {
         let (dir, path) = tmp_book("dbmoved");
         let conn = open(&path);
         watch(&conn);
-        let db = Mutex::new(conn);
+        let db = Database::unobserved(conn);
         let incoming = dir.join("incoming.spendo");
         drop(open(&incoming));
 
@@ -469,7 +470,7 @@ mod tests {
         let (dir, path) = tmp_book("mid-read");
         let conn = open(&path);
         watch(&conn);
-        let db = Mutex::new(conn);
+        let db = Database::unobserved(conn);
         let incoming = dir.join("incoming.spendo");
         drop(open(&incoming));
 

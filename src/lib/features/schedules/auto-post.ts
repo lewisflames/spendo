@@ -1,5 +1,4 @@
 import { toast } from '$lib/components/ui/sonner';
-import { refreshSession } from '$lib/stores/db.svelte';
 import { postDueSchedules, type AutoPostResult } from '$lib/tauri';
 import { plural } from '$lib/utils/format.svelte';
 
@@ -33,7 +32,6 @@ export async function autoPostForBook(path: string | null): Promise<void> {
     const messages = autoPostMessages(result);
     if (messages.posted) toast.success(messages.posted);
     if (messages.failed) toast.error(messages.failed);
-    if (result.posted > 0) refreshSession();
   } catch {
     // stays due; the badge and Scheduled page surface it
   }

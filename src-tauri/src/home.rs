@@ -3,6 +3,7 @@ use chrono::Local;
 use rusqlite::Connection;
 use serde::Serialize;
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use tauri::State;
 
 use crate::db::{run_blocking, AppState};
@@ -31,15 +32,20 @@ pub struct DataSummary {
 #[serde(rename_all = "camelCase")]
 pub struct HomeDataResult {
     pub has_data: bool,
+    /// `AppState::book_generation` the summary was read in: the frontend
+    /// drops `book-mutated` events from an earlier book.
+    pub book_generation: u64,
     pub summary: Option<DataSummary>,
 }
 
 /// A book just opened, created, saved as, reloaded or restored (or its base
 /// currency set): it always has a summary.
-#[derive(serde::Serialize, specta::Type)]
+#[derive(Debug, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenedBook {
     pub has_data: bool,
+    /// As in [`HomeDataResult`].
+    pub book_generation: u64,
     pub summary: DataSummary,
 }
 
@@ -265,10 +271,13 @@ pub async fn fetch_home_data(state: State<'_, AppState>) -> Result<HomeDataResul
     // states and the import paths stay reachable. `has_data` keeps tracking
     // whether accounts exist; only `summary` is tied to the book being open.
     let book_open = crate::db::lock(&state.db_path).is_some();
+    let generation = state.book_generation.clone();
     run_blocking(state.db.clone(), move |conn| {
+        let book_generation = generation.load(Ordering::SeqCst);
         if !book_open {
             return Ok(HomeDataResult {
                 has_data: false,
+                book_generation,
                 summary: None,
             });
         }
@@ -278,6 +287,7 @@ pub async fn fetch_home_data(state: State<'_, AppState>) -> Result<HomeDataResul
 
         Ok(HomeDataResult {
             has_data: cnt > 0,
+            book_generation,
             summary: Some(get_summary(conn)?),
         })
     })

@@ -596,7 +596,7 @@ pub struct NavRoot {
 /// Resolve the ACCOUNTS sidebar entries: one top-level account (child of any
 /// ROOT) per category, preferring the canonical name when several share a
 /// category. Always returns the five categories in balance-sheet order.
-fn nav_roots_inner(conn: &Connection) -> Result<Vec<NavRoot>, AppError> {
+pub(crate) fn nav_roots_inner(conn: &Connection) -> Result<Vec<NavRoot>, AppError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT guid, name, account_type FROM accounts
              WHERE parent_guid IN (SELECT guid FROM accounts WHERE account_type = 'ROOT')
@@ -664,7 +664,9 @@ pub struct BookCurrency {
     pub mnemonic: String,
 }
 
-fn fetch_book_currencies_inner(conn: &Connection) -> Result<Vec<BookCurrency>, AppError> {
+pub(crate) fn fetch_book_currencies_inner(
+    conn: &Connection,
+) -> Result<Vec<BookCurrency>, AppError> {
     Ok(fx::list_book_currencies(conn)?
         .into_iter()
         .map(|(guid, mnemonic)| BookCurrency { guid, mnemonic })

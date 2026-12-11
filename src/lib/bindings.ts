@@ -937,6 +937,11 @@ export type HoldingTransaction = {
 
 export type HomeDataResult = {
 	hasData: boolean,
+	/**
+	 *  `AppState::book_generation` the summary was read in: the frontend
+	 *  drops `book-mutated` events from an earlier book.
+	 */
+	bookGeneration: number,
 	summary: DataSummary | null,
 };
 
@@ -1102,6 +1107,8 @@ export type OpenLot = {
  */
 export type OpenedBook = {
 	hasData: boolean,
+	/**  As in [`HomeDataResult`]. */
+	bookGeneration: number,
 	summary: DataSummary,
 };
 

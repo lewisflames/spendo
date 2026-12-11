@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tauri::State;
 
-use crate::db::{self, AppError, AppState};
+use crate::db::{self, AppError, AppState, Database};
 use crate::home::{get_summary, OpenedBook};
 
 /// Daily snapshots kept per book (one per day, so about a week back).
@@ -317,7 +317,7 @@ fn daily_snapshot_inner(
     snapshot_into(conn, &dir, BackupReason::Daily, None).map(Some)
 }
 
-fn run_daily_check(db: &Mutex<Connection>, app_data_dir: &Path) {
+fn run_daily_check(db: &Database, app_data_dir: &Path) {
     let result = db::with_conn(db, "backups::daily_check", |conn| {
         daily_snapshot_inner(conn, app_data_dir)
     });
@@ -327,14 +327,14 @@ fn run_daily_check(db: &Mutex<Connection>, app_data_dir: &Path) {
 }
 
 /// Daily check for a book that was just opened, off the command's thread.
-pub(crate) fn spawn_daily_check(db: Arc<Mutex<Connection>>, app_data_dir: PathBuf) {
+pub(crate) fn spawn_daily_check(db: Arc<Database>, app_data_dir: PathBuf) {
     tauri::async_runtime::spawn_blocking(move || run_daily_check(&db, &app_data_dir));
 }
 
 /// Background thread: check shortly after startup (so the copy doesn't hold
 /// the DB lock while the first pages load), then hourly so a session left open
 /// across midnight still gets its next daily snapshot.
-pub(crate) fn start_daily_thread(db: Arc<Mutex<Connection>>, app_data_dir: PathBuf) {
+pub(crate) fn start_daily_thread(db: Arc<Database>, app_data_dir: PathBuf) {
     std::thread::spawn(move || {
         std::thread::sleep(STARTUP_DELAY);
         loop {
@@ -514,17 +514,18 @@ pub async fn restore_backup(
     let generation = state.book_generation.clone();
     // SAFETY: like Save As, the restore must run against the live connection,
     // so its file I/O (safety snapshot, page copy) happens under the DB lock.
-    let summary = db::run_swap_blocking(state.db.clone(), move |conn| {
+    let (summary, book_generation) = db::run_swap_blocking(state.db.clone(), move |conn| {
         // Swaps skip the book-file check; a restore writes in place, so it
         // must not land in a file another device already replaced.
         crate::book_file::ensure_unchanged(conn)?;
         let summary = restore_backup_inner(conn, &app_data_dir, &file_name)?;
-        generation.fetch_add(1, Ordering::SeqCst);
-        Ok(summary)
+        let book_generation = generation.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok((summary, book_generation))
     })
     .await?;
     Ok(OpenedBook {
         has_data: true,
+        book_generation,
         summary,
     })
 }
@@ -868,5 +869,28 @@ mod tests {
             .iter()
             .all(|e| e.reason != BackupReason::BeforeRestore));
         std::fs::remove_dir_all(&app).ok();
+    }
+
+    /// `VACUUM INTO` only reads the book: the hourly daily check must not
+    /// make every mounted page refetch.
+    #[test]
+    fn a_snapshot_is_not_reported_as_a_write() {
+        let dir = tmp_dir("unreported");
+        let app = dir.join("app");
+        let conn = book_with_tx(&dir.join("book.spendo"));
+        let writes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let sink = writes.clone();
+        let db = Database::new(conn, Arc::default(), move |_| {
+            sink.fetch_add(1, Ordering::SeqCst);
+        });
+        run_daily_check(&db, &app);
+        let taken = db::with_conn(&db, "test::list", |conn| {
+            list_entries(&require_dir(&app, conn)?)
+        })
+        .unwrap();
+        assert_eq!(taken.len(), 1);
+        assert_eq!(writes.load(Ordering::SeqCst), 0);
+        drop(db);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

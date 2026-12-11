@@ -1,9 +1,10 @@
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::HashSet;
+use std::sync::atomic::Ordering;
 use tauri::State;
 
 use crate::db::{run_blocking, with_tx_err, AppError, AppState};
-use crate::home::{get_summary, OpenedBook};
+use crate::home::{get_summary, DataSummary, OpenedBook};
 use crate::utils;
 
 /// Canonical root accounts every book gets: (display name, category). The
@@ -101,7 +102,7 @@ pub(crate) fn seed_empty_book(conn: &Connection, mnemonic: &str) -> Result<(), A
     })
 }
 
-fn set_base_currency_inner(conn: &Connection, currency: &str) -> Result<OpenedBook, AppError> {
+fn set_base_currency_inner(conn: &Connection, currency: &str) -> Result<DataSummary, AppError> {
     let mnemonic = normalize_mnemonic(currency)?;
 
     let root: Option<(String, Option<String>)> = conn
@@ -143,10 +144,7 @@ fn set_base_currency_inner(conn: &Connection, currency: &str) -> Result<OpenedBo
         rusqlite::params![commodity_guid, root_guid],
     )?;
 
-    Ok(OpenedBook {
-        has_data: true,
-        summary: get_summary(conn)?,
-    })
+    get_summary(conn)
 }
 
 #[tauri::command]
@@ -155,8 +153,13 @@ pub async fn set_base_currency(
     state: State<'_, AppState>,
     currency: String,
 ) -> Result<OpenedBook, AppError> {
+    let generation = state.book_generation.clone();
     run_blocking(state.db.clone(), move |conn| {
-        set_base_currency_inner(conn, &currency)
+        Ok(OpenedBook {
+            has_data: true,
+            summary: set_base_currency_inner(conn, &currency)?,
+            book_generation: generation.load(Ordering::SeqCst),
+        })
     })
     .await
 }
@@ -256,7 +259,7 @@ mod tests {
         let conn = setup();
         seed_empty_book(&conn, "USD").unwrap();
         let result = set_base_currency_inner(&conn, "eur").unwrap();
-        assert_eq!(result.summary.currency, "EUR");
+        assert_eq!(result.currency, "EUR");
     }
 
     #[test]

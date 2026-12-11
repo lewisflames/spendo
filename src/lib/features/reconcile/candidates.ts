@@ -52,3 +52,25 @@ export function pendingReconcileUpdates(
     .filter((c) => (checked.has(c.splitGuid) ? 'c' : 'n') !== c.reconcileState)
     .map((c) => ({ splitGuid: c.splitGuid, state: checked.has(c.splitGuid) ? 'c' : 'n' }));
 }
+
+/**
+ * Ticked splits after the same statement was refetched: a tick the user
+ * changed since `before` was loaded stays, every other row follows its stored
+ * state, so a background refresh never loses unsaved marks nor hides a change
+ * made elsewhere. With no `before` the stored states seed the ticks.
+ */
+export function carryMarks(
+  before: readonly ReconcileCandidate[],
+  after: readonly ReconcileCandidate[],
+  checked: Pick<Set<string>, 'has'>
+): string[] {
+  const stored = new Map(before.map((c) => [c.splitGuid, c.reconcileState === 'c']));
+  return after
+    .filter((c) => {
+      const was = stored.get(c.splitGuid);
+      const ticked = checked.has(c.splitGuid);
+      const unsaved = was !== undefined && ticked !== was;
+      return unsaved ? ticked : c.reconcileState === 'c';
+    })
+    .map((c) => c.splitGuid);
+}

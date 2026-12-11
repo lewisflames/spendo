@@ -13,7 +13,7 @@
   import { CalendarDays, CircleCheck, FileUp, Undo2, X } from '@lucide/svelte';
   import { toast } from '$lib/components/ui/sonner';
   import { Button } from '$lib/components/ui/button';
-  import { dbSession, dbBootstrapping, refreshSession } from '$lib/stores/db.svelte';
+  import { dbSession, dbBootstrapping } from '$lib/stores/db.svelte';
   import { appSettings } from '$lib/stores/settings.svelte';
   import {
     csvDetect,
@@ -67,6 +67,7 @@
     type StatementColumns
   } from '$lib/features/reconcile/statement-columns';
   import {
+    carryMarks,
     filterAndSortCandidates,
     pendingReconcileUpdates
   } from '$lib/features/reconcile/candidates';
@@ -133,14 +134,15 @@
   // Local cleared set, seeded from the backend 'c' states per statement.
   // SvelteSet (not a reassigned $state Set) so checkbox toggles stay reactive.
   let checked = new SvelteSet<string>();
-  // Identity of the last data object we seeded from: a reload (save, undo)
-  // yields a fresh object, which reseeds; same-object renders only prune.
+  // The last data object `checked` was synced with. A refetch of the same
+  // statement (after any write to the book, here or elsewhere) carries unsaved
+  // ticks over; another account or statement date reseeds from the stored
+  // states; same-object renders only prune.
   let syncedInfo = $state<ReconcileInfo | null>(null);
   let lastClicked = $state<string | null>(null);
-  // Set before a reload that must not drop unsaved ticks (a transaction
-  // created from the statement, a statement that moved the date): rows
-  // already shown keep their tick, new ones start from their stored state.
-  let keepMarksOnReload = false;
+  // Set when reading a statement file moves the date: that date change isn't
+  // a switch to another statement, so it carries ticks over too.
+  let keepMarksOnDateMove = false;
 
   // ── statement CSV ─────────────────────────────────────────────────────────
 
@@ -173,20 +175,22 @@
     if (!info) return;
     untrack(() => {
       if (info !== syncedInfo) {
-        const shown =
-          keepMarksOnReload && syncedInfo
-            ? new Set(syncedInfo.candidates.map((c) => c.splitGuid))
-            : null;
-        const ticked = new Set(checked);
-        keepMarksOnReload = false;
+        const sameStatement =
+          syncedInfo?.accountGuid === info.accountGuid &&
+          (syncedInfo.statementDate === info.statementDate || keepMarksOnDateMove);
+        const ticks = carryMarks(
+          sameStatement && syncedInfo ? syncedInfo.candidates : [],
+          info.candidates,
+          checked
+        );
+        keepMarksOnDateMove = false;
         syncedInfo = info;
         checked.clear();
-        for (const c of info.candidates) {
-          const tick = shown?.has(c.splitGuid) ? ticked.has(c.splitGuid) : c.reconcileState === 'c';
-          if (tick) checked.add(c.splitGuid);
+        for (const g of ticks) checked.add(g);
+        if (!sameStatement) autoTicked.clear();
+        if (!sameStatement || !info.candidates.some((c) => c.splitGuid === lastClicked)) {
+          lastClicked = null;
         }
-        if (!shown) autoTicked.clear();
-        lastClicked = null;
       } else {
         // Same data reloaded in place: drop guids that disappeared (e.g.
         // reconciled elsewhere) so `dirty` can't wedge on rows no longer shown.
@@ -271,7 +275,7 @@
       if (ending && ending.balance !== null) {
         const date = ending.date > today.value ? today.value : ending.date;
         if (date !== statementDate) {
-          keepMarksOnReload = true;
+          keepMarksOnDateMove = true;
           statementDate = date;
         }
         endingBalanceInput = unitsToDecimal(ending.balance);
@@ -291,8 +295,6 @@
 
   function statementTransactionCreated() {
     toast.success('Transaction created');
-    keepMarksOnReload = true;
-    refreshSession();
     res.reload();
   }
 
@@ -510,9 +512,6 @@
     saving = true;
     try {
       await markReconcileSplits(g, statementDate, updates);
-      // Saving progress doesn’t move the summary counters; refresh the session
-      // so nav roots and badges pick up any changes.
-      refreshSession();
       toast.success('Progress saved');
       res.reload();
       return true;

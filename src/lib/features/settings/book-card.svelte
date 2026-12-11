@@ -55,7 +55,7 @@
     savingCurrency = true;
     try {
       const result = await setBaseCurrency(v);
-      setDbSession(result.summary);
+      setDbSession(result);
       toast.success(`Base currency set to ${v}`);
     } catch (e: unknown) {
       toast.error(errMsg(e, 'We couldn’t change the currency'));

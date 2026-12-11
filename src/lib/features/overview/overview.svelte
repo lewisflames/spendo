@@ -61,7 +61,6 @@
   const month = useAsyncData({
     enabled: () => !!dbSession.value,
     fetch: () => {
-      void dbSession.value?.summary.totalTransactions;
       const { prevFrom, prevTo } = computePrevRange(monthStart, today);
       return fetchPnlReport(monthStart, today, prevFrom, prevTo);
     },
@@ -70,30 +69,19 @@
 
   const trend = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: () => {
-      void dbSession.value?.summary.totalTransactions;
-      return fetchPnlTrend(trendStart, today);
-    },
+    fetch: () => fetchPnlTrend(trendStart, today),
     label: 'We couldn’t load that chart'
   });
 
   const netWorth = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: () => {
-      // Also track the KPI value so a price refresh redraws the line with it.
-      void dbSession.value?.summary.totalTransactions;
-      void dbSession.value?.summary.netWorth;
-      return fetchNetWorthTrend();
-    },
+    fetch: fetchNetWorthTrend,
     label: 'We couldn’t load that chart'
   });
 
   const recent = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: () => {
-      void dbSession.value?.summary.totalTransactions;
-      return fetchTransactions(1, RECENT_COUNT, {}, 'date', 'desc');
-    },
+    fetch: () => fetchTransactions(1, RECENT_COUNT, {}, 'date', 'desc'),
     label: 'We couldn’t load recent transactions'
   });
 

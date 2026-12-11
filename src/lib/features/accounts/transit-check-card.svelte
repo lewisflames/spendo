@@ -16,19 +16,9 @@
   import { ZERO_UNITS } from '$lib/utils/units';
   import { openTransaction } from '$lib/utils/navigation';
 
-  let {
-    version = null
-  }: {
-    /** Any value that changes when the account’s ledger reloads; triggers a refetch. */
-    version?: unknown;
-  } = $props();
-
   const res = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: () => {
-      void version;
-      return fetchTransitCheck();
-    },
+    fetch: fetchTransitCheck,
     label: 'We couldn’t check this account’s transfers'
   });
 

@@ -7,7 +7,8 @@ export const navBadges = $state<{ value: NavBadges }>({
 
 let requestSeq = 0;
 
-/** Refresh the sidebar badges. Failures keep the previous
+/** Refresh the sidebar badges (the layout does after every write and
+ * navigation). Failures keep the previous
  * values: the shell must never break on a transient query error. Responses
  * from an older refresh are dropped so a fast book switch cannot overwrite
  * the new book’s nav. */

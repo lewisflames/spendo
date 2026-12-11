@@ -12,12 +12,7 @@
     type BulkTarget,
     type TransactionRow
   } from '$lib/tauri';
-  import {
-    activeBookPath,
-    dbBootstrapping,
-    dbSession,
-    refreshSession
-  } from '$lib/stores/db.svelte';
+  import { activeBookPath, dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { appSettings, applyPageSize } from '$lib/stores/settings.svelte';
   import TransactionFilters from '$lib/features/transactions/transaction-filters.svelte';
   import TransactionTable, {
@@ -215,7 +210,6 @@
   let anchor: string | null = null;
   let bulkKind = $state<BulkAction['kind']>('moveSplits');
   let bulkOpen = $state(false);
-  let heatmapKey = $state(0);
 
   let rows = $derived(res.data?.transactions ?? []);
   let total = $derived(res.data?.total ?? 0);
@@ -285,11 +279,9 @@
     if (result.changed > 0) toastUndoable(message, result.undo);
     else toast.info(message);
     clearSelection();
-    heatmapKey += 1;
     res.reload();
     tagsRes.reload();
     payeesRes.reload();
-    refreshSession();
   }
 </script>
 
@@ -307,7 +299,7 @@
         : meta.description}
     />
 
-    <TransactionHeatmap {filters} refreshKey={heatmapKey} />
+    <TransactionHeatmap {filters} />
 
     <TransactionFilters
       bind:search={searchInput}

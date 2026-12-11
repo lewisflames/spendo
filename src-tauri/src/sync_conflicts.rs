@@ -166,7 +166,7 @@ type SplitKey = (String, Units, Quantity, String);
 
 /// Everything compared for one transaction.
 #[derive(Debug, Default, PartialEq)]
-struct TxSnap {
+pub(crate) struct TxSnap {
     post_date: String,
     description: Option<String>,
     num: Option<String>,
@@ -185,7 +185,7 @@ struct TxSnap {
 /// files, it isn't a "current state" view). Only what every version has is
 /// read (payees from wherever the copy's version keeps them), so an older copy
 /// compares without being migrated.
-fn read_snapshot(conn: &Connection) -> Result<HashMap<String, TxSnap>, AppError> {
+pub(crate) fn read_snapshot(conn: &Connection) -> Result<HashMap<String, TxSnap>, AppError> {
     let mut txs: HashMap<String, TxSnap> = HashMap::new();
     let mut stmt =
         conn.prepare("SELECT guid, post_date, description, num, notes FROM transactions")?;

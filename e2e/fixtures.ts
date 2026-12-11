@@ -56,7 +56,7 @@ export async function mockBackend(page: Page, mocks: BackendMocks): Promise<void
 
 /** Mocks for a session with no book open (the welcome screen). */
 export const NO_BOOK: BackendMocks = {
-  fetch_home_data: { hasData: false, summary: null },
+  fetch_home_data: { hasData: false, bookGeneration: 0, summary: null },
   fetch_active_book: { path: null }
 };
 

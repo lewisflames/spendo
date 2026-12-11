@@ -92,7 +92,7 @@ fn fetch_rule(conn: &Connection, id: i64) -> Result<ImportRule, AppError> {
     })
 }
 
-fn fetch_import_rules_inner(conn: &Connection) -> Result<Vec<ImportRule>, AppError> {
+pub(crate) fn fetch_import_rules_inner(conn: &Connection) -> Result<Vec<ImportRule>, AppError> {
     let mut stmt = conn
         .prepare(
             "SELECT r.id, r.priority, r.match_type, r.pattern, r.account_guid,

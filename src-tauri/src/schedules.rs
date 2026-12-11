@@ -663,7 +663,7 @@ fn fetch_row(conn: &Connection, guid: &str) -> Result<ScheduleRow, AppError> {
         })
 }
 
-fn fetch_schedule_inner(conn: &Connection, guid: &str) -> Result<Schedule, AppError> {
+pub(crate) fn fetch_schedule_inner(conn: &Connection, guid: &str) -> Result<Schedule, AppError> {
     to_schedule(conn, fetch_row(conn, guid)?)
 }
 
@@ -793,7 +793,7 @@ fn set_schedule_active_inner(
     fetch_schedule_inner(conn, guid)
 }
 
-fn fetch_schedules_inner(conn: &Connection) -> Result<Vec<Schedule>, AppError> {
+pub(crate) fn fetch_schedules_inner(conn: &Connection) -> Result<Vec<Schedule>, AppError> {
     let sql = format!(
         "SELECT {SELECT_COLS} FROM recurring_schedules
          ORDER BY active DESC, next_due_date IS NULL, next_due_date, name"

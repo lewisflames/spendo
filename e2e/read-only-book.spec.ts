@@ -26,7 +26,7 @@ const BANNER = 'This book was saved by a newer Spendo.';
 test('a book from a newer Spendo shows the read-only banner', async ({ page }) => {
   await mockBackend(page, {
     ...BOOK,
-    fetch_home_data: { hasData: true, summary: summary(true, 7) }
+    fetch_home_data: { hasData: true, bookGeneration: 0, summary: summary(true, 7) }
   });
   await page.goto('/');
 
@@ -44,7 +44,7 @@ test('a book from a newer Spendo shows the read-only banner', async ({ page }) =
 test('a writable book shows no banner', async ({ page }) => {
   await mockBackend(page, {
     ...BOOK,
-    fetch_home_data: { hasData: true, summary: summary(false) }
+    fetch_home_data: { hasData: true, bookGeneration: 0, summary: summary(false) }
   });
   await page.goto('/');
 
@@ -55,7 +55,7 @@ test('a writable book shows no banner', async ({ page }) => {
 test('a read-only book without a needed version says only to update', async ({ page }) => {
   await mockBackend(page, {
     ...BOOK,
-    fetch_home_data: { hasData: true, summary: summary(true) }
+    fetch_home_data: { hasData: true, bookGeneration: 0, summary: summary(true) }
   });
   await page.goto('/');
 

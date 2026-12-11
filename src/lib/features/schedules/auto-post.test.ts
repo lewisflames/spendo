@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('$lib/components/ui/sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
-vi.mock('$lib/stores/db.svelte', () => ({ refreshSession: vi.fn() }));
 
 const { autoPostMessages } = await import('./auto-post');
 

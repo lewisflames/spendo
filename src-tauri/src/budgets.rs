@@ -259,7 +259,10 @@ fn set_budget_year_amount_inner(
 /// Years that already have a budget for the account, ascending. Used by
 /// the Add dialog to disable taken years so a new budget is always created
 /// for a single free year.
-fn fetch_budget_years_inner(conn: &Connection, account_guid: &str) -> Result<Vec<i32>, AppError> {
+pub(crate) fn fetch_budget_years_inner(
+    conn: &Connection,
+    account_guid: &str,
+) -> Result<Vec<i32>, AppError> {
     let mut stmt = conn.prepare(
         "SELECT year FROM budgets
 			 WHERE account_guid = ?1

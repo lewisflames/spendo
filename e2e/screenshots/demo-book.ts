@@ -985,6 +985,7 @@ export const DEMO_BOOK: DemoBook = {
   fetch_install_kind: 'selfUpdate',
   fetch_home_data: {
     hasData: true,
+    bookGeneration: 0,
     summary: {
       currency: CURRENCY,
       totalAccounts: accountsResult().totalAccounts,

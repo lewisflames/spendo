@@ -232,7 +232,10 @@ fn write_preview(dir: &Path, file_name: &str, data: &[u8]) -> Result<PathBuf, Ap
     Ok(file)
 }
 
-fn list_attachments(conn: &Connection, tx_guid: &str) -> Result<Vec<AttachmentInfo>, AppError> {
+pub(crate) fn list_attachments(
+    conn: &Connection,
+    tx_guid: &str,
+) -> Result<Vec<AttachmentInfo>, AppError> {
     let mut stmt = conn.prepare(
         "SELECT guid, filename, mime_type, byte_size, created_at
          FROM attachments

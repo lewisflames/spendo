@@ -6,8 +6,7 @@
   import { toast } from '$lib/components/ui/sonner';
   import { Button } from '$lib/components/ui/button';
   import AccountDialog, { type AccountInitial } from '$lib/features/accounts/account-dialog.svelte';
-  import { dbBootstrapping, dbSession, refreshSession } from '$lib/stores/db.svelte';
-  import { refreshNav } from '$lib/stores/nav.svelte';
+  import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { appSettings, applyPageSize } from '$lib/stores/settings.svelte';
   import {
     bookSettings,
@@ -160,16 +159,6 @@
   let inlineAccount = $derived(
     writable && res.data && canEnterInline(res.data.account) ? res.data.account : null
   );
-  // Bumped after each inline save so the balance chart refetches with the
-  // register.
-  let revision = $state(0);
-
-  function handleAdded() {
-    revision += 1;
-    res.reload();
-    void refreshNav();
-  }
-
   // Direct children come with the detail payload — no second full-tree fetch.
   let subAccounts = $derived(res.data?.account.childAccounts ?? []);
 
@@ -242,7 +231,7 @@
 {#snippet entryRow()}
   {#if inlineAccount}
     {#key inlineAccount.guid}
-      <RegisterEntryRow account={inlineAccount} onAdded={handleAdded} />
+      <RegisterEntryRow account={inlineAccount} onAdded={() => res.reload()} />
     {/key}
   {/if}
 {/snippet}
@@ -278,7 +267,6 @@
             initial={editInitial}
             onSaved={() => {
               res.reload();
-              refreshSession();
               toast.success('Account updated');
             }}
             onDeleted={() => {
@@ -294,7 +282,6 @@
             parentPreset={res.data.account.guid}
             onSaved={() => {
               res.reload();
-              refreshSession();
               toast.success('Account created');
             }}
             onError={(msg) => toast.error(msg)}
@@ -310,7 +297,7 @@
     {/if}
 
     {#if isTransit}
-      <TransitCheckCard version={res.data} />
+      <TransitCheckCard />
     {/if}
 
     <!-- Balance over time + composition. The grid keeps its shape across the
@@ -321,7 +308,7 @@
       <div class="grid grid-cols-1 gap-6 @3xl:grid-cols-3">
         <div class={showPie || chartsLoading ? '@3xl:col-span-2' : '@3xl:col-span-3'}>
           {#if dbSession.value}
-            <BalanceTrendChart {guid} accountType={res.data?.account.accountType} {revision} />
+            <BalanceTrendChart {guid} accountType={res.data?.account.accountType} />
           {:else}
             <Card.Root>
               <Card.Header>

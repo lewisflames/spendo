@@ -1,8 +1,10 @@
-import { fetchHomeData, fetchActiveBook, type DataSummary } from '$lib/tauri';
+import { fetchHomeData, fetchActiveBook, type DataSummary, type OpenedBook } from '$lib/tauri';
 import { rememberBook } from './recent-books.svelte';
 
 interface DbSession {
   summary: DataSummary;
+  /** Backend `book_generation` of the summary; moves with every book swap. */
+  bookGeneration: number;
 }
 
 export const dbSession = $state<{ value: DbSession | null }>({ value: null });
@@ -11,27 +13,35 @@ export const dbSession = $state<{ value: DbSession | null }>({ value: null });
 export const activeBookPath = $state<{ value: string | null }>({ value: null });
 
 /**
- * True only during the first bootstrap fetch. Stays false for later
- * force-refreshes (home revalidates on every visit), so shell/redirect logic
- * can tell a cold start apart from a refresh without flapping.
- */
-/**
- * Bumped when the open book was reloaded in place (another device replaced
- * its file). `useAsyncData` reads it, so every mounted page refetches.
+ * Bumped when the open book was swapped (opened, restored, or reloaded in
+ * place because another device replaced its file). `useAsyncData` reads it,
+ * so every mounted page refetches.
  */
 export const bookRevision = $state<{ value: number }>({ value: 0 });
 
+/**
+ * Bumped shortly after the backend wrote to the open book
+ * (`book-mutations.ts`). `useAsyncData` and the nav badges read it, so no
+ * mutation has to name what to refresh.
+ */
+export const dataRevision = $state<{ value: number }>({ value: 0 });
+
+/**
+ * True only during the first bootstrap fetch. Stays false for later
+ * refreshes, so shell/redirect logic can tell a cold start apart from a
+ * refresh without flapping.
+ */
 export const dbBootstrapping = $state<{ value: boolean }>({ value: true });
 
 /**
- * Single write path for the session so every flow (bootstrap, open/new/save,
- * import, reimport) goes through one place. Pass `null` to return to the empty
+ * Single write path for the session so every flow (bootstrap, refresh,
+ * open/new/save, reload) goes through one place. Pass `null` to return to the empty
  * state. Bumps the sequence so in-flight refreshes from the previous book are
  * discarded instead of overwriting this state when they resolve.
  */
-export function setDbSession(summary: DataSummary | null) {
+export function setDbSession(book: Pick<OpenedBook, 'summary' | 'bookGeneration'> | null) {
   sessionSeq += 1;
-  dbSession.value = summary ? { summary } : null;
+  dbSession.value = book ? { summary: book.summary, bookGeneration: book.bookGeneration } : null;
 }
 
 let bootstrapped = false;
@@ -41,11 +51,11 @@ let sessionSeq = 0;
 
 /**
  * Populate `dbSession` from the backend. Called by the layout once at startup
- * so deep-linked pages (e.g. Settings) see real state, and by the home page
- * with `force` to refresh on every visit.
+ * so deep-linked pages (e.g. Settings) see real state, and with `force` by
+ * `refreshSession`.
  *
- * Concurrent callers share one in-flight fetch (layout bootstrap + home
- * refresh on first paint); refreshes never touch `dbBootstrapping`.
+ * Concurrent callers share one in-flight fetch; refreshes never touch
+ * `dbBootstrapping`.
  */
 export function ensureDbSessionLoaded(force = false): Promise<void> {
   if (inflight) {
@@ -68,7 +78,8 @@ export function ensureDbSessionLoaded(force = false): Promise<void> {
       if (seq !== sessionSeq) return;
       // A summary exists whenever a book is open, even an empty one — the
       // shell must stay so pages can show their empty states.
-      setDbSession(result.summary);
+      const { summary, bookGeneration } = result;
+      setDbSession(summary && { summary, bookGeneration });
     })
     .catch((e) => {
       // A failed bootstrap must not stick: allow a later call to retry so a
@@ -89,13 +100,16 @@ export function ensureDbSessionLoaded(force = false): Promise<void> {
 }
 
 /**
- * Fire-and-forget session refresh after a mutation that returns no summary
- * (account edits, reconcile saves). The refreshed summary makes the layout
- * effect reload nav roots and badges; a failure is ignored because the next
- * navigation retries.
+ * Fire-and-forget summary refresh after a write (`book-mutations.ts` calls it
+ * for every one; mutations don't). A fetch already in flight may have read the
+ * book before the write, so this waits for it and fetches again. A failure is
+ * ignored: the next write retries.
  */
 export function refreshSession() {
-  void ensureDbSessionLoaded(true).catch(() => {});
+  void (inflight ?? Promise.resolve())
+    .catch(() => {})
+    .then(() => ensureDbSessionLoaded(true))
+    .catch(() => {});
 }
 
 /** Refresh `activeBookPath` from the backend. Failures keep the previous

@@ -26,7 +26,7 @@ import {
   saveBookAs,
   takeOverBook,
   takePendingBookOpen,
-  type DataSummary
+  type OpenedBook
 } from '$lib/tauri';
 import { ensureSpendoExtension } from '$lib/utils/book';
 import { defaultCurrencyForLocale } from '$lib/utils/currency';
@@ -52,12 +52,14 @@ async function reloadBookSettings() {
   }
 }
 
-/** Shared success tail of every book switch: adopt the session, sync
- * book-scoped settings, announce. The `switching` guard is the caller’s job. */
-async function activateBook(path: string, summary: DataSummary, message: string): Promise<void> {
+/** Shared success tail of every book switch: adopt the session, refetch a
+ * page that stays mounted, sync book-scoped settings, announce. The
+ * `switching` guard is the caller’s job. */
+async function activateBook(path: string, book: OpenedBook, message: string): Promise<void> {
   resetNav();
-  setDbSession(summary);
+  setDbSession(book);
   setActiveBookPath(path);
+  bookRevision.value += 1;
   rememberBook(path);
   await reloadBookSettings();
   toast.success(message);
@@ -90,7 +92,7 @@ async function openBookAtPath(path: string): Promise<boolean> {
   switching = true;
   try {
     const result = await openBook(path);
-    await activateBook(path, result.summary, `Opened ${await basename(path)}`);
+    await activateBook(path, result, `Opened ${await basename(path)}`);
     await goto(resolve('/'), { replaceState: true });
     return true;
   } catch (e: unknown) {
@@ -159,7 +161,7 @@ export async function createBookViaDialog(currency?: string): Promise<boolean> {
     switching = true;
     try {
       const result = await createBookAt(file, base);
-      await activateBook(file, result.summary, `Book created (${base})`);
+      await activateBook(file, result, `Book created (${base})`);
       await goto(resolve('/'), { replaceState: true });
       return true;
     } catch (e: unknown) {
@@ -185,7 +187,7 @@ export async function saveBookAsViaDialog(): Promise<boolean> {
   switching = true;
   try {
     const result = await saveBookAs(file);
-    await activateBook(file, result.summary, `Book saved as ${await basename(file)}`);
+    await activateBook(file, result, `Book saved as ${await basename(file)}`);
     return true;
   } catch (e: unknown) {
     toast.error(errMsg(e, 'We couldn’t save that book'));
@@ -234,7 +236,7 @@ export async function restoreBackupFile(fileName: string): Promise<boolean> {
     switching = true;
     try {
       const result = await restoreBackup(fileName);
-      await activateBook(path, result.summary, 'Backup restored');
+      await activateBook(path, result, 'Backup restored');
       await goto(resolve('/'), { replaceState: true });
       return true;
     } catch (e: unknown) {
@@ -263,7 +265,7 @@ export function reloadBookIfChanged(): Promise<void> {
       const result = await reloadChangedBook();
       if (!result) return;
       resetNav();
-      setDbSession(result.summary);
+      setDbSession(result);
       bookRevision.value += 1;
       await reloadBookSettings();
       // A reload also follows who holds the book (device presence).
@@ -295,7 +297,7 @@ export async function takeOverActiveBook(): Promise<boolean> {
   try {
     const result = await takeOverBook();
     resetNav();
-    setDbSession(result.summary);
+    setDbSession(result);
     bookRevision.value += 1;
     await reloadBookSettings();
     toast.success('You can edit this book here now');

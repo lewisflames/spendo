@@ -20,6 +20,7 @@ const tx = (guid: string, description: string, amount: number) => ({
 const BOOK: BackendMocks = {
   fetch_home_data: {
     hasData: true,
+    bookGeneration: 0,
     summary: {
       currency: 'EUR',
       totalAccounts: 3,

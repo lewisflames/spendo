@@ -24,9 +24,9 @@ const BOOK: BackendMocks = {
 test('a book open on another device is read-only until taken over', async ({ page }) => {
   await mockBackend(page, {
     ...BOOK,
-    fetch_home_data: { hasData: true, summary: summary(true) },
+    fetch_home_data: { hasData: true, bookGeneration: 0, summary: summary(true) },
     fetch_book_holder: { deviceName: 'Laptop', since: '2026-11-29T09:42:00Z' },
-    take_over_book: { hasData: true, summary: summary(false) },
+    take_over_book: { hasData: true, bookGeneration: 0, summary: summary(false) },
     get_book_settings: bookSettings()
   });
   await page.goto('/');
@@ -44,7 +44,7 @@ test('a book open on another device is read-only until taken over', async ({ pag
 test('a book from a newer Spendo keeps its own banner', async ({ page }) => {
   await mockBackend(page, {
     ...BOOK,
-    fetch_home_data: { hasData: true, summary: summary(true) }
+    fetch_home_data: { hasData: true, bookGeneration: 0, summary: summary(true) }
   });
   await page.goto('/');
 

@@ -133,10 +133,14 @@ pub fn run() {
                 }
             };
 
-            let db = Arc::new(Mutex::new(conn));
+            let book_generation = Arc::new(AtomicU64::new(0));
+            let db = Arc::new(db::Database::new(
+                conn,
+                book_generation.clone(),
+                db::emit_book_mutated(app.handle().clone()),
+            ));
             backups::start_daily_thread(db.clone(), app_data_dir.clone());
             presence::start_heartbeat_thread(presence.clone());
-            let book_generation = Arc::new(AtomicU64::new(0));
             app.manage(AppState {
                 db,
                 undo: Arc::new(undo::UndoStack::new(book_generation.clone())),

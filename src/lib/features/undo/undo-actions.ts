@@ -1,7 +1,6 @@
 import type { Component } from 'svelte';
 import { toast } from '$lib/components/ui/sonner';
 import { undoChange, type UndoEntry } from '$lib/tauri';
-import { bookRevision, refreshSession } from '$lib/stores/db.svelte';
 import { errKind, errMsg } from '$lib/utils/error';
 import UndoButton from './undo-button.svelte';
 
@@ -33,15 +32,13 @@ function lowerFirst(text: string): string {
 
 /**
  * Undo `id` (a toast's entry) or, without one, the newest change
- * (Ctrl/Cmd+Z), then refetch the page. A refusal (the rows changed since)
+ * (Ctrl/Cmd+Z); like any write, it refreshes the page. A refusal (the rows changed since)
  * shows the backend's reason.
  */
 export async function undoLastChange(id?: number): Promise<void> {
   try {
     const entry = await undoChange(id);
     toast.success(`Undone: ${lowerFirst(entry.label)}`);
-    bookRevision.value += 1;
-    refreshSession();
   } catch (e: unknown) {
     if (id === undefined && errKind(e) === 'notFound') toast.info(errMsg(e, 'Nothing to undo'));
     else toast.error(errMsg(e, 'We couldn’t undo that'));
