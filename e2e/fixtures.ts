@@ -25,18 +25,28 @@ const DEFAULT_MOCKS: BackendMocks = {
 /**
  * Stub the Tauri IPC bridge before the app boots. Mocked commands resolve with
  * their value; anything else rejects with a `BackendError` naming the command,
- * so a spec fails loudly instead of hanging on a missing backend.
+ * so a spec fails loudly instead of hanging on a missing backend. Some callers
+ * swallow that rejection, so the names are also kept for `unmockedCommands`.
+ * `plugins` answers Tauri plugin commands, which have no generated types.
  */
-export async function mockBackend(page: Page, mocks: BackendMocks): Promise<void> {
+export async function mockBackend(
+  page: Page,
+  mocks: BackendMocks,
+  plugins: Record<string, unknown> = {}
+): Promise<void> {
   await page.addInitScript(
-    (mocks: BackendMocks) => {
+    ({ mocks, plugins }: { mocks: BackendMocks; plugins: Record<string, unknown> }) => {
+      const unmocked: string[] = [];
       const callbacks = new Map<number, (data: unknown) => void>();
       let nextId = 1;
       Object.assign(window, {
+        __unmocked: unmocked,
         __TAURI_INTERNALS__: {
           metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
           invoke: async (cmd: string) => {
             if (Object.hasOwn(mocks, cmd)) return structuredClone(mocks[cmd as keyof BackendMocks]);
+            if (Object.hasOwn(plugins, cmd)) return structuredClone(plugins[cmd]);
+            if (!cmd.startsWith('plugin:')) unmocked.push(cmd);
             throw { kind: 'internal', message: `unmocked command: ${cmd}` };
           },
           transformCallback: (cb: (data: unknown) => void) => {
@@ -50,8 +60,14 @@ export async function mockBackend(page: Page, mocks: BackendMocks): Promise<void
         __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} }
       });
     },
-    { ...DEFAULT_MOCKS, ...mocks }
+    { mocks: { ...DEFAULT_MOCKS, ...mocks }, plugins }
   );
+}
+
+/** Commands the page called since it loaded that `mockBackend` had no answer for
+ * (Tauri plugin commands aside, which a plain browser never answers). */
+export function unmockedCommands(page: Page): Promise<string[]> {
+  return page.evaluate(() => (window as unknown as { __unmocked: string[] }).__unmocked);
 }
 
 /** Mocks for a session with no book open (the welcome screen). */
