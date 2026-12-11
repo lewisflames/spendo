@@ -206,13 +206,13 @@
           <Table.Head class="w-[30%] text-muted-foreground">Account</Table.Head>
           <Table.Head class="text-right whitespace-nowrap text-muted-foreground">
             Current period
-            <span class="block text-xs font-normal text-muted-foreground/70">
+            <span class="block text-xs font-normal text-muted-foreground">
               {formatDateRange(pnlData?.dateFrom, pnlData?.dateTo)}
             </span>
           </Table.Head>
           <Table.Head class="text-right whitespace-nowrap text-muted-foreground">
             Previous period
-            <span class="block text-xs font-normal text-muted-foreground/70">
+            <span class="block text-xs font-normal text-muted-foreground">
               {formatDateRange(pnlData?.prevDateFrom, pnlData?.prevDateTo)}
             </span>
           </Table.Head>

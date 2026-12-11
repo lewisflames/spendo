@@ -65,7 +65,7 @@
         ? 'text-success'
         : result.targetSumPct === 0
           ? 'text-muted-foreground'
-          : 'text-warning'
+          : 'text-warning-text'
   );
 
   function rawTarget(commodityGuid: string): number {

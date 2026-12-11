@@ -48,9 +48,7 @@
       <FolderPlus aria-hidden="true" class="size-4" />
     {/if}
     {busy === 'new' ? 'Creating…' : 'New book…'}
-    <Kbd
-      class="border-primary-foreground/25 bg-primary-foreground/10 font-normal text-primary-foreground/80"
-    >
+    <Kbd class="border-primary-foreground/25 bg-transparent font-normal text-primary-foreground">
       {modLabel}N
     </Kbd>
   </Button>

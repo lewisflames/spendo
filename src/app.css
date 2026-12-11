@@ -24,15 +24,17 @@
   --secondary: oklch(0.967 0.001 286.375);
   --secondary-foreground: oklch(0.21 0.006 285.885);
   --muted: oklch(0.967 0.001 286.375);
-  --muted-foreground: oklch(0.552 0.016 285.938);
+  --muted-foreground: oklch(0.54 0.016 285.938);
   --accent: oklch(0.967 0.001 286.375);
   --accent-foreground: oklch(0.21 0.006 285.885);
-  --destructive: oklch(0.577 0.245 27.325);
+  --destructive: oklch(0.535 0.215 27.4);
   --border: oklch(0.92 0.004 286.32);
   --input: oklch(0.92 0.004 286.32);
   --ring: oklch(0.705 0.015 286.067);
-  --success: oklch(0.627 0.194 149.214);
+  --success: oklch(0.5 0.154 150.069);
   --warning: oklch(0.828 0.189 84.429);
+  /* Warning-toned text: the amber above is too light to read on white. */
+  --warning-text: oklch(0.545 0.125 70);
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
   --chart-3: oklch(0.398 0.07 227.392);
@@ -74,12 +76,13 @@
   --muted-foreground: oklch(0.705 0.015 286.067);
   --accent: oklch(0.274 0.006 286.033);
   --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
+  --destructive: oklch(0.74 0.165 22.216);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.552 0.016 285.938);
   --success: oklch(0.696 0.17 162.48);
   --warning: oklch(0.769 0.188 70.08);
+  --warning-text: var(--warning);
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.696 0.17 162.48);
   --chart-3: oklch(0.769 0.188 70.08);
@@ -155,12 +158,14 @@
   --sidebar-ring: oklch(0.541 0.281 293.009);
 }
 
+/* The fills are a step darker than the ring and chart so white text on them
+ * stays readable. */
 .dark[data-accent='blue'] {
-  --primary: oklch(0.623 0.214 259.815);
+  --primary: oklch(0.56 0.214 259.815);
   --primary-foreground: oklch(0.985 0 0);
   --ring: oklch(0.623 0.214 259.815);
   --chart-1: oklch(0.623 0.214 259.815);
-  --sidebar-primary: oklch(0.623 0.214 259.815);
+  --sidebar-primary: oklch(0.56 0.214 259.815);
   --sidebar-primary-foreground: oklch(0.985 0 0);
   --sidebar-ring: oklch(0.623 0.214 259.815);
 }
@@ -230,6 +235,7 @@
   --color-ring: var(--ring);
   --color-success: var(--success);
   --color-warning: var(--warning);
+  --color-warning-text: var(--warning-text);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
   --color-chart-3: var(--chart-3);
