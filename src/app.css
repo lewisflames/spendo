@@ -107,7 +107,8 @@
 }
 
 /* Preset accents: recolor the primary action tokens on top of the zinc base.
- * `blue` is the default; `zinc` and `custom` (inline vars on <html>) need no rules here. */
+ * `blue` is the default; `zinc` and `custom` (inline vars on <html>) need no rules here.
+ * Where a fill is darker than its ring and chart, that keeps white text on it readable. */
 :root[data-accent='blue'] {
   --primary: oklch(0.546 0.245 262.881);
   --primary-foreground: oklch(0.985 0 0);
@@ -119,11 +120,11 @@
 }
 
 :root[data-accent='emerald'] {
-  --primary: oklch(0.596 0.145 163.225);
+  --primary: oklch(0.525 0.145 163.225);
   --primary-foreground: oklch(0.985 0 0);
   --ring: oklch(0.596 0.145 163.225);
   --chart-1: oklch(0.596 0.145 163.225);
-  --sidebar-primary: oklch(0.596 0.145 163.225);
+  --sidebar-primary: oklch(0.525 0.145 163.225);
   --sidebar-primary-foreground: oklch(0.985 0 0);
   --sidebar-ring: oklch(0.596 0.145 163.225);
 }
@@ -139,11 +140,11 @@
 }
 
 :root[data-accent='rose'] {
-  --primary: oklch(0.586 0.253 17.585);
+  --primary: oklch(0.56 0.253 17.585);
   --primary-foreground: oklch(0.985 0 0);
   --ring: oklch(0.586 0.253 17.585);
   --chart-1: oklch(0.586 0.253 17.585);
-  --sidebar-primary: oklch(0.586 0.253 17.585);
+  --sidebar-primary: oklch(0.56 0.253 17.585);
   --sidebar-primary-foreground: oklch(0.985 0 0);
   --sidebar-ring: oklch(0.586 0.253 17.585);
 }
@@ -158,8 +159,6 @@
   --sidebar-ring: oklch(0.541 0.281 293.009);
 }
 
-/* The fills are a step darker than the ring and chart so white text on them
- * stays readable. */
 .dark[data-accent='blue'] {
   --primary: oklch(0.56 0.214 259.815);
   --primary-foreground: oklch(0.985 0 0);
@@ -191,21 +190,21 @@
 }
 
 .dark[data-accent='rose'] {
-  --primary: oklch(0.645 0.246 16.439);
+  --primary: oklch(0.565 0.246 16.439);
   --primary-foreground: oklch(0.985 0 0);
   --ring: oklch(0.645 0.246 16.439);
   --chart-1: oklch(0.645 0.246 16.439);
-  --sidebar-primary: oklch(0.645 0.246 16.439);
+  --sidebar-primary: oklch(0.565 0.246 16.439);
   --sidebar-primary-foreground: oklch(0.985 0 0);
   --sidebar-ring: oklch(0.645 0.246 16.439);
 }
 
 .dark[data-accent='violet'] {
-  --primary: oklch(0.606 0.25 292.717);
+  --primary: oklch(0.58 0.25 292.717);
   --primary-foreground: oklch(0.985 0 0);
   --ring: oklch(0.606 0.25 292.717);
   --chart-1: oklch(0.606 0.25 292.717);
-  --sidebar-primary: oklch(0.606 0.25 292.717);
+  --sidebar-primary: oklch(0.58 0.25 292.717);
   --sidebar-primary-foreground: oklch(0.985 0 0);
   --sidebar-ring: oklch(0.606 0.25 292.717);
 }
