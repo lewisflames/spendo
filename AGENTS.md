@@ -21,7 +21,7 @@ Tauri v2 desktop app: static SvelteKit SPA (Svelte 5 runes, Tailwind v4, `@svelt
 
 Frontend work is done when `bun run check`, `bun run lint` and `bun run test` pass; Rust unit tests run with `cargo test` in `src-tauri/`.
 
-CI (`.github/workflows/checks.yml`, called by `ci.yml` on pushes to `main` and pull requests, and by `release.yml` before publishing) runs those plus `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `bun run test:e2e`; a failing check blocks the release. Clippy and `cargo test` also run on macOS (plus `cargo check` for `x86_64-apple-darwin`, the other half of the universal build) only on releases (`release.yml` passes `macos: true`); pull requests and `main` skip it because macOS runners queue for minutes. Bun is pinned (`1.4.5`) in `checks.yml`, `release.yml` and `pages.yml`: bump all three together.
+CI (`.github/workflows/checks.yml`, called by `ci.yml` on pushes to `main` and pull requests, and by `release.yml` before publishing) runs those plus `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `bun run test:e2e --project=webkit`; a failing check blocks the release. The ruleset on `main` requires `checks / e2e` by name, so that job keeps its id and gets no matrix or `name`. Clippy and `cargo test` also run on macOS (plus `cargo check` for `x86_64-apple-darwin`, the other half of the universal build) only on releases (`release.yml` passes `macos: true`); pull requests and `main` skip it because macOS runners queue for minutes. Bun is pinned (`1.4.5`) in `checks.yml`, `release.yml` and `pages.yml`: bump all three together.
 
 ## Code style
 
@@ -50,6 +50,7 @@ CI (`.github/workflows/checks.yml`, called by `ci.yml` on pushes to `main` and p
 - Store convention: `.svelte.ts` modules using `$state()` wrapped in `{ value }` — every store, including scalar flags.
 - Every page needs the Rust backend: develop with `bun run tauri:dev`. A plain browser (`bun run dev`) has no backend, so `invoke()` calls reject.
 - Playwright specs run against `bun run dev` and stub IPC with `mockBackend(page, { command: result })` from `e2e/fixtures.ts`, typed as `BackendMocks` (from `CommandResults`, checked by `bun run check`, so a changed Rust field breaks the specs at compile time; `accountsResult`/`pnlReport`/`bookSettings` fill the defaults); unmocked commands reject with `unmocked command: <name>`.
+- The specs run in WebKit, the engine Tauri ships on (WKWebView, WebKitGTK): CI's `e2e` job runs `--project=webkit` only. `bun run test:e2e` runs the `webkit` and `chromium` projects; where Playwright's WebKit doesn't start (Arch: it's an Ubuntu build that needs ICU 74, `libxml2.so.2` and flite), run `bun run test:e2e --project=chromium` and let CI cover WebKit (its `playwright-report` artifact has the traces). Fix a WebKit failure in the app; only an engine or Playwright build difference gets `test.skip`/`test.fixme` on `browserName`, with the reason. WebKit is slow to render on CI's runners (a frame can take 300 ms), so it exposes code that assumes focus or layout settles within one frame.
 
 ## Data / imports
 
