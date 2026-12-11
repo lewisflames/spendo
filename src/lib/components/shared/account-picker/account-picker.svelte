@@ -38,6 +38,7 @@
 
   let open = $state(false);
   let search = $state('');
+  let searchInput = $state<HTMLInputElement | null>(null);
 
   let selected = $derived(options.find((o) => o.guid === value) ?? null);
 
@@ -54,6 +55,16 @@
     e.preventDefault();
     search = open ? search + e.key : e.key;
     open = true;
+  }
+
+  // Focus the search field as the popover mounts. By default it gets focus a
+  // rendered frame later, and an Enter pressed before that still reaches the
+  // trigger and closes the picker without picking. No scrolling: the popover
+  // isn't positioned yet.
+  function focusSearch(e: Event) {
+    if (!searchInput) return;
+    e.preventDefault();
+    searchInput.focus({ preventScroll: true });
   }
 
   function select(guid: string) {
@@ -94,9 +105,13 @@
       </Button>
     {/snippet}
   </Popover.Trigger>
-  <Popover.Content class="w-(--bits-popover-anchor-width) p-0" align="start">
+  <Popover.Content
+    class="w-(--bits-popover-anchor-width) p-0"
+    align="start"
+    onOpenAutoFocus={focusSearch}
+  >
     <Command.Root label="Select an account">
-      <Command.Input bind:value={search} placeholder="Search accounts…" />
+      <Command.Input bind:ref={searchInput} bind:value={search} placeholder="Search accounts…" />
       <Command.List>
         <Command.Empty>{emptyText}</Command.Empty>
         <Command.Group>
