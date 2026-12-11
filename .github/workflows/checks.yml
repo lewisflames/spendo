@@ -152,7 +152,8 @@ jobs:
   # The built app with both halves real: a debug build driven through
   # tauri-driver and WebKitWebDriver under xvfb (`bun run test:smoke`), so a
   # command missing from `specta_builder`, a missing capability or a broken
-  # event fails here. Pinned for the same reason as `e2e`.
+  # event fails here. Pinned for the same reason as `e2e`. The ruleset on main
+  # requires it by name (`checks / smoke`): no matrix, no `name`.
   smoke:
     runs-on: ubuntu-24.04
     steps:
