@@ -49,7 +49,7 @@
         onValueChange={(v) => onPageSizeChange?.(Number(v))}
         items={PAGE_SIZE_OPTIONS.map((opt) => ({ value: String(opt), label: String(opt) }))}
       >
-        <Select.Trigger size="sm" class="w-16" aria-label="Rows per page">
+        <Select.Trigger size="sm" class="w-16" aria-label="Rows per page: {pageSize}">
           <SelectPrimitive.Value />
         </Select.Trigger>
         <Select.Content>

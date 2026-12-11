@@ -85,7 +85,7 @@
             {#snippet child({ props })}
               <a href={resolve('/transactions/new')} {...props}>
                 <Plus aria-hidden="true" />
-                <span class="group-data-[collapsible=icon]:hidden">New transaction</span>
+                <span class="group-data-[collapsible=icon]:sr-only">New transaction</span>
               </a>
             {/snippet}
           </Sidebar.MenuButton>
@@ -114,7 +114,7 @@
                   {#snippet child({ props })}
                     <a href={resolve(href)} {...props} aria-current={active ? 'page' : undefined}>
                       <item.icon aria-hidden="true" />
-                      <span class="group-data-[collapsible=icon]:hidden">{item.label}</span>
+                      <span class="group-data-[collapsible=icon]:sr-only">{item.label}</span>
                     </a>
                   {/snippet}
                 </Sidebar.MenuButton>
@@ -149,7 +149,7 @@
                 {...props}
               >
                 <UPDATE_NAV_ITEM.icon aria-hidden="true" />
-                <span class="group-data-[collapsible=icon]:hidden">{UPDATE_NAV_ITEM.label}</span>
+                <span class="group-data-[collapsible=icon]:sr-only">{UPDATE_NAV_ITEM.label}</span>
               </a>
               <!-- eslint-enable svelte/no-navigation-without-resolve -->
             {/snippet}
@@ -167,7 +167,7 @@
               >
                 <Database aria-hidden="true" />
                 <div
-                  class="grid min-w-0 flex-1 text-left leading-tight group-data-[collapsible=icon]:hidden"
+                  class="grid min-w-0 flex-1 text-left leading-tight group-data-[collapsible=icon]:sr-only"
                 >
                   <span class="truncate font-medium">{bookName}</span>
                   {#if bookSubtitle}

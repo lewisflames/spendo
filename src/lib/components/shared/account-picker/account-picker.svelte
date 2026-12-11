@@ -15,6 +15,7 @@
     options = [],
     placeholder = 'Pick an account',
     id,
+    label,
     disabled = false,
     invalid = false,
     describedBy = undefined,
@@ -26,6 +27,8 @@
     options?: PickerAccount[];
     placeholder?: string;
     id?: string;
+    /** Accessible name where no `<label for={id}>` names the picker. */
+    label?: string;
     disabled?: boolean;
     invalid?: boolean;
     describedBy?: string | undefined;
@@ -35,6 +38,8 @@
     /** Called after a pick, e.g. to move focus to the amount field. */
     onSelect?: (guid: string) => void;
   } = $props();
+
+  const listId = $props.id();
 
   let open = $state(false);
   let search = $state('');
@@ -83,6 +88,7 @@
         variant="outline"
         role="combobox"
         aria-expanded={open}
+        aria-label={label}
         {disabled}
         {@attach tooltip(selected?.label)}
         class={cn('w-full justify-between font-normal', !selected && 'text-muted-foreground')}
@@ -111,8 +117,13 @@
     onOpenAutoFocus={focusSearch}
   >
     <Command.Root label="Select an account">
-      <Command.Input bind:ref={searchInput} bind:value={search} placeholder="Search accounts…" />
-      <Command.List>
+      <Command.Input
+        bind:ref={searchInput}
+        bind:value={search}
+        placeholder="Search accounts…"
+        aria-controls={listId}
+      />
+      <Command.List id={listId}>
         <Command.Empty>{emptyText}</Command.Empty>
         <Command.Group>
           {#if noneLabel !== null}

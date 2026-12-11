@@ -33,6 +33,7 @@
       {#snippet child({ props })}
         <span {...props} class="flex items-center gap-2">
           <Progress
+            aria-label="Budget pacing"
             value={Math.min(100, Math.max(0, pacingPercentage))}
             max={100}
             class={cn(
@@ -64,6 +65,7 @@
 {:else}
   <span class="flex items-center gap-2">
     <Progress
+      aria-label="Budget pacing"
       value={Math.min(100, Math.max(0, pacingPercentage))}
       max={100}
       class={cn(

@@ -110,7 +110,7 @@
         <p class="text-sm">
           Downloading update…{percent === null ? '' : ` ${percent}%`}
         </p>
-        <Progress value={percent ?? null} class="w-full" />
+        <Progress aria-label="Download progress" value={percent ?? null} class="w-full" />
       {:else}
         <p class="text-sm text-destructive">{updates.value.error}</p>
         <Button variant="outline" onclick={handleRetry}>Try again</Button>
