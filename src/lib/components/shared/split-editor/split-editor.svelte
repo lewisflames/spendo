@@ -231,6 +231,7 @@
             <div class="col-span-2 @xl:col-span-1">
               <AccountPicker
                 id="{idPrefix}-{s.key}-account"
+                label="Split {i + 1} account"
                 bind:value={s.accountGuid}
                 {options}
                 placeholder={loading ? 'Loading accounts…' : 'Select an account'}

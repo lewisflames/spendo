@@ -114,6 +114,11 @@
               {#each group as row (row.guid)}
                 {@const own = roles.get(row.guid) ?? null}
                 {@const inherited = own ? null : inheritedRole(row.guid, rows, roles)}
+                {@const roleText = own
+                  ? TAX_ROLES[own].label
+                  : inherited
+                    ? `${TAX_ROLES[inherited].label} (from parent)`
+                    : 'No role'}
                 <li class="flex items-center gap-3 border-b py-1.5 last:border-b-0">
                   <span class="min-w-0 flex-1 text-sm" style:padding-left="{row.depth * 1}rem">
                     <AccountLabel name={row.name} code={row.code} />
@@ -124,15 +129,14 @@
                     onValueChange={(v) => setRole(row.guid, v)}
                     items={itemsFor(row)}
                   >
-                    <Select.Trigger class="w-56 shrink-0" aria-label="Tax role for {row.name}">
+                    <Select.Trigger
+                      class="w-56 shrink-0"
+                      aria-label="Tax role for {row.name}: {roleText}"
+                    >
                       {#if own}
                         <SelectPrimitive.Value />
-                      {:else if inherited}
-                        <span class="truncate text-muted-foreground">
-                          {TAX_ROLES[inherited].label} (from parent)
-                        </span>
                       {:else}
-                        <span class="text-muted-foreground">No role</span>
+                        <span class="truncate text-muted-foreground">{roleText}</span>
                       {/if}
                     </Select.Trigger>
                     <Select.Content>

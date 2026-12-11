@@ -57,6 +57,8 @@
     ...COMPARISON_OPTIONS.map((o) => ({ value: o.value, label: `vs ${o.label.toLowerCase()}` }))
   ];
 
+  let compareLabel = $derived(compareItems.find((item) => item.value === compare)?.label ?? '');
+
   const res = useAsyncData({
     enabled: () => !!dbSession.value,
     fetch: () =>
@@ -90,7 +92,7 @@
     <PageHeader title={meta.title} description={meta.description}>
       <DatePicker bind:value={asOf} placeholder="Today" max={today.value} clearable />
       <Select.Root type="single" bind:value={compare} items={compareItems}>
-        <Select.Trigger aria-label="Compare with" class="min-w-44">
+        <Select.Trigger aria-label="Comparison: {compareLabel}" class="min-w-44">
           <SelectPrimitive.Value />
         </Select.Trigger>
         <Select.Content>
