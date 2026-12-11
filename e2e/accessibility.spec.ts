@@ -431,30 +431,35 @@ async function expectStill(page: Page) {
 }
 
 /**
- * Makes the window tall enough to show everything in `root`: axe can't measure
- * text that a scroll container cuts off. Not taller than that, because WebKit
- * draws tall windows slowly on CI's runners.
+ * Makes the window tall enough to show everything in `root`, and the whole page
+ * when `root` is part of it: axe can't measure text that a scroll container cuts
+ * off. Not taller than that, because WebKit draws tall windows slowly on CI's
+ * runners.
  */
 async function fitWindow(page: Page, root: Locator) {
   const hidden = () =>
-    root.evaluate((el) =>
-      Math.max(
-        ...[el, ...el.querySelectorAll('*')]
-          .filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowY))
-          .map((e) => e.scrollHeight - e.clientHeight),
-        0
-      )
-    );
+    root.evaluate((el) => {
+      const cut = (e: Element) => e.scrollHeight - e.clientHeight;
+      const main = el.closest('#main-content') ?? el.querySelector('#main-content');
+      const lists = [el, ...el.querySelectorAll('*')].filter((e) =>
+        /auto|scroll/.test(getComputedStyle(e).overflowY)
+      );
+      return {
+        page: main ? cut(main) : 0,
+        any: Math.max(0, main ? cut(main) : 0, ...lists.map(cut))
+      };
+    });
   let missing = await hidden();
-  while (missing > 0) {
-    const height = (page.viewportSize()?.height ?? HEIGHT) + missing;
+  while (missing.any > 0) {
+    const height = (page.viewportSize()?.height ?? HEIGHT) + missing.any;
     await page.setViewportSize({ width: WIDTH, height });
     await expectStill(page);
     const left = await hidden();
-    // A list with a fixed height: a taller window shows no more of it.
-    if (left >= missing) return;
+    // Only lists with a fixed height are left: a taller window shows no more of them.
+    if (left.any >= missing.any) break;
     missing = left;
   }
+  expect((await hidden()).page, 'part of the page is out of sight').toBeLessThanOrEqual(0);
 }
 
 /** The rules a theme can change. Both themes share the markup, so the second
@@ -528,13 +533,6 @@ async function check(page: Page, visit: Visit) {
   await expectSettled(page, visit.ready(page));
 
   const found = await violations(page, visit.name);
-  expect(
-    await page.evaluate(() => {
-      const main = document.querySelector('#main-content');
-      return main ? main.scrollHeight - main.clientHeight : 0;
-    }),
-    'part of the page was out of sight, so its text was not measured'
-  ).toBeLessThanOrEqual(0);
   for (const view of visit.views ?? []) {
     await test.step(view.name, async () => {
       await page.setViewportSize({ width: WIDTH, height: HEIGHT });
