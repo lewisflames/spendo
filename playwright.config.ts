@@ -1,7 +1,9 @@
 import { defineConfig, devices } from '@playwright/test';
 
 // Headless UI checks against the Vite dev server. There is no Rust backend in
-// a plain browser, so specs stub IPC through `e2e/fixtures.ts`.
+// a plain browser, so specs stub IPC through `e2e/fixtures.ts`. WebKit is the
+// engine Tauri ships on (WKWebView, WebKitGTK) and the one CI runs; Chromium is
+// for systems Playwright's WebKit build doesn't start on.
 export default defineConfig({
   testDir: 'e2e',
   fullyParallel: true,
@@ -12,7 +14,10 @@ export default defineConfig({
     baseURL: 'http://localhost:5173',
     trace: 'retain-on-failure'
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [
+    { name: 'webkit', use: { ...devices['Desktop Safari'] } },
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] } }
+  ],
   webServer: {
     command: 'bun run dev',
     url: 'http://localhost:5173',

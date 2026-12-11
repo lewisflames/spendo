@@ -120,8 +120,13 @@ jobs:
         working-directory: src-tauri
         run: cargo check --all-targets --target x86_64-apple-darwin
 
+  # WebKit only: no user runs Spendo in Chromium, and testing it too would add
+  # over a minute to every pull request. Pinned because `ubuntu-latest` is
+  # moving to a 26.04 image whose apt can't find Playwright's system packages.
+  # The ruleset on main requires this job by name (`checks / e2e`): no matrix,
+  # no `name`.
   e2e:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
 
@@ -132,9 +137,9 @@ jobs:
       - run: bun install --frozen-lockfile
 
       - name: Install Playwright browsers
-        run: bunx playwright install --with-deps chromium
+        run: bunx playwright install --with-deps webkit
 
-      - run: bun run test:e2e
+      - run: bun run test:e2e --project=webkit
 
       - name: Upload Playwright traces
         if: failure()
