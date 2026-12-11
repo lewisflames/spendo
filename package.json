@@ -12,6 +12,7 @@
     "bindings": "cd src-tauri && cargo test --lib bindings::export_bindings -- --ignored",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "test:smoke": "bun scripts/smoke-setup.ts && playwright test -c playwright.smoke.config.ts",
     "screenshots": "playwright test -c playwright.screenshots.config.ts",
     "lint": "prettier --check . && eslint .",
     "format": "prettier --write .",
