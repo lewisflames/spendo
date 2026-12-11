@@ -12,6 +12,8 @@ tauri-build = { version = "2", features = [] }
 
 [features]
 production = ["tauri/custom-protocol"]
+# Debug builds of the smoke suite only (`bun run test:smoke`, `src/smoke.rs`).
+smoke = []
 
 [dependencies]
 tauri = { version = "2", features = [] }

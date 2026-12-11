@@ -31,6 +31,8 @@ mod reports;
 mod schedules;
 mod search;
 mod settings;
+#[cfg(feature = "smoke")]
+mod smoke;
 mod spending;
 mod sql;
 mod sync_conflicts;
@@ -55,6 +57,13 @@ use db::AppState;
 use tauri::Manager;
 
 pub fn run() {
+    #[cfg(feature = "smoke")]
+    smoke::require_isolation();
+    #[cfg(feature = "smoke")]
+    let dialog = smoke::dialog_plugin();
+    #[cfg(not(feature = "smoke"))]
+    let dialog = tauri_plugin_dialog::init();
+
     let builder = specta_builder();
     let mut app = tauri::Builder::default();
     // Dev builds skip it: `tauri:dev` shares the identifier with an installed
@@ -65,7 +74,7 @@ pub fn run() {
     app.manage(launch::PendingOpen::default())
         .plugin(logging::plugin())
         .plugin(window_state_plugin())
-        .plugin(tauri_plugin_dialog::init())
+        .plugin(dialog)
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
