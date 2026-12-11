@@ -33,7 +33,12 @@
     {allMatching ? `All ${plural(total, 'transaction')} selected` : `${count} selected`}
   </p>
   {#if pageFullySelected && !allMatching && total > count}
-    <Button variant="link" size="sm" class="h-auto px-0" onclick={onSelectAllMatching}>
+    <Button
+      variant="link"
+      size="sm"
+      class="h-auto px-0 dark:text-foreground"
+      onclick={onSelectAllMatching}
+    >
       Select all {plural(total, 'matching transaction')}
     </Button>
   {/if}

@@ -28,7 +28,7 @@
   // No color without a usable ending balance. Any non-zero difference is a
   // mismatch, so it reads as a warning regardless of sign.
   let differenceClass = $derived(
-    difference === null ? '' : balanced ? 'text-success' : 'text-warning'
+    difference === null ? '' : balanced ? 'text-success' : 'text-warning-text'
   );
 </script>
 

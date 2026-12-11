@@ -400,7 +400,7 @@
                     {@const stale =
                       h.priceDate !== null && priceStaleDays(h.priceDate) > STALE_PRICE_DAYS}
                     <span
-                      class={stale ? 'text-warning' : ''}
+                      class={stale ? 'text-warning-text' : ''}
                       {@attach tooltip(h.priceDate === null ? undefined : formatDate(h.priceDate))}
                     >
                       {fmt(h.price)}
