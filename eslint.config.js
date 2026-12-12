@@ -5,8 +5,38 @@ import svelte from 'eslint-plugin-svelte';
 import { defineConfig, includeIgnoreFile } from 'eslint/config';
 import globals from 'globals';
 import ts from 'typescript-eslint';
+import noNativeTitle from './eslint-rules/no-native-title.js';
 
 const gitignorePath = path.resolve(import.meta.dirname, '.gitignore');
+
+// AGENTS.md "Architecture". Flat config replaces a rule's options instead of
+// merging them, so an override restates every restriction it keeps.
+const BACKEND_ONLY_THROUGH_TAURI_TS = [
+  {
+    name: '@tauri-apps/api/core',
+    importNames: ['invoke'],
+    message: 'Backend calls go through $lib/tauri.ts.'
+  },
+  {
+    name: '@tauri-apps/api',
+    importNames: ['core'],
+    message: 'Backend calls go through $lib/tauri.ts; import isTauri from @tauri-apps/api/core.'
+  }
+];
+const BINDINGS_ONLY_IN_TAURI_TS = {
+  group: ['**/bindings', '**/bindings.js', '**/bindings.ts'],
+  message: 'Import commands and types from $lib/tauri.ts, which wraps the generated bindings.'
+};
+const NO_REFRESH_AFTER_WRITES = {
+  group: ['**/stores/db.svelte', '**/stores/db.svelte.js', '**/stores/db.svelte.ts'],
+  importNames: ['refreshSession'],
+  message:
+    'Writes refresh the session through book-mutated events (book-mutations.ts); never call refreshSession() after a mutation.'
+};
+const restrictedImports = (...patterns) => [
+  'error',
+  { paths: BACKEND_ONLY_THROUGH_TAURI_TS, patterns }
+];
 
 export default defineConfig(
   includeIgnoreFile(gitignorePath),
@@ -38,6 +68,27 @@ export default defineConfig(
       'svelte/no-navigation-without-resolve': 'error',
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }]
     }
+  },
+  {
+    plugins: { spendo: { rules: { 'no-native-title': noNativeTitle } } },
+    rules: {
+      'no-restricted-imports': restrictedImports(BINDINGS_ONLY_IN_TAURI_TS, NO_REFRESH_AFTER_WRITES)
+    }
+  },
+  {
+    // The one module that may call the backend directly.
+    files: ['src/lib/tauri.ts'],
+    rules: { 'no-restricted-imports': ['error', { patterns: [NO_REFRESH_AFTER_WRITES] }] }
+  },
+  {
+    files: ['src/lib/features/book/book-mutations.ts'],
+    rules: { 'no-restricted-imports': restrictedImports(BINDINGS_ONLY_IN_TAURI_TS) }
+  },
+  {
+    // Hints use the tooltip attachment; the CLI-managed ui/ components are exempt.
+    files: ['**/*.svelte'],
+    ignores: ['src/lib/components/ui/**'],
+    rules: { 'spendo/no-native-title': 'error' }
   },
   {
     // Generic pass-through component: callers supply concrete hrefs.
