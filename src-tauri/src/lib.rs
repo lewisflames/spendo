@@ -64,6 +64,11 @@ pub fn run() {
     #[cfg(not(feature = "smoke"))]
     let dialog = tauri_plugin_dialog::init();
 
+    #[expect(
+        clippy::disallowed_macros,
+        reason = "tauri's generated context prints an eprintln! if building it panics"
+    )]
+    let context = tauri::generate_context!();
     let builder = specta_builder();
     let mut app = tauri::Builder::default();
     // Dev builds skip it: `tauri:dev` shares the identifier with an installed
@@ -165,7 +170,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(builder.invoke_handler())
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app, event| {
             // Finder opening a `.spendo` file, at launch or while running.

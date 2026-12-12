@@ -130,6 +130,10 @@ where
 /// rolls back on drop (unwinding included), and [`with_conn`] rolls back
 /// anything a panic left open. Refusing the lock instead would fail every
 /// later command until restart.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one place that locks a mutex; everything else calls this"
+)]
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -258,6 +262,10 @@ where
 /// Uses `unchecked_transaction()` (shared-borrow) because every command holds
 /// only `&Connection` via `run_blocking`. Drop rolls back on error; commit
 /// only on `Ok`. Replaces manual `BEGIN`/`COMMIT`/`ROLLBACK` blocks.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the transaction helper everything else goes through"
+)]
 pub fn with_tx_err<T, E>(conn: &Connection, f: impl FnOnce() -> Result<T, E>) -> Result<T, E>
 where
     E: From<rusqlite::Error>,

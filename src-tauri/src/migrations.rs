@@ -751,6 +751,10 @@ fn run_migrations(
 /// Run the steps of `migrations` after `version`, then stamp the last
 /// version and its minimums, in one transaction; dropping it on any error
 /// rolls everything back.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the steps take the `&Transaction` itself and check foreign keys inside it"
+)]
 fn apply(conn: &Connection, migrations: &[Migration], version: i32) -> Result<(), AppError> {
     let tx = conn.unchecked_transaction()?;
     let violations_before = foreign_key_violations(&tx)?;
@@ -1135,6 +1139,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "runs one step, which takes the `&Transaction` itself"
+    )]
     fn v3_cleans_up_orphans_and_reports_them() {
         let conn = memory_book(FIXTURE_V2, 2);
         conn.execute_batch(
@@ -1199,6 +1207,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "runs one step, which takes the `&Transaction` itself"
+    )]
     fn v4_keeps_every_split_amount_and_reports_rounding() {
         let conn = memory_book(FIXTURE_V3, 3);
         let before = fraction_amounts(&conn);

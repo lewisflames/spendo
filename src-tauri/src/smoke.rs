@@ -30,6 +30,7 @@ const FOLDER_VARS: [&str; 4] = ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG
 /// temporary one: startup reopens the remembered book and migrates it, so a
 /// check after launch would come too late for a real book. Logging isn't set
 /// up yet, hence stderr.
+#[expect(clippy::disallowed_macros, reason = "logging isn't set up yet")]
 pub fn require_isolation() {
     let folder = |var: &str| std::env::var_os(var).map(PathBuf::from);
     let root = folder(ROOT_VAR).filter(|root| is_plain_absolute(root));
