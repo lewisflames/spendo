@@ -4,23 +4,25 @@ Tauri v2 desktop app: static SvelteKit SPA (Svelte 5 runes, Tailwind v4, `@svelt
 
 ## Commands
 
-| Action          | Command                                                |
-| --------------- | ------------------------------------------------------ |
-| Dev server      | `bun run dev`                                          |
-| Build           | `bun run build`                                        |
-| Type-check      | `bun run check` (app + `e2e/` mocks)                   |
-| IPC bindings    | `bun run bindings` (regenerates `src/lib/bindings.ts`) |
-| Test (frontend) | `bun run test` (vitest; colocated `src/**/*.test.ts`)  |
-| Test (UI)       | `bun run test:e2e` (Playwright; `e2e/*.spec.ts`)       |
-| Test (real app) | `bun run test:smoke` (Linux; `e2e/smoke/*.smoke.ts`)   |
-| Screenshots     | `bun run screenshots` (writes `docs/screenshots/`)     |
-| Lint            | `bun run lint`                                         |
-| Format          | `bun run format`                                       |
-| Tauri dev       | `bun run tauri:dev` (generates icons first)            |
-| Tauri build     | `bun run tauri:build` (generates icons first)          |
-| Landing page    | `cd site && bun run dev` (own package, see below)      |
+| Action          | Command                                                              |
+| --------------- | -------------------------------------------------------------------- |
+| Dev server      | `bun run dev`                                                        |
+| Build           | `bun run build`                                                      |
+| Type-check      | `bun run check` (app + `e2e/` mocks)                                 |
+| IPC bindings    | `bun run bindings` (regenerates `src/lib/bindings.ts`)               |
+| Test (frontend) | `bun run test` (vitest; colocated `*.test.ts` in `src/`, `scripts/`) |
+| Test (UI)       | `bun run test:e2e` (Playwright; `e2e/*.spec.ts`)                     |
+| Test (real app) | `bun run test:smoke` (Linux; `e2e/smoke/*.smoke.ts`)                 |
+| Screenshots     | `bun run screenshots` (writes `docs/screenshots/`)                   |
+| Lint            | `bun run lint` (Prettier, ESLint, `scripts/check-rules.ts`)          |
+| Format          | `bun run format`                                                     |
+| Tauri dev       | `bun run tauri:dev` (generates icons first)                          |
+| Tauri build     | `bun run tauri:build` (generates icons first)                        |
+| Landing page    | `cd site && bun run dev` (own package, see below)                    |
 
 Frontend work is done when `bun run check`, `bun run lint` and `bun run test` pass; Rust unit tests run with `cargo test` in `src-tauri/`.
+
+Tools check the mechanical rules below, tests included, so breaking one fails CI: `src-tauri/clippy.toml` refuses `std::sync::Mutex::lock` (use `db::lock`), rusqlite's transaction and savepoint constructors (use `db::with_tx_err`) and the print/`dbg!` macros (use `log`); ESLint keeps `invoke` and `$lib/bindings` behind `$lib/tauri.ts`, `refreshSession` inside `book-mutations.ts` and native `title` hints out (`eslint-rules/no-native-title.js`); `scripts/check-rules.ts` (in `bun run lint`, tests next to it) reads the SQL in Rust string literals for a hand-written visibility window, `FROM prices` outside the price modules, `BEGIN`/`COMMIT`/`ROLLBACK` outside `db.rs`, a switch to WAL and `UNION ALL` in a recursive CTE, keeps the `smoke` feature in `lib.rs`/`smoke.rs` and `src/routes` to route files. A deliberate exception is rare and says why where it is: `#[expect(clippy::…, reason = "…")]` (never `#[allow]`, so a stale one fails), `// eslint-disable-next-line <rule> -- <reason>`, or `// lint-allow(<rule>): <reason>` on or above the line where the string literal starts. A new mechanical rule gets a check when a tool can tell it without false positives.
 
 CI (`.github/workflows/checks.yml`, called by `ci.yml` on pushes to `main` and pull requests, and by `release.yml` before publishing) runs those plus `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `bun run test:e2e --project=webkit` and the smoke suite (job `smoke`, under `xvfb-run`); a failing check blocks the release. The ruleset on `main` requires `checks / frontend`, `checks / rust`, `checks / rust-macos`, `checks / e2e` and `checks / smoke` by name, so those jobs keep their ids and get no matrix or `name`. Clippy and `cargo test` also run on macOS (plus `cargo check` for `x86_64-apple-darwin`, the other half of the universal build) only on releases (`release.yml` passes `macos: true`); pull requests and `main` skip it because macOS runners queue for minutes. Bun is pinned (`1.4.5`) in `checks.yml`, `release.yml` and `pages.yml`: bump all three together.
 
