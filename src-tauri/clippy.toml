@@ -1,0 +1,24 @@
+# Mechanical rules from AGENTS.md ("Backend conventions"). A deliberate
+# exception takes `#[expect(clippy::…, reason = "…")]` on the function, never
+# `#[allow]`, so it fails once the exception is gone. Tests follow the same
+# rules. Every path here must resolve on every target (Linux, macOS, Windows),
+# or clippy warns about the config itself.
+
+disallowed-methods = [
+  { path = "std::sync::Mutex::lock", reason = "lock through db::lock, which recovers a poisoned lock" },
+  { path = "rusqlite::Connection::transaction", reason = "use db::with_tx_err, which rolls back on drop" },
+  { path = "rusqlite::Connection::transaction_with_behavior", reason = "use db::with_tx_err, which rolls back on drop" },
+  { path = "rusqlite::Connection::unchecked_transaction", reason = "use db::with_tx_err, which rolls back on drop" },
+  { path = "rusqlite::Connection::savepoint", reason = "use db::with_tx_err, which rolls back on drop" },
+  { path = "rusqlite::Connection::savepoint_with_name", reason = "use db::with_tx_err, which rolls back on drop" },
+  { path = "rusqlite::Transaction::new", reason = "use db::with_tx_err, which rolls back on drop" },
+  { path = "rusqlite::Transaction::new_unchecked", reason = "use db::with_tx_err, which rolls back on drop" },
+]
+
+disallowed-macros = [
+  { path = "std::eprintln", reason = "diagnostics go through the log macros (logging.rs)" },
+  { path = "std::eprint", reason = "diagnostics go through the log macros (logging.rs)" },
+  { path = "std::println", reason = "diagnostics go through the log macros (logging.rs)" },
+  { path = "std::print", reason = "diagnostics go through the log macros (logging.rs)" },
+  { path = "std::dbg", reason = "diagnostics go through the log macros (logging.rs)" },
+]
