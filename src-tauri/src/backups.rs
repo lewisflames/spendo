@@ -733,6 +733,7 @@ mod tests {
         // A snapshot taken back when books ran in WAL mode.
         let old_name = file_name_for(Utc::now() - chrono::Duration::days(1), BackupReason::Manual);
         let old = Connection::open(dir.join(&old_name)).unwrap();
+        // lint-allow(no-wal): builds a snapshot from when books ran in WAL mode
         old.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
         db::init_db(&old).unwrap();
         db::stamp_app_id(&old);

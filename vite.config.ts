@@ -17,7 +17,7 @@ export default defineConfig({
   test: {
     // Pure-helper unit tests only (no component rendering): colocated
     // `*.test.ts` next to the module, Node environment.
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'scripts/**/*.test.ts'],
     environment: 'node'
   }
 });

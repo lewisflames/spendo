@@ -148,6 +148,7 @@ fn search_holdings_inner(
     // have visible investment splits or at least one stored price (sold-out /
     // watch-only rows stay reachable, anything else has no detail page).
     let mut stmt = conn.prepare(&format!(
+        // lint-allow(prices-table): only asks whether a price exists, reads none
         "SELECT c.guid, c.mnemonic, c.fullname, c.namespace
              FROM commodities c
              WHERE c.namespace != 'CURRENCY'

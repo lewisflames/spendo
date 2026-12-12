@@ -947,6 +947,7 @@ mod tests {
     fn opening_a_wal_book_converts_it_and_removes_its_sidecars() {
         let (dir, path) = tmp_book("wal-convert");
         let legacy = Connection::open(&path).unwrap();
+        // lint-allow(no-wal): builds the old WAL book this test converts back
         legacy.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
         init_db(&legacy).unwrap();
         legacy
