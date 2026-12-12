@@ -146,7 +146,6 @@
                 opt.accountType,
                 opt.commodity ?? ''
               ]}
-              title={opt.label}
               onSelect={() => select(opt.guid)}
             >
               <Check
@@ -154,7 +153,12 @@
                 class={cn('mr-1 size-4', value === opt.guid ? 'opacity-100' : 'opacity-0')}
               />
               <span class="flex min-w-0 flex-1 items-start gap-1">
-                <AccountLabel name={opt.display} description={opt.description} code={opt.code} />
+                <AccountLabel
+                  name={opt.display}
+                  nameHint={opt.label}
+                  description={opt.description}
+                  code={opt.code}
+                />
                 {#if opt.parentPath}
                   <span class="min-w-0 truncate pt-0.5 text-xs text-muted-foreground">
                     · {opt.parentPath}

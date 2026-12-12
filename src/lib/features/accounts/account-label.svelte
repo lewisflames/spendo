@@ -3,19 +3,24 @@
   let {
     name,
     description,
-    code = null
+    code = null,
+    nameHint = null
   }: {
     name: string;
     description?: string | null;
     /** Optional account code, shown as a small chip after the name. */
     code?: string | null;
+    /** Hint on the name, shown even when it fits (default: the name, when cut off). */
+    nameHint?: string | null;
   } = $props();
 </script>
 
 <span class="flex min-w-0 flex-col">
   <span class="flex min-w-0 items-center gap-1.5">
-    <span class="min-w-0 truncate font-medium" {@attach tooltip(name, { truncated: true })}
-      >{name}</span
+    <span
+      class="min-w-0 truncate font-medium"
+      data-slot="account-name"
+      {@attach tooltip(nameHint ?? name, { truncated: nameHint === null })}>{name}</span
     >
     {#if code}
       <span

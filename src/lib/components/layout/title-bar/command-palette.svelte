@@ -252,7 +252,6 @@
                   <Command.Item
                     value={`account-${a.guid}`}
                     keywords={[a.name, a.fullPath, a.description ?? '']}
-                    title={a.description ? `${a.fullPath} · ${a.description}` : a.fullPath}
                     onSelect={() => selectAccount(a.guid)}
                   >
                     <FolderTree aria-hidden="true" />

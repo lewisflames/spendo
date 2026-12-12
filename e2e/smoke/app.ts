@@ -363,9 +363,9 @@ export class App {
       .poll(
         () =>
           this.session.execute(
-            // Options are titled with the account's path, `Income › Salary`.
             `const el = document.querySelector('[role="option"][aria-selected="true"]');
-             return el?.checkVisibility() ? el.title.split(' › ').at(-1) : null;`
+             const name = el?.querySelector('[data-slot="account-name"]');
+             return el?.checkVisibility() ? name?.textContent.trim() : null;`
           ),
         { message: `waiting for ${account} to be the highlighted option` }
       )
