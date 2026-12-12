@@ -11,7 +11,7 @@ use crate::lots;
 use crate::manual_prices;
 use crate::prices::{
     get_cached_price_maps, get_last_refresh_timestamp, get_price_history, latest_quote_currencies,
-    list_commodities, PriceHistoryEntry, DAY_PRICES,
+    list_commodities, priced_commodity_guids, PriceHistoryEntry, DAY_PRICES,
 };
 use crate::settings;
 use crate::sql;
@@ -222,15 +222,6 @@ struct PriceEvent {
     date: String,
     price: f64,
     quote: String,
-}
-
-/// Commodity GUIDs that have at least one stored price row.
-fn priced_commodity_guids(conn: &Connection) -> Result<HashSet<String>, AppError> {
-    let mut stmt = conn.prepare("SELECT DISTINCT commodity_guid FROM prices")?;
-    let rows = stmt
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<Result<HashSet<_>, _>>();
-    rows.map_err(AppError::from)
 }
 
 /// Aggregated investment-account splits grouped by (commodity, account),

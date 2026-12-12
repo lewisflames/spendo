@@ -298,6 +298,15 @@ pub(crate) struct PendingPriceWrites {
     writes: Vec<PendingPriceWrite>,
 }
 
+/// Commodity GUIDs that have at least one stored price row, of any source.
+pub(crate) fn priced_commodity_guids(conn: &Connection) -> Result<HashSet<String>, AppError> {
+    let mut stmt = conn.prepare("SELECT DISTINCT commodity_guid FROM prices")?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<HashSet<_>, _>>()?;
+    Ok(rows)
+}
+
 pub(crate) fn read_price_data(conn: &Connection) -> Result<PriceFetchPlan, AppError> {
     // Manual-only securities are never looked up, so they never report a
     // failed lookup either.
@@ -307,13 +316,7 @@ pub(crate) fn read_price_data(conn: &Connection) -> Result<PriceFetchPlan, AppEr
         .filter(|c| !manual_only.contains(&c.guid))
         .collect();
 
-    let already_fetched: HashSet<String> = {
-        let mut stmt = conn.prepare("SELECT DISTINCT commodity_guid FROM prices")?;
-        let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<HashSet<_>, _>>()?;
-        rows
-    };
+    let already_fetched = priced_commodity_guids(conn)?;
 
     // Latest fetched date per commodity drives incremental fetching (period1).
     // Only what a refresh fetches counts: a manual price dated today must not
