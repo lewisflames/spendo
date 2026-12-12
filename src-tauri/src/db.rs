@@ -1312,7 +1312,7 @@ mod tests {
         let db = shared_db();
         let poisoner = db.clone();
         std::thread::spawn(move || {
-            let _guard = poisoner.conn.lock().unwrap();
+            let _guard = lock(&poisoner.conn);
             panic!("poison");
         })
         .join()
