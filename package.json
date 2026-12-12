@@ -14,7 +14,7 @@
     "test:e2e": "playwright test",
     "test:smoke": "bun scripts/smoke-setup.ts && playwright test -c playwright.smoke.config.ts",
     "screenshots": "playwright test -c playwright.screenshots.config.ts",
-    "lint": "prettier --check . && eslint .",
+    "lint": "prettier --check . && eslint . && bun scripts/check-rules.ts",
     "format": "prettier --write .",
     "generate-icons": "cd src-tauri && tauri icon icons/app-icon.svg",
     "tauri": "bun run generate-icons && tauri",
