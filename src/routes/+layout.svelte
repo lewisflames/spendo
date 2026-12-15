@@ -192,7 +192,8 @@
     void refreshJournalIgnore(conflictBookPath);
   }
 
-  // Chrome is always mounted now; only the sidebar depends on having a book.
+  // Chrome is always mounted now; only the sidebar and the title bar's search
+  // depend on having a book.
   // While book-less (welcome) the inset panel keeps its frame through the
   // explicit classes below, because Sidebar.Inset’s peer-driven styles
   // (rounded corners, gutter) need a rendered Sidebar.Root to match.

@@ -126,7 +126,9 @@
   function xTickFormatter(v: unknown): string {
     const d = v instanceof Date ? v : new Date(v as string | number);
     if (Number.isNaN(d.getTime())) return `${v ?? ''}`;
-    if (d.getHours() !== 0 || d.getMinutes() !== 0 || d.getSeconds() !== 0) return '';
+    // Against the day's own start, not hour 0: where DST skips midnight a
+    // day starts at 01:00.
+    if (d.getTime() !== new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) return '';
     return d.getDate() === 1
       ? formatDate(d, { month: 'short', year: 'numeric' })
       : formatDate(d, { day: 'numeric', month: 'short' });
