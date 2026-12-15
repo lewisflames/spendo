@@ -9,9 +9,12 @@
   import WindowControls from './window-controls.svelte';
 
   let {
-    showSidebarTrigger = true
+    showSidebarTrigger = true,
+    showSearch = true
   }: {
     showSidebarTrigger?: boolean;
+    /** The palette searches the open book, so the welcome screen has no bar. */
+    showSearch?: boolean;
   } = $props();
 
   const {
@@ -65,8 +68,11 @@
     </Button>
   </div>
 
+  <!-- Kept without the bar so the window controls and drag region stay put. -->
   <div class="flex h-full min-w-0 flex-1 items-center justify-center px-3">
-    <CommandPalette />
+    {#if showSearch}
+      <CommandPalette />
+    {/if}
   </div>
 
   <WindowControls />

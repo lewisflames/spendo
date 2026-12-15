@@ -10,6 +10,15 @@ test('shows the welcome screen without a book', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Recent books' })).toHaveCount(0);
 });
 
+test('has no search bar without a book', async ({ page }) => {
+  await mockBackend(page, NO_BOOK);
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Get started' })).toBeVisible();
+  await expect(page.getByPlaceholder('Search or jump to…')).toHaveCount(0);
+  await page.keyboard.press('ControlOrMeta+k');
+  await expect(page.getByPlaceholder('Search or jump to…')).toHaveCount(0);
+});
+
 test('lists recent books and marks missing files', async ({ page }) => {
   await mockBackend(page, { ...NO_BOOK, book_files_exist: [true, false] });
   await page.addInitScript(() => {

@@ -112,22 +112,13 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <div class="relative grid flex-1 gap-(--page-gap) @3xl:grid-cols-[5fr_6fr]">
-  <aside
-    class="relative flex flex-col gap-8 overflow-hidden rounded-xl border bg-muted/40 p-6 @3xl:p-10"
-  >
-    <!-- Faint ledger ruling in the empty lower half: decoration only. -->
-    <div
-      class="pointer-events-none absolute inset-0 bg-[repeating-linear-gradient(to_bottom,transparent_0_31px,var(--color-border)_31px_32px)] opacity-70"
-      style="mask-image: linear-gradient(to bottom, transparent 45%, black 90%)"
-      aria-hidden="true"
-    ></div>
-
-    <div class="relative flex items-center gap-3">
+  <aside class="flex flex-col gap-8 rounded-xl border bg-muted/40 p-6 @3xl:p-10">
+    <div class="flex items-center gap-3">
       <img src="/favicon.svg" alt="" class="size-10" />
       <span class="text-2xl font-semibold tracking-tighter">spendo</span>
     </div>
 
-    <div class="relative flex flex-col gap-3">
+    <div class="flex flex-col gap-3">
       <h1 class="text-3xl font-bold tracking-tight text-balance @5xl:text-4xl">
         Your money, kept on this machine.
       </h1>
@@ -137,7 +128,7 @@
       </p>
     </div>
 
-    <ul class="relative hidden flex-col gap-4 @3xl:flex">
+    <ul class="hidden flex-col gap-4 @3xl:flex">
       {#each FEATURES as feature (feature.title)}
         <li class="flex gap-3">
           <feature.icon aria-hidden="true" class="mt-0.5 size-4 shrink-0 text-primary" />
@@ -149,7 +140,7 @@
       {/each}
     </ul>
 
-    <footer class="relative mt-auto font-mono text-xs text-muted-foreground">
+    <footer class="mt-auto font-mono text-xs text-muted-foreground">
       Spendo{appVersion ? ` ${appVersion}` : ''} ·
       <a
         class="rounded-sm underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
