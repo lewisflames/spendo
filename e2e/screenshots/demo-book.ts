@@ -1,5 +1,5 @@
 import type { AccountNode, Command, CommandResults, TransactionRow } from '../../src/lib/tauri';
-import { toUnits, ZERO_UNITS } from '../../src/lib/utils/units';
+import { fromUnits, toUnits, ZERO_UNITS, type Units } from '../../src/lib/utils/units';
 
 /**
  * A made-up household book for the README and landing-page screenshots. Every
@@ -447,10 +447,28 @@ function accountTrees(): Node[] {
           )
     )
   );
+  // Opening balances hold whatever the household started with, so assets
+  // equal liabilities plus equity (retained earnings and unrealized gains
+  // included) and the balance sheet adds up like a real book's.
+  const { retained, unrealized } = equityExtras(incomeTree, expenseTree);
+  const opening = fromUnits(
+    (toUnits(assets.balance) -
+      toUnits(liabilities.balance) -
+      toUnits(retained) -
+      toUnits(unrealized)) as Units
+  );
   const equity = parent('acct-equity', 'Equity', 'EQUITY', [
-    node('acct-opening', 'Opening balances', 'EQUITY', 0, { txCount: 6 })
+    node('acct-opening', 'Opening balances', 'EQUITY', opening, { txCount: 6 })
   ]);
   return [assets, liabilities, incomeTree, expenseTree, equity];
+}
+
+/** The equity lines the backend derives rather than reads from accounts. */
+function equityExtras(incomeTree: Node, expenseTree: Node) {
+  return {
+    retained: round2(incomeTree.balance - expenseTree.balance),
+    unrealized: round2(portfolioValue - portfolioCost)
+  };
 }
 
 /** The tree as `fetch_accounts` sends it: balances in exact units. */
@@ -464,8 +482,7 @@ function accountsResult() {
   const trees = accountTrees();
   const count = (n: Node): number => 1 + n.children.reduce((a, c) => a + count(c), 0);
   const [assets, liabilities, incomeTree, expenseTree, equity] = trees;
-  const unrealized = round2(portfolioValue - portfolioCost);
-  const retained = round2(incomeTree.balance - expenseTree.balance);
+  const { retained, unrealized } = equityExtras(incomeTree, expenseTree);
   const byType = Object.fromEntries(
     [assets, liabilities, incomeTree, expenseTree, equity].map((t) => [
       t.accountType === 'CREDIT' ? 'LIABILITY' : t.accountType,
@@ -479,8 +496,12 @@ function accountsResult() {
     reportCurrency: CURRENCY,
     retainedEarnings: toUnits(retained),
     unrealizedGains: toUnits(unrealized),
-    // Opening balances absorb the difference in a real book; the demo stays quiet.
-    balanceCheck: ZERO_UNITS,
+    // `accounts.rs` checks the same identity; Opening balances make it zero.
+    balanceCheck: (toUnits(assets.balance) -
+      toUnits(liabilities.balance) -
+      toUnits(equity.balance) -
+      toUnits(unrealized) -
+      toUnits(retained)) as Units,
     missingFx: [],
     missingPrices: []
   };

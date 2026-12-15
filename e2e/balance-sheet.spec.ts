@@ -1,4 +1,5 @@
 import { expect, mockBackend, test, type BackendMocks } from './fixtures';
+import { DEMO_PAGES } from './demo-pages';
 import { toUnits, ZERO_UNITS } from '../src/lib/utils/units';
 
 const accounts = (amount: number) => {
@@ -113,4 +114,14 @@ test('asks for the as-of and comparison dates from the URL', async ({ page }) =>
   expect(args).toEqual({ input: { asOf: '2026-06-30', compareTo: '2025-12-31' } });
   // Checking went from 100 to 300.
   await expect(page.getByText('+€200.00').first()).toBeVisible();
+});
+
+test('the demo book balances', async ({ page }) => {
+  await mockBackend(page, DEMO_PAGES);
+  await page.goto('/reports/balance-sheet');
+
+  const total = (label: string) =>
+    page.getByRole('row').filter({ hasText: label }).getByRole('cell').nth(1).innerText();
+  await expect(page.getByText('Balanced. Everything adds up.')).toBeVisible();
+  expect(await total('Total liabilities & equity')).toBe(await total('Total assets'));
 });
