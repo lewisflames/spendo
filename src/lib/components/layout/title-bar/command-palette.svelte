@@ -111,17 +111,14 @@
     return cmd.keywords.some((k) => k.toLowerCase().includes(needle));
   }
 
-  // "Go to" targets redirect home while book-less (layout guard), so hide
-  // them in the welcome shell instead of offering dead ends.
+  // The title bar mounts the palette only with a book open.
   let groups = $derived(
-    PALETTE_GROUPS.filter((group) => group !== 'Go to' || dbSession.value !== null).map(
-      (group) => ({
-        name: group,
-        items: PALETTE_COMMANDS.filter(
-          (cmd) => cmd.group === group && matchesQuery(cmd, search) && cmd.when?.() !== false
-        )
-      })
-    )
+    PALETTE_GROUPS.map((group) => ({
+      name: group,
+      items: PALETTE_COMMANDS.filter(
+        (cmd) => cmd.group === group && matchesQuery(cmd, search) && cmd.when?.() !== false
+      )
+    }))
   );
 
   let hasEntityHits = $derived(
