@@ -1,6 +1,7 @@
 import { CalendarDate } from '@internationalized/date';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  formatPeriodDisplay,
   formatPeriodLabel,
   getMonthShortNames,
   getReportYearBounds,
@@ -78,6 +79,37 @@ describe('formatPeriodLabel', () => {
     const label = formatPeriodLabel(cd(2024, 1, 5), cd(2024, 3, 12));
     expect(label).toContain('2024');
     expect(label).toContain('–');
+  });
+});
+
+describe('formatPeriodDisplay', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('names the rolling 12 months and shows its months as detail', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 9, 20));
+    const display = formatPeriodDisplay(cd(2025, 10, 1), cd(2026, 9, 30));
+    expect(display?.label).toBe('Last 12 months');
+    expect(display?.detail).toContain('2025');
+    expect(display?.detail).toContain('2026');
+    expect(display?.detail).not.toMatch(/Q\d/);
+  });
+
+  it('keeps the compact label for any other range', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 9, 20));
+    // The same shape a year earlier is no longer the rolling window.
+    expect(formatPeriodDisplay(cd(2024, 10, 1), cd(2025, 9, 30))).toEqual({
+      label: 'Q4 2024 – Q3 2025',
+      detail: null
+    });
+    expect(formatPeriodDisplay(cd(2024, 1, 1), cd(2024, 12, 31))).toEqual({
+      label: '2024',
+      detail: null
+    });
+    expect(formatPeriodDisplay(null, cd(2024, 1, 1))).toBeNull();
   });
 });
 
