@@ -24,7 +24,12 @@
   getX={(d: PortfolioValuePoint) => parseLocalDate(d.date)}
   series={[
     { key: 'marketValue', label: 'Market value', color: 'var(--color-success)' },
-    { key: 'costBasis', label: 'Cost basis', color: 'var(--color-warning)' }
+    {
+      key: 'costBasis',
+      label: 'Cost basis',
+      color: 'var(--color-muted-foreground)',
+      kind: 'line'
+    }
   ]}
   {currency}
   {tooltipTotals}
