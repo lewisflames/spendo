@@ -1,5 +1,5 @@
 import { CalendarDate } from '@internationalized/date';
-import { daysInMonth } from '$lib/utils/date-utils.svelte';
+import { daysInMonth, last12MonthsRange } from '$lib/utils/date-utils.svelte';
 import { formatDate, yearOf } from '$lib/utils/format.svelte';
 
 /** Year bounds for the picker, from the book’s transaction window with a fallback. */
@@ -65,6 +65,27 @@ export function formatPeriodLabel(
     return `${formatMonthYear(start)} – ${formatMonthYear(end)}`;
   }
   return `${formatDate(start.toString())} – ${formatDate(end.toString())}`;
+}
+
+/**
+ * Trigger label plus optional secondary text. The rolling "Last 12 months"
+ * window rarely lines up with calendar units, and as quarters ("Q4 2025 –
+ * Q3 2026") it reads like a fiscal period, so it is named, with its months
+ * as the detail. Every other range keeps its compact label.
+ */
+export function formatPeriodDisplay(
+  start: CalendarDate | null | undefined,
+  end: CalendarDate | null | undefined
+): { label: string; detail: string | null } | null {
+  if (!start || !end) return null;
+  if (isSameRange(last12MonthsRange(), { start, end })) {
+    return {
+      label: 'Last 12 months',
+      detail: `${formatMonthYear(start)} – ${formatMonthYear(end)}`
+    };
+  }
+  const label = formatPeriodLabel(start, end);
+  return label === null ? null : { label, detail: null };
 }
 
 /** Short month names for the month grid, respecting the app locale. */

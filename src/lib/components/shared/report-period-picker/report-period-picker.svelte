@@ -10,7 +10,7 @@
   import { dbSession } from '$lib/stores/db.svelte';
   import { appSettings } from '$lib/stores/settings.svelte';
   import {
-    formatPeriodLabel,
+    formatPeriodDisplay,
     getMonthShortNames,
     getReportYearBounds,
     isAtBookStart,
@@ -45,10 +45,10 @@
   let monthNames = $derived(getMonthShortNames(appSettings.value.locale));
 
   let display = $derived(
-    formatPeriodLabel(
+    formatPeriodDisplay(
       value?.start as CalendarDate | undefined,
       value?.end as CalendarDate | undefined
-    ) ?? defaultLabel
+    ) ?? { label: defaultLabel, detail: null }
   );
 
   // Keep the year stepper on the committed value whenever the popover opens.
@@ -166,7 +166,10 @@
       {#snippet child({ props })}
         <Button {...props} variant="outline" class="justify-between rounded-none border-x-0">
           <CalendarIcon aria-hidden="true" class="size-4 shrink-0 text-muted-foreground" />
-          {display}
+          {display.label}
+          {#if display.detail}
+            <span class="font-normal text-muted-foreground">{display.detail}</span>
+          {/if}
         </Button>
       {/snippet}
     </Popover.Trigger>
