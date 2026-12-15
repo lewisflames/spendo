@@ -84,9 +84,9 @@
     return () => clearTimeout(timer);
   });
 
-  // Collapsed by choice (remembered per viewer); a collapsed card skips the
-  // full-scan query entirely.
-  const collapsed = usePersistedState('heatmap:collapsed', false, isBoolean);
+  // Starts collapsed so the list opens near the top of the page; expanding is
+  // remembered per viewer. A collapsed card skips the full-scan query entirely.
+  const collapsed = usePersistedState('heatmap:collapsed', true, isBoolean);
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value && mounted && !collapsed.value,

@@ -169,7 +169,7 @@ pub struct TransactionDetailResult {
     pub next_guid: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Default, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Filters {
     #[serde(default)]
@@ -184,6 +184,14 @@ pub struct Filters {
     /// Only transactions with this payee.
     #[serde(default)]
     pub payee_guid: Option<String>,
+    /// Only transactions with a split in this account or one of its
+    /// sub-accounts (the list's Account filter).
+    #[serde(default)]
+    pub account_guid: Option<String>,
+    /// Same rule as `account_guid`, for the list's Category filter (an income
+    /// or expense account), so both can narrow at once: "Card" + "Groceries".
+    #[serde(default)]
+    pub category_guid: Option<String>,
 }
 
 #[derive(Debug, Serialize, specta::Type)]
@@ -417,6 +425,17 @@ fn prefix_split(n: usize, e: AppError) -> AppError {
     }
 }
 
+/// A split in the bound account or any of its descendants. `UNION` (not
+/// `UNION ALL`) so a corrupt `parent_guid` cycle still terminates.
+const TOUCHES_ACCOUNT_SUBTREE: &str = "EXISTS(SELECT 1 FROM splits s
+    WHERE s.tx_guid = t.guid AND s.account_guid IN (
+        WITH RECURSIVE sub(guid) AS (
+            SELECT {}
+            UNION
+            SELECT a.guid FROM accounts a JOIN sub ON a.parent_guid = sub.guid
+        )
+        SELECT guid FROM sub))";
+
 /// Shared transaction-list WHERE builder. `param_offset` reserves leading
 /// placeholder indices already used by the surrounding query. Date window and
 /// search come from `sql::push_tx_date_search`; date bounds are validated so a
@@ -440,6 +459,11 @@ fn build_filter_conditions(
         }
         if let Some(payee) = f.payee_guid.as_deref().filter(|g| !g.is_empty()) {
             w.add("t.payee_guid = {}", vec![Box::new(payee.to_string())]);
+        }
+        for account in [&f.account_guid, &f.category_guid] {
+            if let Some(account) = account.as_deref().filter(|g| !g.is_empty()) {
+                w.add(TOUCHES_ACCOUNT_SUBTREE, vec![Box::new(account.to_string())]);
+            }
         }
     }
 
@@ -2246,6 +2270,8 @@ mod tests {
                 date_to: None,
                 tag_guid: None,
                 payee_guid: None,
+                account_guid: None,
+                category_guid: None,
             }),
             None,
             None,
@@ -2264,6 +2290,8 @@ mod tests {
                 date_to: Some("01/02/2024".to_string()),
                 tag_guid: None,
                 payee_guid: None,
+                account_guid: None,
+                category_guid: None,
             }),
         )
         .unwrap_err();
@@ -2390,6 +2418,8 @@ mod tests {
                 date_to: None,
                 tag_guid: None,
                 payee_guid: None,
+                account_guid: None,
+                category_guid: None,
             }),
             None,
             None,
@@ -2407,6 +2437,8 @@ mod tests {
                 date_to: None,
                 tag_guid: None,
                 payee_guid: None,
+                account_guid: None,
+                category_guid: None,
             }),
             None,
             None,
@@ -3022,6 +3054,8 @@ mod tests {
                 date_to: Some("2024-01-31".into()),
                 tag_guid: None,
                 payee_guid: None,
+                account_guid: None,
+                category_guid: None,
             })
         };
         // Stale count: refuse instead of touching a different set of rows.
@@ -3171,6 +3205,8 @@ mod tests {
                 date_to: None,
                 tag_guid: Some(trip),
                 payee_guid: None,
+                account_guid: None,
+                category_guid: None,
             }),
             None,
             None,
@@ -3190,6 +3226,8 @@ mod tests {
                 date_to: None,
                 tag_guid: None,
                 payee_guid: None,
+                account_guid: None,
+                category_guid: None,
             }),
             None,
             None,
@@ -3313,6 +3351,119 @@ mod tests {
     }
 
     #[test]
+    fn list_filters_by_account_and_category_take_in_sub_accounts() {
+        let conn = setup_bulk();
+        conn.execute_batch(
+            "INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('food', 'Food', 'EXPENSE', 'root', 1, 'c-eur'),
+                    ('snacks', 'Snacks', 'EXPENSE', 'food', 0, 'c-eur');",
+        )
+        .unwrap();
+        let spend = |category: &str| TxInput {
+            splits: vec![
+                split("checking", Units::from_cents(-500), None),
+                split(category, Units::from_cents(500), None),
+            ],
+            ..balanced_input()
+        };
+        let groceries = create_transaction_inner(&conn, spend("groceries")).unwrap();
+        let snacks = create_transaction_inner(&conn, spend("snacks")).unwrap();
+        create_transaction_inner(&conn, spend("dining")).unwrap();
+
+        let listed = |account: Option<&str>, category: Option<&str>| {
+            let filters = Some(Filters {
+                account_guid: account.map(str::to_string),
+                category_guid: category.map(str::to_string),
+                ..Filters::default()
+            });
+            let mut guids: Vec<String> =
+                fetch_transactions_inner(&conn, 1, 50, filters, None, None)
+                    .unwrap()
+                    .transactions
+                    .into_iter()
+                    .map(|t| t.guid)
+                    .collect();
+            guids.sort();
+            guids
+        };
+        let sorted = |mut v: Vec<String>| {
+            v.sort();
+            v
+        };
+
+        // A parent category lists its children's transactions.
+        assert_eq!(listed(None, Some("food")), vec![snacks.clone()]);
+        // Split amounts stay signed as stored: the paying account is negative,
+        // which the list's "from → to" label relies on.
+        let food = Some(Filters {
+            category_guid: Some("food".to_string()),
+            ..Filters::default()
+        });
+        let row = fetch_transactions_inner(&conn, 1, 50, food, None, None)
+            .unwrap()
+            .transactions
+            .remove(0);
+        let amount_in = |account: &str| {
+            row.splits
+                .iter()
+                .find(|s| s.account_guid == account)
+                .unwrap()
+                .amount
+        };
+        assert_eq!(amount_in("checking"), Units::from_cents(-500));
+        assert_eq!(amount_in("snacks"), Units::from_cents(500));
+        // Sorting by amount runs its own query around the same conditions.
+        let by_amount = fetch_transactions_inner(
+            &conn,
+            1,
+            50,
+            Some(Filters {
+                category_guid: Some("food".to_string()),
+                ..Filters::default()
+            }),
+            Some(TxSortKey::Amount),
+            None,
+        )
+        .unwrap();
+        assert_eq!(by_amount.total, 1);
+        assert_eq!(by_amount.transactions[0].guid, snacks);
+        // Both filters must hold at once.
+        assert_eq!(
+            listed(Some("checking"), Some("groceries")),
+            vec![groceries.clone()]
+        );
+        // Every account hangs off the root, so it lists everything.
+        let everything = listed(None, None);
+        assert_eq!(listed(Some("root"), None), everything);
+        assert!(listed(Some("placeholder"), None).is_empty());
+        // Empty strings mean "any", like the other guid filters.
+        assert_eq!(listed(Some(""), Some("")), everything);
+
+        // The heatmap and bulk "all matching" share the same WHERE builder.
+        let heat = fetch_transaction_heatmap_inner(
+            &conn,
+            Some(Filters {
+                category_guid: Some("food".to_string()),
+                ..Filters::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(heat.iter().map(|p| p.count).sum::<i64>(), 1);
+        let matched = resolve_bulk_guids(
+            &conn,
+            &BulkTarget::Matching {
+                filters: Some(Filters {
+                    category_guid: Some("food".to_string()),
+                    ..Filters::default()
+                }),
+                expected_count: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(sorted(matched), vec![snacks]);
+    }
+
+    #[test]
     fn list_filters_by_payee_and_searches_payee_names() {
         let conn = setup_bulk();
         let a = create_transaction_inner(&conn, payee_input("Corte Inglés")).unwrap();
@@ -3326,6 +3477,8 @@ mod tests {
                 date_to: None,
                 tag_guid: None,
                 payee_guid,
+                account_guid: None,
+                category_guid: None,
             })
         };
         let by_payee =

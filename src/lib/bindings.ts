@@ -849,6 +849,16 @@ export type Filters = {
 	tagGuid?: string | null,
 	/**  Only transactions with this payee. */
 	payeeGuid?: string | null,
+	/**
+	 *  Only transactions with a split in this account or one of its
+	 *  sub-accounts (the list's Account filter).
+	 */
+	accountGuid?: string | null,
+	/**
+	 *  Same rule as `account_guid`, for the list's Category filter (an income
+	 *  or expense account), so both can narrow at once: "Card" + "Groceries".
+	 */
+	categoryGuid?: string | null,
 };
 
 export type FinishReconcileInput = {

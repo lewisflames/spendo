@@ -60,10 +60,13 @@ test('picking from the Filter menu by keyboard hands focus to the new chip', asy
   await expect(page.getByRole('combobox', { name: 'Search tags' })).toBeFocused();
   await page.keyboard.type('comm');
   await expect(page.getByRole('option', { name: 'household' })).toBeHidden();
+  await expect(page.getByRole('option', { name: 'commute' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  );
   await page.keyboard.press('Enter');
 
   await expect(page).toHaveURL(/tag=tag-commute/);
-  // Tag was the last filter on offer, so the Filter button is gone with it.
   await expect(toolbar.getByRole('button', { name: 'Tag: commute' })).toBeFocused();
 });
 
@@ -72,7 +75,10 @@ test('the tag filter becomes a chip that changes and clears', async ({ page }) =
   const chip = toolbar.getByRole('group', { name: 'Tag filter' });
   await expect(chip.getByRole('button', { name: 'Tag: commute' })).toBeVisible();
   // A set filter is changed from its chip, not offered again.
-  await expect(toolbar.getByRole('button', { name: 'Filter', exact: true })).toHaveCount(0);
+  await toolbar.getByRole('button', { name: 'Filter', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Account' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Tag', exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
 
   await chip.getByRole('button', { name: 'Tag: commute' }).click();
   await page.getByRole('option', { name: 'household' }).click();
@@ -80,7 +86,59 @@ test('the tag filter becomes a chip that changes and clears', async ({ page }) =
 
   await chip.getByRole('button', { name: 'Stop filtering by household' }).click();
   await expect(page).not.toHaveURL(/tag=/);
-  await expect(toolbar.getByRole('button', { name: 'Filter', exact: true })).toBeVisible();
+  await expect(chip).toHaveCount(0);
+});
+
+test('account and category filters combine and survive a reload', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(`${TODAY}T10:30:00`));
+  await mockBackend(page, DEMO_PAGES);
+  // Record what the list asks the backend for (after the mock is installed).
+  await page.addInitScript(() => {
+    const w = window as unknown as {
+      __listFilters: unknown[];
+      __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => unknown };
+    };
+    w.__listFilters = [];
+    const invoke = w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke = (cmd, args) => {
+      if (cmd === 'fetch_transactions') w.__listFilters.push(args?.filters ?? null);
+      return invoke(cmd, args);
+    };
+  });
+  const lastFilters = () =>
+    page.evaluate(() => (window as unknown as { __listFilters: unknown[] }).__listFilters.at(-1));
+
+  await page.goto('/transactions');
+  const toolbar = page.getByRole('search', { name: 'Filter transactions' });
+  await toolbar.getByRole('button', { name: 'Filter', exact: true }).click();
+  await page.getByRole('button', { name: 'Account' }).click();
+  await page.keyboard.type('credit');
+  // Categories aren't accounts here: the Account list leaves them out.
+  await expect(page.getByRole('option', { name: /Groceries/ })).toHaveCount(0);
+  await page.getByRole('option', { name: /Credit card/ }).click();
+  await expect(page).toHaveURL(/account=acct-card/);
+
+  await toolbar.getByRole('button', { name: 'Filter', exact: true }).click();
+  await page.getByRole('button', { name: 'Category' }).click();
+  await page.getByRole('option', { name: /Groceries/ }).click();
+  await expect(page).toHaveURL(/category=exp-groceries/);
+  await expect
+    .poll(lastFilters)
+    .toEqual({ accountGuid: 'acct-card', categoryGuid: 'exp-groceries' });
+
+  await page.reload();
+  await expect(toolbar.getByRole('button', { name: 'Account: Credit card' })).toBeVisible();
+  await expect(toolbar.getByRole('button', { name: 'Category: Groceries' })).toBeVisible();
+  await expect
+    .poll(lastFilters)
+    .toEqual({ accountGuid: 'acct-card', categoryGuid: 'exp-groceries' });
+
+  await toolbar
+    .getByRole('group', { name: 'Account filter' })
+    .getByRole('button', { name: 'Stop filtering by Credit card' })
+    .click();
+  await expect(page).not.toHaveURL(/account=/);
+  await expect(page).toHaveURL(/category=exp-groceries/);
 });
 
 test('Reconcile shows its amount filter as a chip in the same toolbar', async ({ page }) => {

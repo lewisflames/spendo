@@ -249,6 +249,8 @@ test('a write refreshes the page, the summary and the badges once, then stays qu
   await openPage(page, '/transactions');
   await expect(page.getByRole('link', { name: 'Corner shop' })).toBeVisible();
   await expect(page.getByText('EUR · 40 transactions')).toBeVisible();
+  // The heatmap starts collapsed and reads nothing until it is shown.
+  await page.getByRole('button', { name: 'Show activity' }).click();
   await resetCalls(page);
 
   // Three commands in a row count as one change.
@@ -270,6 +272,7 @@ test('a write refreshes the page, the summary and the badges once, then stays qu
   for (const cmd of [
     'fetch_transactions',
     'fetch_transaction_heatmap',
+    'fetch_accounts',
     'fetch_tags',
     'fetch_payees',
     'fetch_home_data',

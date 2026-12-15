@@ -49,7 +49,8 @@
     useUrlParams,
     pageParam,
     debouncedSearchParam,
-    dateParam
+    dateParam,
+    guidParam
   } from '$lib/hooks/use-url-params.svelte';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { useColumnVisibility } from '$lib/hooks/use-column-visibility.svelte';
@@ -77,6 +78,8 @@
   let dateTo = $state('');
   let tagGuid = $state('');
   let payeeGuid = $state('');
+  let accountGuid = $state('');
+  let categoryGuid = $state('');
 
   let search = useDebouncedSearch(() => searchInput);
 
@@ -88,6 +91,8 @@
     dateTo = '';
     tagGuid = '';
     payeeGuid = '';
+    accountGuid = '';
+    categoryGuid = '';
   }
 
   const cols = useColumnVisibility<TransactionColumnId>(
@@ -131,20 +136,28 @@
       () => dateTo || null,
       (v) => (dateTo = v ?? '')
     ),
-    // Tag pages and badges link here with `?tag=<guid>`.
-    {
-      key: 'tag',
-      get: () => tagGuid || null,
-      apply: (v) => (tagGuid = v ?? ''),
-      replace: true
-    },
-    // Payee cells and Settings link here with `?payee=<guid>`.
-    {
-      key: 'payee',
-      get: () => payeeGuid || null,
-      apply: (v) => (payeeGuid = v ?? ''),
-      replace: true
-    }
+    // Tag pages and badges link here with `?tag=<guid>`, payee cells and
+    // Settings with `?payee=<guid>`. Account and category take in sub-accounts.
+    guidParam(
+      'tag',
+      () => tagGuid,
+      (v) => (tagGuid = v)
+    ),
+    guidParam(
+      'payee',
+      () => payeeGuid,
+      (v) => (payeeGuid = v)
+    ),
+    guidParam(
+      'account',
+      () => accountGuid,
+      (v) => (accountGuid = v)
+    ),
+    guidParam(
+      'category',
+      () => categoryGuid,
+      (v) => (categoryGuid = v)
+    )
   ]);
 
   let filters = $derived({
@@ -152,7 +165,9 @@
     ...(dateFrom ? { dateFrom } : {}),
     ...(dateTo ? { dateTo } : {}),
     ...(tagGuid ? { tagGuid } : {}),
-    ...(payeeGuid ? { payeeGuid } : {})
+    ...(payeeGuid ? { payeeGuid } : {}),
+    ...(accountGuid ? { accountGuid } : {}),
+    ...(categoryGuid ? { categoryGuid } : {})
   });
 
   let currency = $derived(sessionCurrency());
@@ -262,8 +277,9 @@
     return descriptions.size === 1 ? [...descriptions][0] : '';
   });
 
+  // Accounts for the account and category filters and the bulk dialog.
   const accountsRes = useAsyncData({
-    enabled: () => !!dbSession.value && hasSelection,
+    enabled: () => !!dbSession.value,
     fetch: fetchAccounts,
     label: 'We couldn’t load your accounts'
   });
@@ -309,6 +325,9 @@
       tags={allTags}
       bind:payeeGuid
       payees={allPayees}
+      bind:accountGuid
+      bind:categoryGuid
+      accounts={pickerAccounts}
       onClear={clearFilters}
     >
       {#snippet extra()}
@@ -324,7 +343,7 @@
         <ErrorCard message={res.error} onRetry={() => res.reload()} />
       {/if}
       {#if res.data.transactions.length === 0}
-        {@const isFiltered = !!(search.value || dateFrom || dateTo || tagGuid || payeeGuid)}
+        {@const isFiltered = Object.keys(filters).length > 0}
         {#if isFiltered}
           <FilteredEmptyState title="No matching transactions" onClear={clearFilters} />
         {:else if dbSession.value?.summary.totalAccounts === 0}
