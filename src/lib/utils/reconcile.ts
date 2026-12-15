@@ -1,13 +1,8 @@
-import type { BadgeVariant } from '$lib/components/ui/badge';
+import type { StatusBadge } from './status';
 
-interface ReconcileStatus {
-  label: string;
-  variant: BadgeVariant;
-}
-
-/** Reconcile state ('n'/'c'/'y') as a pill variant + label. */
-export function statusFor(reconcileState?: string | null): ReconcileStatus {
-  if (reconcileState === 'y') return { label: 'Reconciled', variant: 'success' };
-  if (reconcileState === 'c') return { label: 'Cleared', variant: 'warning' };
-  return { label: 'New', variant: 'secondary' };
+/** Reconcile state ('n'/'c'/'y') as a status badge: Cleared marks still need finishing. */
+export function statusFor(reconcileState?: string | null): StatusBadge {
+  if (reconcileState === 'y') return { label: 'Reconciled', tone: 'muted' };
+  if (reconcileState === 'c') return { label: 'Cleared', tone: 'warning' };
+  return { label: 'New', tone: 'neutral' };
 }

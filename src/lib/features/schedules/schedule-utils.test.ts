@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { toUnits } from '$lib/utils/units';
 import type { Schedule } from '$lib/tauri';
-import { frequencyLabel, isPostable, occurrenceLabel, scheduleStatus } from './schedule-utils';
+import {
+  frequencyLabel,
+  isPostable,
+  occurrenceLabel,
+  SCHEDULE_STATUS_BADGE,
+  scheduleStatus
+} from './schedule-utils';
 
 function schedule(partial: Partial<Schedule> = {}): Schedule {
   return {
@@ -54,9 +60,22 @@ describe('scheduleStatus', () => {
   it('prioritizes paused, then completed, then due comparison', () => {
     expect(scheduleStatus(schedule({ active: false }), '2024-05-01')).toBe('paused');
     expect(scheduleStatus(schedule({ nextDueDate: null }), '2024-05-01')).toBe('completed');
-    expect(scheduleStatus(schedule({ nextDueDate: '2024-05-01' }), '2024-05-01')).toBe('overdue');
-    expect(scheduleStatus(schedule({ nextDueDate: '2024-04-01' }), '2024-05-01')).toBe('overdue');
+    expect(scheduleStatus(schedule({ nextDueDate: '2024-05-01' }), '2024-05-01')).toBe('due');
+    expect(scheduleStatus(schedule({ nextDueDate: '2024-04-30' }), '2024-05-01')).toBe('overdue');
     expect(scheduleStatus(schedule({ nextDueDate: '2024-06-01' }), '2024-05-01')).toBe('upcoming');
+  });
+
+  it('never badges a schedule due today as Overdue', () => {
+    const badge =
+      SCHEDULE_STATUS_BADGE[scheduleStatus(schedule({ nextDueDate: '2024-05-01' }), '2024-05-01')];
+    expect(badge).toEqual({ label: 'Due today', tone: 'warning' });
+  });
+
+  it('keeps the normal state quiet and finished states muted', () => {
+    expect(SCHEDULE_STATUS_BADGE.upcoming.tone).toBe('neutral');
+    expect(SCHEDULE_STATUS_BADGE.overdue.tone).toBe('destructive');
+    expect(SCHEDULE_STATUS_BADGE.paused.tone).toBe('muted');
+    expect(SCHEDULE_STATUS_BADGE.completed.tone).toBe('muted');
   });
 });
 

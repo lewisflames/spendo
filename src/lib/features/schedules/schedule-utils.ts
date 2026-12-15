@@ -1,4 +1,5 @@
 import type { Schedule, ScheduleFrequency } from '$lib/tauri';
+import type { StatusBadge } from '$lib/utils/status';
 
 export const FREQUENCY_OPTIONS: { value: ScheduleFrequency; label: string }[] = [
   { value: 'daily', label: 'Daily' },
@@ -52,7 +53,7 @@ export function frequencyLabel(frequency: ScheduleFrequency, intervalMult: numbe
   return `Every ${intervalMult} ${intervalMult === 1 ? SINGULAR[frequency] : PLURAL[frequency]}`;
 }
 
-export type ScheduleStatus = 'paused' | 'completed' | 'overdue' | 'upcoming';
+export type ScheduleStatus = 'paused' | 'completed' | 'overdue' | 'due' | 'upcoming';
 
 /**
  * Card/table status for a schedule against `today` (YYYY-MM-DD, lexicographic
@@ -61,8 +62,18 @@ export type ScheduleStatus = 'paused' | 'completed' | 'overdue' | 'upcoming';
 export function scheduleStatus(schedule: Schedule, today: string): ScheduleStatus {
   if (!schedule.active) return 'paused';
   if (!schedule.nextDueDate) return 'completed';
-  return schedule.nextDueDate <= today ? 'overdue' : 'upcoming';
+  if (schedule.nextDueDate < today) return 'overdue';
+  return schedule.nextDueDate === today ? 'due' : 'upcoming';
 }
+
+/** Each schedule status on the status badge scale: due today is never Overdue. */
+export const SCHEDULE_STATUS_BADGE: Record<ScheduleStatus, StatusBadge> = {
+  upcoming: { label: 'Scheduled', tone: 'neutral' },
+  due: { label: 'Due today', tone: 'warning' },
+  overdue: { label: 'Overdue', tone: 'destructive' },
+  paused: { label: 'Paused', tone: 'muted' },
+  completed: { label: 'Completed', tone: 'muted' }
+};
 
 /** A reminder can be posted once its due date has arrived (never before). */
 export function isPostable(nextDueDate: string, today: string): boolean {

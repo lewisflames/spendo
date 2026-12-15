@@ -14,6 +14,7 @@
   import type { CsvPreviewResult } from '$lib/tauri';
   import { formatCurrency, formatDate, plural, sessionCurrency } from '$lib/utils/format.svelte';
   import { fromUnits } from '$lib/utils/units';
+  import { STATUS_VARIANT } from '$lib/utils/status';
 
   let {
     preview,
@@ -155,11 +156,13 @@
               </Table.Cell>
               <Table.Cell class="py-2.5">
                 {#if !row.valid}
-                  <Badge variant="destructive" {@attach tooltip(row.error ?? '')}>Error</Badge>
+                  <Badge variant={STATUS_VARIANT.destructive} {@attach tooltip(row.error ?? '')}
+                    >Error</Badge
+                  >
                 {:else if row.duplicate}
-                  <Badge variant="secondary">Duplicate</Badge>
+                  <Badge variant={STATUS_VARIANT.muted}>Duplicate</Badge>
                 {:else}
-                  <Badge variant="outline">Ready</Badge>
+                  <Badge variant={STATUS_VARIANT.neutral}>Ready</Badge>
                 {/if}
               </Table.Cell>
             </Table.Row>
