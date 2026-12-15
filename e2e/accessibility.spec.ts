@@ -356,6 +356,24 @@ const ROUTES: Record<string, Visit[]> = {
       ready: heading('New transaction'),
       views: [
         {
+          name: 'category picker',
+          open: async (page) => {
+            await page.getByRole('combobox', { name: 'Category' }).click();
+            await expect(page.getByRole('option', { name: /Groceries/ })).toBeVisible();
+            // The whole popover: its search field is what scrolls the list.
+            return page.locator('[data-slot="popover-content"]');
+          }
+        },
+        {
+          name: 'split mode',
+          open: async (page) => {
+            await page.getByRole('tab', { name: 'Split' }).click();
+            await expect(page.getByRole('button', { name: /Add split/ })).toBeVisible();
+            return page.locator('#main-content');
+          },
+          close: false
+        },
+        {
           name: 'account picker',
           open: async (page) => {
             await page
@@ -364,7 +382,6 @@ const ROUTES: Record<string, Visit[]> = {
               .first()
               .click();
             await expect(page.getByRole('option', { name: /Groceries/ })).toBeVisible();
-            // The whole popover: its search field is what scrolls the list.
             return page.locator('[data-slot="popover-content"]');
           }
         }

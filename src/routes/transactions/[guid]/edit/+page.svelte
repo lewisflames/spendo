@@ -72,7 +72,7 @@
   <meta name="description" content="Edit transaction details and splits." />
 </svelte:head>
 
-<BookGate title="Edit transaction" description="Both sides must balance">
+<BookGate title="Edit transaction" description="Change its details, amount or accounts">
   <div class="page-form page-stack">
     {#if (res.loading || dbBootstrapping.value) && !res.data}
       <PageSkeleton variant="form" />
@@ -85,7 +85,7 @@
           mode="edit"
           guid={detail.guid}
           title="Edit transaction"
-          headerDescription="Splits must sum to zero."
+          headerDescription="Change its details, amount or accounts"
           breadcrumbs={[
             { label: PAGE_META.transactions.title, href: resolve('/transactions') },
             {

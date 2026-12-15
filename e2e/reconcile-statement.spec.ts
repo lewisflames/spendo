@@ -242,7 +242,8 @@ test('a dropped statement ticks matches, creates the missing row and finishes', 
   await missing.getByRole('button', { name: 'Create GROCER 123' }).click();
   const create = page.getByRole('dialog', { name: 'Create from the statement' });
   await expect(create.getByRole('combobox', { name: 'Description' })).toHaveValue('GROCER 123');
-  await create.getByRole('combobox').filter({ hasText: 'Select an account' }).click();
+  await expect(create.getByRole('textbox', { name: /^Amount/ })).toHaveValue('25.3');
+  await create.getByRole('combobox', { name: 'Category' }).click();
   await page.getByRole('option', { name: /Groceries/ }).click();
   await create.getByRole('button', { name: 'Create transaction' }).click();
   await expect(create).toBeHidden();

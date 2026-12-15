@@ -212,8 +212,11 @@ test('More… opens the full form with what was typed', async ({ page }) => {
   await expect(page.getByRole('combobox', { name: 'Payee' })).toHaveValue('Market');
   await expect(page.getByRole('link', { name: 'Bank' })).toBeVisible();
   await expect(page.locator('#tx-date')).toContainText(/2024/);
-  await expect(page.getByRole('textbox', { name: 'Bank amount' })).toHaveValue('-4.25');
-  await expect(page.getByRole('textbox', { name: 'Groceries amount' })).toHaveValue('4.25');
+  // The register's signed amount reads as an expense from the account.
+  await expect(page.getByRole('tab', { name: 'Expense' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('textbox', { name: /^Amount/ })).toHaveValue('4.25');
+  await expect(page.getByRole('combobox', { name: 'Paid from' })).toContainText('Bank');
+  await expect(page.getByRole('combobox', { name: 'Category' })).toContainText('Groceries');
 });
 
 test('Add transaction opens the form with the account set', async ({ page }) => {
@@ -222,6 +225,6 @@ test('Add transaction opens the form with the account set', async ({ page }) => 
 
   await expect(page.getByRole('heading', { name: 'New transaction' })).toBeVisible();
   await expect(page).toHaveURL(/\/transactions\/new\?account=bank$/);
-  await expect(page.locator('[id^="tx-split-"][id$="-account"]').first()).toContainText('Bank');
-  await expect(page.getByRole('textbox', { name: 'Bank amount' })).toHaveValue('');
+  await expect(page.getByRole('combobox', { name: 'Paid from' })).toContainText('Bank');
+  await expect(page.getByRole('textbox', { name: /^Amount/ })).toHaveValue('');
 });
