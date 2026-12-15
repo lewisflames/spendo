@@ -51,7 +51,8 @@ function usable(account: PickerAccount | undefined): account is PickerAccount {
   return !!account && !account.placeholder && !INVESTMENT_ACCOUNT_TYPES.has(account.accountType);
 }
 
-function isCategory(account: PickerAccount): boolean {
+/** Income and expense accounts: what the forms and filters call a category. */
+export function isCategory(account: PickerAccount): boolean {
   return CATEGORY_TYPES.has(account.accountType);
 }
 

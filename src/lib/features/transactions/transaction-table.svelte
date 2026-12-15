@@ -7,10 +7,15 @@
     { id: 'payee', label: 'Payee' },
     { id: 'num', label: 'Number' },
     { id: 'accounts', label: 'Accounts' },
-    { id: 'amount', label: 'Total' }
+    { id: 'amount', label: 'Amount' }
   ];
 
-  export const TRANSACTION_DEFAULT_COLUMNS: TransactionColumnId[] = ['date', 'payee', 'amount'];
+  export const TRANSACTION_DEFAULT_COLUMNS: TransactionColumnId[] = [
+    'date',
+    'payee',
+    'accounts',
+    'amount'
+  ];
 </script>
 
 <script lang="ts">
@@ -31,8 +36,12 @@
   import TagBadges from '$lib/features/tags/tag-badges.svelte';
   import { payeeListHref } from '$lib/features/payees/payee-utils';
   import { pageSelectionState } from './bulk-edit';
+  import { accountFlow, accountFlowText } from './account-flow';
+  import { ArrowRight } from '@lucide/svelte';
   import type { DetailTransaction, TransactionRow, TxSortKey } from '$lib/tauri';
+  import type { AccountFlow } from './account-flow';
   import { fromUnits } from '$lib/utils/units';
+  import { cn } from '$lib/utils';
 
   let {
     transactions = [],
@@ -85,14 +94,19 @@
   // Inline `#num` under the description is redundant once that column is shown.
   let showInlineNum = $derived(variant !== 'all' || !isVisible('num'));
 
-  function splitAccounts(txn: TransactionRow | DetailTransaction): string[] {
-    const out: string[] = [];
-    for (const split of txn.splits) {
-      if (!split.accountName || out.includes(split.accountName)) continue;
-      out.push(split.accountName);
-    }
-    return out;
-  }
+  /** Tags fit on the description's line: a couple, then "+N". */
+  const INLINE_TAGS = 2;
+
+  // The text columns share what the date and amount leave, and truncate:
+  // `max-w-0` lets a cell shrink below its text in an auto-layout table, and
+  // the minimums still fit Amount in at the 900 px window with the sidebar open.
+  // The ledger keeps its own widths.
+  let shared = $derived(variant === 'all');
+  const WIDTH = {
+    payee: 'w-[17%] max-w-0 min-w-20',
+    description: 'w-[40%] max-w-0 min-w-28',
+    accounts: 'w-[33%] max-w-0 min-w-24'
+  };
 </script>
 
 {#snippet multiValue(values: string[])}
@@ -107,6 +121,29 @@
         >
       {/if}
     </div>
+  {/if}
+{/snippet}
+
+{#snippet flowCell(flow: AccountFlow)}
+  {#if flow.kind === 'none'}
+    <EmptyValue />
+  {:else if flow.kind === 'single'}
+    <span class="block truncate" {@attach tooltip(flow.account, { truncated: true })}
+      >{flow.account}</span
+    >
+  {:else if flow.kind === 'flow'}
+    <!-- Reads "Card → Groceries"; the arrow is spoken as "to". -->
+    <div class="flex min-w-0 items-center gap-1" {@attach tooltip(accountFlowText(flow))}>
+      <span class="min-w-0 truncate">{flow.from}</span>
+      <ArrowRight aria-hidden="true" class="size-3.5 shrink-0" />
+      <span class="sr-only">to</span>
+      <span class="min-w-0 truncate">{flow.to}</span>
+    </div>
+  {:else}
+    <span {@attach tooltip(flow.accounts.join(', '))}>
+      <Badge variant="muted" class="font-normal">Split</Badge>
+      <span class="sr-only">: {flow.accounts.join(', ')}</span>
+    </span>
   {/if}
 {/snippet}
 
@@ -151,7 +188,7 @@
         {/if}
         {#if isVisible('amount')}
           <SortHead
-            label="Total"
+            label="Amount"
             active={sortBy === 'amount'}
             dir={sortDir}
             onclick={onSort ? () => onSort('amount') : undefined}
@@ -219,7 +256,7 @@
           </Table.Cell>
         {/if}
         {#if isVisible('payee')}
-          <Table.Cell class="max-w-48 py-2.5 text-muted-foreground">
+          <Table.Cell class={cn('py-2.5 text-muted-foreground', shared ? WIDTH.payee : 'max-w-48')}>
             {#if txn.payee}
               <!-- Opens the list filtered to this payee; the row click ignores links. -->
               <!-- eslint-disable svelte/no-navigation-without-resolve -- payeeListHref resolves the path -->
@@ -236,13 +273,15 @@
             {/if}
           </Table.Cell>
         {/if}
-        <Table.Cell class="max-w-md py-2.5 font-medium">
-          <div class="min-w-0">
+        <Table.Cell class={cn('py-2.5 font-medium', shared ? WIDTH.description : 'max-w-md')}>
+          <!-- Tags sit on the description's line so every row keeps one height;
+               a narrow cell leaves them to the transaction page. -->
+          <div class={cn('flex min-w-0 items-center gap-2', shared && '@container')}>
             <!-- Accessible link target for keyboard/middle-click; the row click
                    is a convenience shortcut. Its event must keep bubbling so
                    SvelteKit’s router can intercept it. -->
             <a
-              class="block truncate focus-visible:outline-2 focus-visible:outline-ring"
+              class="block min-w-0 truncate focus-visible:outline-2 focus-visible:outline-ring"
               href={resolve('/transactions/[guid]', { guid: txn.guid })}
               {@attach tooltip(txn.description ?? undefined, { truncated: true })}
             >
@@ -255,18 +294,22 @@
                 <EmptyValue />
               {/if}
             </a>
-            {#if txn.notes}
-              <p
-                class="truncate text-xs font-normal text-muted-foreground"
-                {@attach tooltip(txn.notes, { truncated: true })}
-              >
-                {txn.notes}
-              </p>
-            {/if}
             {#if 'tags' in txn && txn.tags.length > 0}
-              <TagBadges tags={txn.tags} class="mt-1" />
+              <TagBadges
+                tags={txn.tags}
+                limit={INLINE_TAGS}
+                class="hidden shrink-0 @[13rem]:flex [&_a]:max-w-28"
+              />
             {/if}
           </div>
+          {#if txn.notes}
+            <p
+              class="truncate text-xs font-normal text-muted-foreground"
+              {@attach tooltip(txn.notes, { truncated: true })}
+            >
+              {txn.notes}
+            </p>
+          {/if}
         </Table.Cell>
         {#if variant === 'all'}
           {#if isVisible('num')}
@@ -279,12 +322,9 @@
             </Table.Cell>
           {/if}
           {#if isVisible('accounts')}
-            {@const accounts = splitAccounts(txn)}
-            <Table.Cell
-              class="max-w-xs py-2.5 text-muted-foreground"
-              {@attach tooltip(accounts.join(', '))}
-            >
-              {@render multiValue(accounts)}
+            {@const flow = accountFlow(txn.splits)}
+            <Table.Cell class={cn('py-2.5 text-muted-foreground', WIDTH.accounts)}>
+              {@render flowCell(flow)}
             </Table.Cell>
           {/if}
           {#if isVisible('amount')}

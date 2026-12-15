@@ -482,17 +482,29 @@ fn query(page_size: i64) -> TxQuery<'static> {
     }
 }
 
+/// One `fetch_transactions`/heatmap filter case.
+#[derive(Clone, Copy, Default)]
+struct ListCase {
+    tag: Option<&'static str>,
+    payee: Option<&'static str>,
+    account: Option<&'static str>,
+    category: Option<&'static str>,
+    search: bool,
+}
+
 /// Every covered command's output, labelled `<command>` or `<command> <case>`.
 fn snapshots(c: &Connection, p: &Probe) -> Vec<(String, String)> {
     let d = p.date.as_str();
     // `search` also bounds the dates, through the probe date.
-    let filters = |tag: Option<&str>, payee: Option<&str>, search: bool| {
+    let filters = |case: &ListCase| {
         Some(Filters {
-            search: search.then(|| "probe".to_string()),
-            date_from: search.then(|| FROM.to_string()),
-            date_to: search.then(|| d.to_string()),
-            tag_guid: tag.map(str::to_string),
-            payee_guid: payee.map(str::to_string),
+            search: case.search.then(|| "probe".to_string()),
+            date_from: case.search.then(|| FROM.to_string()),
+            date_to: case.search.then(|| d.to_string()),
+            tag_guid: case.tag.map(str::to_string),
+            payee_guid: case.payee.map(str::to_string),
+            account_guid: case.account.map(str::to_string),
+            category_guid: case.category.map(str::to_string),
         })
     };
     let statement_date = p.today.format("%Y-%m-%d").to_string();
@@ -522,31 +534,53 @@ fn snapshots(c: &Connection, p: &Probe) -> Vec<(String, String)> {
         ),
     );
     add("fetch_nav_badges", json("badges", nav::nav_badges_inner(c)));
-    for (case, tag, payee, search) in [
-        ("all", None, None, false),
-        ("tag", Some("tag-trip"), None, false),
-        ("payee", Some("dedcab1e"), Some("payee-shop"), false),
-        ("search", None, None, true),
+    let none = ListCase::default();
+    for (case, filter) in [
+        ("all", none),
+        (
+            "tag",
+            ListCase {
+                tag: Some("tag-trip"),
+                ..none
+            },
+        ),
+        (
+            "payee",
+            ListCase {
+                tag: Some("dedcab1e"),
+                payee: Some("payee-shop"),
+                ..none
+            },
+        ),
+        (
+            "search",
+            ListCase {
+                search: true,
+                ..none
+            },
+        ),
+        // Through the root: the filter takes in sub-accounts.
+        (
+            "account",
+            ListCase {
+                account: Some("root"),
+                category: Some("groceries"),
+                ..none
+            },
+        ),
     ] {
         add(
             &format!("fetch_transactions {case}"),
             json(
                 case,
-                transactions::fetch_transactions_inner(
-                    c,
-                    1,
-                    100,
-                    filters(tag, payee, search),
-                    None,
-                    None,
-                ),
+                transactions::fetch_transactions_inner(c, 1, 100, filters(&filter), None, None),
             ),
         );
         add(
             &format!("fetch_transaction_heatmap {case}"),
             json(
                 case,
-                transactions::fetch_transaction_heatmap_inner(c, filters(tag, payee, search)),
+                transactions::fetch_transaction_heatmap_inner(c, filters(&filter)),
             ),
         );
     }

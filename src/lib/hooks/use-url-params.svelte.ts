@@ -57,6 +57,15 @@ export function dateParam(
   return { key, get, apply: (v) => set(v || null), replace: true };
 }
 
+/**
+ * Spec factory for an entity filter held as a guid ('' = off), e.g. `?tag=`.
+ * Replaces like the other filters, so Back leaves the page instead of
+ * stepping through every pick.
+ */
+export function guidParam(key: string, get: () => string, set: (v: string) => void): UrlParamSpec {
+  return { key, get: () => get() || null, apply: (v) => set(v ?? ''), replace: true };
+}
+
 /** Spec factory for a budget year (`1900-2200`) stored as string state. */
 export function yearParam(
   key: string,
