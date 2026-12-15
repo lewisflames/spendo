@@ -11,6 +11,8 @@
   import NavRow from '$lib/components/shared/nav-row.svelte';
   import { formatDate as fmtDate, formatSignedCurrency } from '$lib/utils/format.svelte';
   import { selectionState } from '$lib/features/reconcile/math';
+  import { statusFor } from '$lib/utils/reconcile';
+  import { STATUS_VARIANT } from '$lib/utils/status';
   import type { ReconcileCandidate, TxSortKey } from '$lib/tauri';
 
   let {
@@ -84,6 +86,7 @@
     {#each rows as row (row.splitGuid)}
       {@const isChecked = checked.has(row.splitGuid)}
       {@const isDuplicate = duplicates.has(row.splitGuid)}
+      {@const status = statusFor(isChecked ? 'c' : 'n')}
       <NavRow
         onclickcapture={(e) => {
           // Capture before anything inside the row acts: shift-click marks a
@@ -141,12 +144,10 @@
         </Table.Cell>
         <Table.Cell class="py-2.5">
           <div class="flex flex-wrap items-center gap-1">
-            <Badge variant={isChecked ? 'warning' : 'secondary'}>
-              {isChecked ? 'Cleared' : 'New'}
-            </Badge>
+            <Badge variant={STATUS_VARIANT[status.tone]}>{status.label}</Badge>
             {#if isDuplicate}
               <Badge
-                variant="outline"
+                variant={STATUS_VARIANT.warning}
                 {@attach tooltip(
                   'Shares a date and amount with another candidate — check for a duplicate import'
                 )}

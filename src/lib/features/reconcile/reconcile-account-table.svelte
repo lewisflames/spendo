@@ -19,6 +19,8 @@
   import CommodityBadge from '$lib/features/accounts/commodity-badge.svelte';
   import AccountLabel from '$lib/features/accounts/account-label.svelte';
   import { fromUnits } from '$lib/utils/units';
+  import { statusFor } from '$lib/utils/reconcile';
+  import { STATUS_VARIANT } from '$lib/utils/status';
   import type { ReconcilableAccount } from './reconcile-accounts';
 
   let { rows = [] }: { rows?: ReconcilableAccount[] } = $props();
@@ -76,7 +78,7 @@
         <Table.Cell class="hidden py-2.5 text-right @xl:table-cell">
           {#if row.stats.clearedCount > 0}
             <Badge
-              variant="warning"
+              variant={STATUS_VARIANT[statusFor('c').tone]}
               {@attach tooltip('Cleared marks saved but not finished')}
               class="ml-auto"
             >

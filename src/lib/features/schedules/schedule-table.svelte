@@ -12,12 +12,13 @@
   import type { Schedule } from '$lib/tauri';
   import { formatCurrency, formatDate, parseLocalDate, plural } from '$lib/utils/format.svelte';
   import { fromUnits } from '$lib/utils/units';
+  import { STATUS_VARIANT } from '$lib/utils/status';
   import {
     frequencyLabel,
     isPostable,
     occurrenceLabel,
-    scheduleStatus,
-    type ScheduleStatus
+    SCHEDULE_STATUS_BADGE,
+    scheduleStatus
   } from './schedule-utils';
 
   let {
@@ -39,22 +40,12 @@
     onToggleActive: (schedule: Schedule) => void;
   } = $props();
 
-  const STATUS_BADGE: Record<
-    ScheduleStatus,
-    { variant: 'default' | 'secondary' | 'destructive' | 'outline'; label: string }
-  > = {
-    overdue: { variant: 'destructive', label: 'Overdue' },
-    upcoming: { variant: 'default', label: 'Scheduled' },
-    paused: { variant: 'outline', label: 'Paused' },
-    completed: { variant: 'secondary', label: 'Completed' }
-  };
-
+  /** Days past due; only called for overdue schedules, so always at least 1. */
   function overdueLabel(nextDueDate: string): string {
     const days = Math.round(
       (parseLocalDate(today).getTime() - parseLocalDate(nextDueDate).getTime()) / 86_400_000
     );
-    if (days <= 0) return 'Due today';
-    return `Overdue by ${plural(days, 'day')}`;
+    return `Overdue by ${plural(Math.max(days, 1), 'day')}`;
   }
 </script>
 
@@ -73,10 +64,10 @@
   <Table.Body>
     {#each schedules as schedule (schedule.guid)}
       {@const status = scheduleStatus(schedule, today)}
-      {@const badge = STATUS_BADGE[status]}
+      {@const badge = SCHEDULE_STATUS_BADGE[status]}
       <NavRow onNavigate={() => openSchedule(schedule.guid)}>
         <Table.Cell class="py-2.5 whitespace-nowrap">
-          <Badge variant={badge.variant}>{badge.label}</Badge>
+          <Badge variant={STATUS_VARIANT[badge.tone]}>{badge.label}</Badge>
         </Table.Cell>
         <Table.Cell class="max-w-48 truncate py-2.5">
           <a

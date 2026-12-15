@@ -29,6 +29,7 @@
   import { errMsg } from '$lib/utils/error';
   import { fromQuantity, quantityFromUnits } from '$lib/utils/quantity';
   import { statusFor } from '$lib/utils/reconcile';
+  import { STATUS_VARIANT } from '$lib/utils/status';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import DimWrapper from '$lib/components/shared/dim-wrapper.svelte';
   import EmptyValue from '$lib/components/shared/empty-value.svelte';
@@ -232,7 +233,7 @@
                   {/if}
                 </Table.Cell>
                 <Table.Cell class="py-2.5">
-                  <Badge variant={status.variant}>{status.label}</Badge>
+                  <Badge variant={STATUS_VARIANT[status.tone]}>{status.label}</Badge>
                 </Table.Cell>
                 <Table.Cell class="py-2.5 text-right">
                   <Amount

@@ -27,6 +27,7 @@
   import EmptyValue from '$lib/components/shared/empty-value.svelte';
   import { openTransaction } from '$lib/utils/navigation';
   import { statusFor } from '$lib/utils/reconcile';
+  import { STATUS_VARIANT } from '$lib/utils/status';
   import TagBadges from '$lib/features/tags/tag-badges.svelte';
   import { payeeListHref } from '$lib/features/payees/payee-utils';
   import { pageSelectionState } from './bulk-edit';
@@ -303,7 +304,7 @@
           {#if isVisible('status')}
             <Table.Cell class="py-2.5">
               {@const status = statusFor(txn.reconcileState)}
-              <Badge variant={status.variant}>{status.label}</Badge>
+              <Badge variant={STATUS_VARIANT[status.tone]}>{status.label}</Badge>
             </Table.Cell>
           {/if}
           {#if isVisible('amount')}
