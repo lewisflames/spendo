@@ -34,7 +34,7 @@ CI (`.github/workflows/checks.yml`, called by `ci.yml` on pushes to `main` and p
 - TypeScript strict; top-level `await` is allowed in components (`experimental.async`).
 - Icons: Lucide (`@lucide/svelte`).
 - Rust: `serde` with `#[serde(rename_all = "camelCase")]` on all serialized response structs, plus `specta::Type` on every IPC input/response type and `#[specta::specta]` on every command. `Option` input fields carry `#[serde(default)]` so their TS field is optional. A `String` holding a closed set of values gets a binding-only enum via `#[specta(type = …)]` (with a test that each variant passes the Rust validation), or becomes a real serde enum (`TxSortKey`, `SortDir`, `ConflictField`).
-- shadcn-svelte components live in `$lib/components/ui/` (CLI-managed); hand-written ones in `$lib/components/layout/` and `$lib/components/shared/`. `cn()` comes from `$lib/utils.ts`.
+- Base components live in `$lib/components/ui/`: styled bits-ui wrappers and plain markup that pass unknown props on to their element. They started as shadcn-svelte copies, but no CLI manages them: edit them like any other code, and adapt a new one by hand. Composed components go in `$lib/components/layout/` and `$lib/components/shared/`. `cn()` comes from `$lib/utils.ts`.
 
 ## Architecture
 
