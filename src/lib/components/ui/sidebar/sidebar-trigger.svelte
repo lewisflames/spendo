@@ -1,16 +1,11 @@
 <script lang="ts">
   import { PanelLeftClose, PanelLeftOpen } from '@lucide/svelte';
   import { cn } from '$lib/utils.js';
+  import { tooltip } from '$lib/attachments/tooltip';
   import { Button } from '$lib/components/ui/button';
   import { useSidebar } from './context.svelte.js';
 
-  let {
-    class: className,
-    title
-  }: {
-    class?: string;
-    title?: string;
-  } = $props();
+  let { class: className }: { class?: string } = $props();
 
   const sidebar = useSidebar();
 
@@ -25,7 +20,7 @@
   class={cn('shrink-0', className)}
   onclick={() => sidebar.toggle()}
   aria-label={label}
-  title={title ?? label}
+  {@attach tooltip(label)}
 >
   {#if sidebar.collapsed}
     <PanelLeftOpen class="size-4" />
