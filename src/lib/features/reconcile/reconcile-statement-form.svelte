@@ -62,16 +62,12 @@
           inputmode="decimal"
           placeholder="0.00"
           aria-invalid={balanceIssue === 'invalid' ? true : undefined}
-          aria-describedby={balanceIssue !== 'none' ? 'reconcile-ending-hint' : undefined}
+          aria-describedby={balanceIssue === 'invalid' ? 'reconcile-ending-hint' : undefined}
           bind:value={endingBalanceInput}
         />
         {#if balanceIssue === 'invalid'}
           <p id="reconcile-ending-hint" class="text-xs text-destructive">
             Enter a number like 1,234.56.
-          </p>
-        {:else if balanceIssue === 'empty'}
-          <p id="reconcile-ending-hint" class="text-xs text-muted-foreground">
-            From your bank statement.
           </p>
         {/if}
       </div>
@@ -85,9 +81,7 @@
         Enter the ending balance from your bank statement.
       </p>
     {:else if balanceIssue === 'invalid'}
-      <p class="text-sm text-muted-foreground">
-        That balance doesn’t look like a number. Try something like 1,234.56.
-      </p>
+      <!-- The field's own error says what to fix. -->
     {:else if checkedCount === 0}
       <p class="text-sm text-muted-foreground">Tick at least one transaction to finish.</p>
     {:else if !balanced}

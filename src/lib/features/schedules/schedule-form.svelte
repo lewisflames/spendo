@@ -33,6 +33,7 @@
     type ScheduleInput
   } from '$lib/tauri';
   import { errMsg } from '$lib/utils/error';
+  import { tooltip } from '$lib/attachments/tooltip';
   import { modKeyLabel } from '$lib/utils/platform';
   import { isIsoDate, todayStr } from '$lib/utils/date-utils.svelte';
   import { flattenAccountsForPicker } from '$lib/features/accounts/account-picker-utils';
@@ -89,7 +90,10 @@
       startDate: initial ? initial.startDate : todayStr(),
       endDate: initial?.endDate ?? '',
       maxOccurrences: initial?.maxOccurrences != null ? String(initial.maxOccurrences) : '',
-      description: initial?.description ?? '',
+      // A description equal to the name is the default; show it as the
+      // placeholder so editing the name carries it along.
+      description:
+        initial?.description && initial.description !== initial.name ? initial.description : '',
       num: initial?.num ?? '',
       payee: initial?.payee ?? '',
       autoPost: initial?.autoPost ?? false,
@@ -119,7 +123,7 @@
   let showErrors = $state(false);
 
   const modKey = modKeyLabel();
-  let headerText = $derived(`${headerDescription} ${modKey}+S saves.`);
+  let saveLabel = $derived(mode === 'edit' ? 'Save changes' : 'Create schedule');
 
   let intervalUnit = $derived.by(() => {
     const one = Math.abs(Number(intervalMult)) === 1;
@@ -262,7 +266,8 @@
       startDate,
       endDate: endDate ? endDate : null,
       maxOccurrences: maxOccurrences.trim() ? Number(maxOccurrences) : null,
-      description: description.trim() ? description.trim() : null,
+      // Blank posts under the schedule's name.
+      description: description.trim() || name.trim() || null,
       num: num.trim() ? num.trim() : null,
       payee: normalizePayeeName(payee) || null,
       splits: splits.map(splitToInput),
@@ -339,7 +344,7 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <div class="page-stack w-full">
-  <PageHeader {title} description={headerText} {breadcrumbs}>
+  <PageHeader {title} description={headerDescription} {breadcrumbs}>
     <Button type="button" variant="outline" onclick={requestCancel} disabled={saving || deleting}>
       Cancel
     </Button>
@@ -347,8 +352,9 @@
       type="button"
       onclick={() => void handleSave()}
       disabled={saving || deleting || !canSave}
+      {@attach tooltip(`${saveLabel} (${modKey}+S)`)}
     >
-      {saving ? 'Saving…' : mode === 'edit' ? 'Save changes' : 'Create schedule'}
+      {saving ? 'Saving…' : saveLabel}
     </Button>
     {#if mode === 'edit'}
       <OverflowMenu
@@ -391,11 +397,11 @@
       </div>
       <div class="grid grid-cols-1 gap-4 @xl:grid-cols-2">
         <div class="flex flex-col gap-1.5">
-          <label for="sched-desc" class="text-sm font-medium">Description</label>
+          <label for="sched-desc" class="text-sm font-medium">Description (optional)</label>
           <Input
             id="sched-desc"
             bind:value={description}
-            placeholder="e.g. Monthly rent"
+            placeholder={name.trim() || 'Same as the name'}
             maxlength={500}
           />
         </div>
