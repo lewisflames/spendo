@@ -10,6 +10,7 @@
     resultColor,
     withSign
   } from '$lib/utils/format.svelte';
+  import type { Decimal } from '$lib/utils/units';
   import type { Snippet } from 'svelte';
 
   /**
@@ -39,8 +40,8 @@
     title?: string;
     value?: string | Snippet;
     tone?: KpiTone;
-    /** The signed number of a `result` card; `null` when there is none to show. */
-    result?: number | null;
+    /** The signed number of a `result` card (convert `Units` first); `null` when there is none. */
+    result?: Decimal | null;
     /** Formats `result`; the sign is added for positives. Defaults to the session currency. */
     format?: (n: number) => string;
     /** For `result`: false when a positive number is bad (more spending). */
