@@ -127,14 +127,14 @@
         ? 'Record dividend'
         : 'New transaction'} · Spendo</title
   >
-  <meta name="description" content="Create a transaction with splits." />
+  <meta name="description" content="Record an expense, an income or a transfer." />
 </svelte:head>
 
 <BookGate
   title={duplicateGuid ? 'Duplicate transaction' : 'New transaction'}
   description={duplicateGuid
     ? 'Copy a transaction and its splits'
-    : 'Record a transaction with splits'}
+    : 'Record an expense, an income or a transfer'}
 >
   <div class="page-form page-stack">
     {#if duplicateGuid}
@@ -148,7 +148,7 @@
           <TransactionForm
             mode="create"
             title="Duplicate transaction"
-            headerDescription="Both sides must balance."
+            headerDescription="Change what differs, then save"
             breadcrumbs={[{ label: PAGE_META.transactions.title, href: resolve('/transactions') }]}
             saveLabel="Create duplicate"
             initial={template}
@@ -182,6 +182,7 @@
             }
           ]}
           {prefill}
+          startMode="split"
           onSaved={handleSaved}
           onCancel={() =>
             void goto(resolve('/portfolio/[holding]', { holding: dividendGuid ?? '' }))}
@@ -196,7 +197,7 @@
       <TransactionForm
         mode="create"
         title="New transaction"
-        headerDescription="Both sides must balance."
+        headerDescription="An expense, an income or a transfer between accounts"
         breadcrumbs={[
           { label: PAGE_META.accounts.title, href: resolve('/accounts') },
           ...(registerAccountName
@@ -217,7 +218,7 @@
       <TransactionForm
         mode="create"
         title="New transaction"
-        headerDescription="Both sides must balance."
+        headerDescription="An expense, an income or a transfer between accounts"
         breadcrumbs={[{ label: PAGE_META.transactions.title, href: resolve('/transactions') }]}
         onSaved={handleSaved}
         onSavedAndNew={handleSavedAndNew}

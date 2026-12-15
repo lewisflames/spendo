@@ -5,6 +5,8 @@
   import { Input } from '$lib/components/ui/input';
   import { Button } from '$lib/components/ui/button';
   import * as Card from '$lib/components/ui/card';
+  import * as Tabs from '$lib/components/ui/tabs';
+  import { Skeleton } from '$lib/components/ui/skeleton';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import { ChevronLeft, CopyPlus, Info, Trash2 } from '@lucide/svelte';
   import { DatePicker } from '$lib/components/shared/date-picker';
@@ -16,6 +18,18 @@
   import UnreconcileConfirmDialog from '$lib/features/transactions/unreconcile-confirm-dialog.svelte';
   import DeleteTransactionDialog from '$lib/features/transactions/delete-transaction-dialog.svelte';
   import DiscardChangesDialog from '$lib/features/transactions/discard-changes-dialog.svelte';
+  import SimpleEntryFields from '$lib/features/transactions/simple-entry-fields.svelte';
+  import {
+    SIMPLE_KINDS,
+    fitsOtherSide,
+    readSimple,
+    simpleAccountOptions,
+    simpleDraftAmounts,
+    simpleErrors,
+    simpleOtherOptions,
+    type SimpleKind,
+    type SimpleView
+  } from '$lib/features/transactions/simple-entry';
   import { isLockedSplit, unreconciledBySave } from '$lib/features/transactions/locked-splits';
   import TagInput from '$lib/features/tags/tag-input.svelte';
   import { sameTags } from '$lib/features/tags/tag-utils';
@@ -68,6 +82,10 @@
 
   const SPLIT_ID_PREFIX = 'tx-split';
 
+  /** Simple mode edits two splits through a type, an unsigned amount and two
+   * accounts; split mode is the full split editor. */
+  type EntryMode = 'simple' | 'split';
+
   let {
     mode = 'create',
     guid = null,
@@ -85,7 +103,8 @@
     onDeleted,
     onCancel,
     onNavigateTo,
-    onDuplicate
+    onDuplicate,
+    startMode
   }: {
     mode?: 'create' | 'edit';
     guid?: string | null;
@@ -116,6 +135,9 @@
     /** Edit mode: open another transaction (Previous). */
     onNavigateTo?: (guid: string) => void;
     onDuplicate?: () => void;
+    /** `split` opens the split editor even when simple mode would fit (a
+     * dividend's zero split is the point of the form). */
+    startMode?: EntryMode;
   } = $props();
 
   let keySeq = $state(0);
@@ -176,6 +198,18 @@
   let payee = $state(snapshot.payee);
   let tags = $state<string[]>(snapshot.tags);
   let splits = $state<SplitDraft[]>(snapshot.splits);
+  // A new blank transaction starts simple; anything else waits for the
+  // accounts, whose types decide whether its splits fit simple mode.
+  let entryMode = $state<EntryMode | null>(
+    untrack(() => {
+      if (startMode === 'split') return 'split';
+      if (!initial && !prefill) return 'simple';
+      const two = snapshot.splits.length === 2;
+      return two && snapshot.splits.every((s) => !s.showQuantity) ? null : 'split';
+    })
+  );
+  // Simple mode's reading of the two splits; the splits stay the record.
+  let simple = $state<SimpleView>({ kind: 'expense', accountIndex: 0, amount: '' });
   // Files picked before the transaction exists; attached right after save.
   let pendingAttachments = $state<string[]>([]);
   // Dirty baseline moves after "Save & add another" resets the form.
@@ -264,6 +298,8 @@
     flattenAccountsForPicker(accountsRes.data?.trees, { hidePlaceholders: true })
   );
   let knownGuids = $derived(new Set(pickerOptions.map((o) => o.guid)));
+  let optionByGuid = $derived(new Map(pickerOptions.map((o) => [o.guid, o])));
+  const lookup = (g: string) => optionByGuid.get(g);
   let labelByGuid = $derived(new Map(pickerOptions.map((o) => [o.guid, o.display])));
   let descriptionOptions = $derived(
     recipes.map((r) => ({
@@ -286,8 +322,18 @@
     }
     const last = untrack(() => readLastAccounts()).filter((g) => knownGuids.has(g));
     if (last.length > 0) {
-      for (let i = 0; i < splits.length && i < last.length; i += 1) {
-        splits[i].accountGuid = last[i];
+      if (entryMode === 'simple') {
+        // Only a remembered pair simple mode can show; otherwise stay blank.
+        const candidate = splits.map((s, i) => ({ ...s, accountGuid: last[i] ?? '' }));
+        const view = readSimple(candidate, lookup);
+        if (view) {
+          splits = candidate;
+          simple = view;
+        }
+      } else {
+        for (let i = 0; i < splits.length && i < last.length; i += 1) {
+          splits[i].accountGuid = last[i];
+        }
       }
       baseline = {
         postDate,
@@ -301,9 +347,113 @@
     didPrefillAccounts = true;
   });
 
+  // Edits, duplicates and prefills open simple when their splits fit, once
+  // the account types are known. Nothing is written, so the form stays clean.
+  $effect(() => {
+    if (entryMode !== null) return;
+    if (accountsRes.data) {
+      const view = readSimple(
+        untrack(() => splits),
+        lookup
+      );
+      if (view) simple = view;
+      entryMode = view ? 'simple' : 'split';
+    } else if (accountsRes.error) {
+      entryMode = 'split';
+    }
+  });
+
+  /** Write simple mode's amount to both splits, signed by its type. */
+  function writeSimpleAmounts() {
+    const amounts = simpleDraftAmounts(simple);
+    splits[simple.accountIndex].amount = amounts.account;
+    splits[1 - simple.accountIndex].amount = amounts.other;
+  }
+
+  let simpleAccountGuid = $derived(
+    entryMode === 'simple' ? (splits[simple.accountIndex]?.accountGuid ?? '') : ''
+  );
+  let simpleOtherGuid = $derived(
+    entryMode === 'simple' ? (splits[1 - simple.accountIndex]?.accountGuid ?? '') : ''
+  );
+
+  function setSimpleAmount(value: string) {
+    simple.amount = value;
+    writeSimpleAmounts();
+  }
+
+  /** A new type re-signs the amount and drops a category it can't take. On
+   * a new transaction still as the form set it (the last-used accounts),
+   * that isn't an edit: the baseline follows, so a payee can still fill it. */
+  function setSimpleKind(kind: SimpleKind) {
+    const formSet =
+      mode === 'create' && !initial && !prefill && sameSplits(splits, baseline.splits);
+    simple.kind = kind;
+    const other = splits[1 - simple.accountIndex];
+    if (other.accountGuid && !fitsOtherSide(kind, lookup(other.accountGuid))) {
+      other.accountGuid = '';
+    }
+    writeSimpleAmounts();
+    if (formSet) baseline = { ...baseline, splits: splits.map((s) => ({ ...s })) };
+  }
+
+  // The type switch: a type returns to simple mode while the splits fit it.
+  let simpleFits = $derived(
+    entryMode === 'simple' ||
+      (entryMode === 'split' && !!accountsRes.data && readSimple(splits, lookup) !== null)
+  );
+  let entryTab = $derived(entryMode === 'split' ? 'split' : entryMode ? simple.kind : '');
+
+  function selectEntry(value: string) {
+    if (value === 'split') {
+      entryMode = 'split';
+      return;
+    }
+    const kind = SIMPLE_KINDS.find((k) => k.value === value)?.value;
+    if (!kind) return;
+    if (entryMode !== 'simple') {
+      const view = readSimple(splits, lookup);
+      if (!view) return;
+      simple = view;
+      entryMode = 'simple';
+    }
+    if (kind !== simple.kind) setSimpleKind(kind);
+    else writeSimpleAmounts();
+  }
+
+  /** Splits replaced from outside (a payee or a remembered description): simple
+   * mode reads them when they fit, else the split editor shows them all. */
+  function adoptSplits(next: SplitDraft[]) {
+    splits = next;
+    if (entryMode !== 'simple') return;
+    const view = readSimple(next, lookup);
+    if (view) {
+      simple = view;
+      writeSimpleAmounts();
+    } else {
+      entryMode = 'split';
+    }
+  }
+
+  let simpleAccount = $derived(lookup(simpleAccountGuid));
+  let simpleAccountChoices = $derived(simpleAccountOptions(pickerOptions));
+  let simpleOtherChoices = $derived(simpleOtherOptions(pickerOptions, simple.kind, simpleAccount));
+  let simpleCommodity = $derived(
+    simpleAccount?.commodity ?? lookup(simpleOtherGuid)?.commodity ?? null
+  );
+  let simpleIssues = $derived(
+    entryMode === 'simple' ? simpleErrors(simple, simpleAccountGuid, simpleOtherGuid, lookup) : null
+  );
+
+  interface FormView {
+    splits: SplitDraft[];
+    mode: EntryMode | null;
+    simple: SimpleView;
+  }
+
   /** Splits filled from a picked payee's last transaction, and what they
    * replaced so Clear can put it back. */
-  let payeeFill = $state<{ date: string; before: SplitDraft[]; filled: SplitDraft[] } | null>(null);
+  let payeeFill = $state<{ date: string; before: FormView; filled: SplitDraft[] } | null>(null);
   // Bumped per pick, so a slow answer for an earlier payee is dropped.
   let payeeFillSeq = 0;
 
@@ -345,15 +495,20 @@
     if (seq !== payeeFillSeq || !template || payee !== name || !replaceable()) return;
     if (template.splits.length < 2 || template.splits.some((s) => !knownGuids.has(s.accountGuid)))
       return;
-    const before = payeeFill && payeeFillActive ? payeeFill.before : splits.map((s) => ({ ...s }));
-    const filled = template.splits.map((s) => draftFromSplit(s, nextKey()));
-    splits = filled;
-    payeeFill = { date: template.postDate, before, filled: filled.map((s) => ({ ...s })) };
+    const before =
+      payeeFill && payeeFillActive
+        ? payeeFill.before
+        : { splits: splits.map((s) => ({ ...s })), mode: entryMode, simple: { ...simple } };
+    adoptSplits(template.splits.map((s) => draftFromSplit(s, nextKey())));
+    payeeFill = { date: template.postDate, before, filled: splits.map((s) => ({ ...s })) };
   }
 
   function clearPayeeFill() {
     if (!payeeFill) return;
-    splits = payeeFill.before.map((s) => ({ ...s, key: nextKey() }));
+    const { before } = payeeFill;
+    splits = before.splits.map((s) => ({ ...s, key: nextKey() }));
+    entryMode = before.mode;
+    simple = { ...before.simple };
     payeeFill = null;
   }
 
@@ -421,6 +576,12 @@
     const list: string[] = [];
     if (dateError) list.push(dateError);
     if (payeeError) list.push(payeeError);
+    if (simpleIssues) {
+      for (const e of [simpleIssues.amount, simpleIssues.account, simpleIssues.other]) {
+        if (e) list.push(e);
+      }
+      return list;
+    }
     if (splits.length < 2) list.push('Add at least two splits so both sides balance');
     for (const e of errors) {
       if (e) {
@@ -440,6 +601,8 @@
       !deleting &&
       !dateError &&
       !payeeError &&
+      entryMode !== null &&
+      !(simpleIssues && (simpleIssues.amount || simpleIssues.account || simpleIssues.other)) &&
       splits.length >= 2 &&
       errors.every((e) => !e) &&
       balanced
@@ -489,7 +652,7 @@
         memo: typeof s.memo === 'string' ? s.memo : ''
       });
     }
-    if (restored.length >= 2) splits = restored;
+    if (restored.length >= 2) adoptSplits(restored);
   }
 
   function buildInput(): TxInput {
@@ -522,9 +685,9 @@
     }
   }
 
-  function focusDescription() {
+  function focusPayee() {
     void tick().then(() => {
-      document.getElementById('tx-desc')?.focus();
+      document.getElementById('tx-payee')?.focus();
     });
   }
 
@@ -544,6 +707,15 @@
       }
       if (payeeError) {
         document.getElementById('tx-payee')?.focus();
+        return;
+      }
+      if (simpleIssues) {
+        const field = simpleIssues.amount
+          ? 'tx-amount'
+          : simpleIssues.account
+            ? 'tx-account'
+            : 'tx-other';
+        document.getElementById(field)?.focus();
         return;
       }
       const badRow = errors.findIndex((e) => !!e);
@@ -690,6 +862,7 @@
       num = '';
       payee = '';
       payeeFill = null;
+      simple.amount = '';
       splits = splits.map((s) => ({
         ...makeSplitDraft(nextKey()),
         accountGuid: knownGuids.has(s.accountGuid) ? s.accountGuid : '',
@@ -705,7 +878,7 @@
         splits: splits.map((s) => ({ ...s }))
       };
       showErrors = false;
-      focusDescription();
+      focusPayee();
     } catch (e: unknown) {
       formError = errMsg(e, 'We couldn’t save this transaction');
       focusFormError();
@@ -815,6 +988,22 @@
     </p>
   {/if}
 
+  <div class="flex flex-col gap-1.5">
+    <Tabs.Root bind:value={() => entryTab, selectEntry}>
+      <Tabs.List aria-label="Transaction type">
+        {#each SIMPLE_KINDS as k (k.value)}
+          <Tabs.Trigger value={k.value} disabled={!simpleFits}>{k.label}</Tabs.Trigger>
+        {/each}
+        <Tabs.Trigger value="split" disabled={entryMode === null}>Split</Tabs.Trigger>
+      </Tabs.List>
+    </Tabs.Root>
+    {#if entryMode === 'split' && !simpleFits && accountsRes.data}
+      <p class="text-xs text-muted-foreground">
+        Expense, Income and Transfer take two splits in one currency, without share counts
+      </p>
+    {/if}
+  </div>
+
   <Card.Root>
     <IconCardHeader title="Details">
       {#snippet icon()}
@@ -822,7 +1011,35 @@
       {/snippet}
     </IconCardHeader>
     <Card.Content class="flex flex-col gap-4">
-      <div class="grid grid-cols-2 gap-4 @xl:grid-cols-[11rem_minmax(0,1fr)_9rem]">
+      <div class="grid grid-cols-1 gap-4 @xl:grid-cols-[minmax(0,1fr)_11rem]">
+        <div class="flex flex-col gap-1.5">
+          <label for="tx-payee" class="text-sm font-medium">Payee</label>
+          <DescriptionCombobox
+            id="tx-payee"
+            bind:value={payee}
+            options={payeeSuggestions}
+            onPick={(name) => void fillFromPayee(name)}
+            placeholder="A shop, a person, an employer"
+            maxlength={MAX_PAYEE_LEN + 20}
+            autofocus
+          />
+          {#if payeeError}
+            <p role="alert" class="text-xs text-destructive">{payeeError}</p>
+          {:else if payeeFill && payeeFillActive}
+            <p role="status" class="text-xs text-muted-foreground">
+              {entryMode === 'simple' ? 'Filled' : 'Splits filled'} from {formatDate(
+                payeeFill.date
+              )} ·
+              <button
+                type="button"
+                class="font-medium text-foreground underline underline-offset-2"
+                onclick={clearPayeeFill}
+              >
+                Clear
+              </button>
+            </p>
+          {/if}
+        </div>
         <div class="flex flex-col gap-1.5">
           <label for="tx-date" class="text-sm font-medium">Date</label>
           <DatePicker
@@ -833,8 +1050,38 @@
             max={today}
             describedBy={dateError ? 'tx-date-error' : undefined}
           />
+          {#if dateError}
+            <p id="tx-date-error" role="alert" class="text-xs text-destructive">
+              {dateError}
+            </p>
+          {/if}
         </div>
-        <div class="col-span-2 row-start-1 flex flex-col gap-1.5 @xl:col-span-1 @xl:row-start-auto">
+      </div>
+      {#if entryMode === 'simple'}
+        <SimpleEntryFields
+          kind={simple.kind}
+          bind:amount={() => simple.amount, setSimpleAmount}
+          bind:accountGuid={
+            () => simpleAccountGuid, (g) => (splits[simple.accountIndex].accountGuid = g)
+          }
+          bind:otherGuid={
+            () => simpleOtherGuid, (g) => (splits[1 - simple.accountIndex].accountGuid = g)
+          }
+          accountOptions={simpleAccountChoices}
+          otherOptions={simpleOtherChoices}
+          commodity={simpleCommodity}
+          loading={accountsRes.loading && !accountsRes.data}
+          errors={simpleIssues ?? { amount: '', account: '', other: '' }}
+          {showErrors}
+        />
+        {#if accountsRes.error && !accountsRes.data}
+          <p role="alert" class="text-xs text-destructive">{accountsRes.error}</p>
+        {/if}
+      {:else if entryMode === null}
+        <Skeleton class="h-16 w-full" />
+      {/if}
+      <div class="grid grid-cols-1 gap-4 @xl:grid-cols-[minmax(0,1fr)_11rem]">
+        <div class="flex flex-col gap-1.5">
           <label for="tx-desc" class="text-sm font-medium">Description</label>
           <DescriptionCombobox
             id="tx-desc"
@@ -843,7 +1090,6 @@
             onPick={applyRecipe}
             placeholder="What was this for?"
             maxlength={500}
-            autofocus
           />
         </div>
         <div class="flex flex-col gap-1.5">
@@ -856,60 +1102,30 @@
             {@attach tooltip('A check or reference number')}
           />
         </div>
-        {#if dateError}
-          <p id="tx-date-error" role="alert" class="col-span-full -mt-2 text-xs text-destructive">
-            {dateError}
-          </p>
-        {/if}
       </div>
-      <div class="grid grid-cols-1 gap-4 @xl:grid-cols-2">
-        <div class="flex flex-col gap-1.5">
-          <label for="tx-payee" class="text-sm font-medium">Payee</label>
-          <DescriptionCombobox
-            id="tx-payee"
-            bind:value={payee}
-            options={payeeSuggestions}
-            onPick={(name) => void fillFromPayee(name)}
-            placeholder="A shop, a person, an employer"
-            maxlength={MAX_PAYEE_LEN + 20}
-          />
-          {#if payeeError}
-            <p role="alert" class="text-xs text-destructive">{payeeError}</p>
-          {:else if payeeFill && payeeFillActive}
-            <p role="status" class="text-xs text-muted-foreground">
-              Splits filled from {formatDate(payeeFill.date)} ·
-              <button
-                type="button"
-                class="font-medium text-foreground underline underline-offset-2"
-                onclick={clearPayeeFill}
-              >
-                Clear
-              </button>
-            </p>
-          {/if}
-        </div>
-        <div class="flex flex-col gap-1.5">
-          <label for="tx-tags" class="text-sm font-medium">Tags</label>
-          <TagInput
-            id="tx-tags"
-            bind:value={tags}
-            known={knownTags}
-            placeholder="A trip, a project… Enter or comma adds one"
-          />
-        </div>
+      <div class="flex flex-col gap-1.5">
+        <label for="tx-tags" class="text-sm font-medium">Tags</label>
+        <TagInput
+          id="tx-tags"
+          bind:value={tags}
+          known={knownTags}
+          placeholder="A trip, a project… Enter or comma adds one"
+        />
       </div>
     </Card.Content>
   </Card.Root>
 
-  <SplitEditor
-    bind:splits
-    options={pickerOptions}
-    loading={accountsRes.loading}
-    loadError={accountsRes.error ?? ''}
-    showErrors={effectiveShowErrors}
-    makeKey={nextKey}
-    idPrefix={SPLIT_ID_PREFIX}
-  />
+  {#if entryMode === 'split'}
+    <SplitEditor
+      bind:splits
+      options={pickerOptions}
+      loading={accountsRes.loading}
+      loadError={accountsRes.error ?? ''}
+      showErrors={effectiveShowErrors}
+      makeKey={nextKey}
+      idPrefix={SPLIT_ID_PREFIX}
+    />
+  {/if}
 
   {#if !canSave && showErrors}
     <div
