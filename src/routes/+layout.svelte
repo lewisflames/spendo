@@ -254,7 +254,8 @@
     // this chord is checked before the input guard below.
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
-      commandPalette.value = !commandPalette.value;
+      // No book, no search bar to open (the welcome screen has its actions).
+      if (dbSession.value) commandPalette.value = !commandPalette.value;
       return;
     }
     // Typing in a field, or a key a control already handled (an account
@@ -318,7 +319,7 @@
 
 <div class="[--header-height:calc(--spacing(10))]">
   <Sidebar.Provider class={cn('flex flex-col', !showSidebar && 'bg-sidebar')}>
-    <TitleBar showSidebarTrigger={showSidebar} />
+    <TitleBar showSidebarTrigger={showSidebar} showSearch={showSidebar} />
     <div class="flex flex-1 overflow-hidden">
       {#if showSidebar}
         <AppSidebar />
