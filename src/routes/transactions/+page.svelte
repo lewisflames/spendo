@@ -80,7 +80,7 @@
 
   let search = useDebouncedSearch(() => searchInput);
 
-  /** Mirrors TransactionFilters' internal clear so both buttons stay in sync. */
+  /** Clear filters, from the toolbar or the empty state; commits the empty search at once. */
   function clearFilters() {
     searchInput = '';
     search.set('');
@@ -309,6 +309,7 @@
       tags={allTags}
       bind:payeeGuid
       payees={allPayees}
+      onClear={clearFilters}
     >
       {#snippet extra()}
         <ColumnsMenu columns={TRANSACTION_COLUMNS} {cols} onHide={handleHideColumn} />
