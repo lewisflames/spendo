@@ -24,6 +24,7 @@
 
   const listId = $props.id();
   let input = $state<HTMLInputElement | null>(null);
+  let query = $state('');
 
   // The Filter menu swaps this list in place of its kind buttons, which takes
   // focus away with them: put it back in the search field.
@@ -34,7 +35,13 @@
 
 <!-- A searchable single-pick list for a filter's picker (see ToolbarFilter). -->
 <Command.Root {label} class="max-h-80">
-  <Command.Input bind:ref={input} {placeholder} aria-label={label} aria-controls={listId} />
+  <Command.Input
+    bind:ref={input}
+    bind:value={query}
+    {placeholder}
+    aria-label={label}
+    aria-controls={listId}
+  />
   <Command.List id={listId}>
     <Command.Empty>{emptyText}</Command.Empty>
     <Command.Group>

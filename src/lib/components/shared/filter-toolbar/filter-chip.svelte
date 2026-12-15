@@ -4,7 +4,14 @@
   import { ChevronDown, X } from '@lucide/svelte';
   import type { ToolbarFilter } from './types';
 
-  let { filter }: { filter: ToolbarFilter & { value: string } } = $props();
+  let {
+    filter,
+    id
+  }: {
+    filter: ToolbarFilter & { value: string };
+    /** Id of the chip's first button (the picker, else the remove button). */
+    id: string;
+  } = $props();
 
   let open = $state(false);
 </script>
@@ -18,6 +25,7 @@
   {#if filter.picker}
     <Popover.Root bind:open>
       <Popover.Trigger
+        {id}
         class="inline-flex h-full min-w-0 items-center gap-1 rounded-l-lg pr-1 pl-2.5 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
       >
         <span class="text-muted-foreground">{filter.label}:</span>
@@ -40,6 +48,7 @@
   {/if}
   <button
     type="button"
+    id={filter.picker ? undefined : id}
     class="mr-0.5 shrink-0 rounded-md p-1 outline-none hover:bg-muted-foreground/20 focus-visible:ring-3 focus-visible:ring-ring/50"
     aria-label="Stop filtering by {filter.value}"
     {@attach tooltip('Remove filter')}

@@ -53,6 +53,20 @@ test('a custom start date keeps the range open around its calendar', async ({ pa
   await expect(toolbar.locator('#txn-dates')).toContainText('From');
 });
 
+test('picking from the Filter menu by keyboard hands focus to the new chip', async ({ page }) => {
+  const toolbar = await open(page, '/transactions');
+  await toolbar.getByRole('button', { name: 'Filter', exact: true }).click();
+  await page.getByRole('button', { name: 'Tag' }).click();
+  await expect(page.getByRole('combobox', { name: 'Search tags' })).toBeFocused();
+  await page.keyboard.type('comm');
+  await expect(page.getByRole('option', { name: 'household' })).toBeHidden();
+  await page.keyboard.press('Enter');
+
+  await expect(page).toHaveURL(/tag=tag-commute/);
+  // Tag was the last filter on offer, so the Filter button is gone with it.
+  await expect(toolbar.getByRole('button', { name: 'Tag: commute' })).toBeFocused();
+});
+
 test('the tag filter becomes a chip that changes and clears', async ({ page }) => {
   const toolbar = await open(page, '/transactions?tag=tag-commute');
   const chip = toolbar.getByRole('group', { name: 'Tag filter' });
@@ -114,7 +128,7 @@ test.describe('at the 900 px minimum window', () => {
     }
   });
 
-  test('every filter on wraps into aligned rows', async ({ page }) => {
+  test('every filter on wraps into evenly spaced rows', async ({ page }) => {
     const toolbar = await open(
       page,
       '/transactions?q=bakery&from=2025-11-02&to=2026-03-04&tag=tag-commute&payee=' +
@@ -129,10 +143,14 @@ test.describe('at the 900 px minimum window', () => {
       toolbar.getByRole('button', { name: 'Clear filters' }),
       toolbar.getByRole('button', { name: 'Columns' })
     ]);
-    const rows = new Set(controls.map((b) => b.y));
-    expect(rows.size).toBeLessThanOrEqual(2);
+    // How many rows depends on the names and the font; each row lines up.
+    const rowTops = [...new Set(controls.map((b) => b.y))].sort((a, b) => a - b);
+    for (const [i, top] of rowTops.entries()) {
+      if (i > 0) expect(top - rowTops[i - 1]).toBe(40);
+    }
     for (const box of controls) {
       expect(box.height).toBe(32);
+      expect(box.x).toBeGreaterThanOrEqual(bar!.x - 0.5);
       expect(box.x + box.width).toBeLessThanOrEqual(bar!.x + bar!.width + 0.5);
     }
     // Columns keeps the first row's right edge; the filters wrap beside it.
