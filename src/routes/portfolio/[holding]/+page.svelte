@@ -254,7 +254,7 @@
           data={res.data.priceHistory}
           getX={(d: PriceHistoryEntry) => parseLocalDate(d.date)}
           yField="price"
-          series={[{ key: 'price', label: 'Price', color: 'var(--color-chart-1)' }]}
+          series={[{ key: 'price', label: 'Price', color: 'var(--color-chart-1)', kind: 'line' }]}
           currency={priceCurrency}
         />
         <TimeSeriesChart
@@ -266,7 +266,12 @@
           getX={(d: { date: string }) => parseLocalDate(d.date)}
           series={[
             { key: 'marketValue', label: 'Market value', color: 'var(--color-success)' },
-            { key: 'costBasis', label: 'Cost basis', color: 'var(--color-warning)' }
+            {
+              key: 'costBasis',
+              label: 'Cost basis',
+              color: 'var(--color-muted-foreground)',
+              kind: 'line'
+            }
           ]}
           {currency}
           tooltipTotals={[

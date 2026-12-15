@@ -22,6 +22,12 @@
     key: string;
     label: string;
     color: string;
+    /**
+     * Area variant only: `line` draws the series without a fill, for values
+     * read against another series (cost basis over market value) or whose
+     * baseline isn't zero (a price), where a fill would exaggerate moves.
+     */
+    kind?: 'area' | 'line';
   }
 
   /** Derived row shown under the series rows in the tooltip (e.g. Gain/Loss). */
@@ -82,10 +88,12 @@
     return Date.now() - ms;
   });
 
+  // Oldest first: step curves and lines join points in data order.
   let filteredData = $derived(
-    showRangeFilter && dateRange !== 'All'
+    (showRangeFilter && dateRange !== 'All'
       ? data.filter((d) => getX(d).getTime() >= rangeThreshold)
-      : data
+      : [...data]
+    ).sort((a, b) => getX(a).getTime() - getX(b).getTime())
   );
 
   let visibleSeries = $derived.by(() => {
@@ -98,18 +106,30 @@
     return filtered.length > 0 ? filtered : series;
   });
 
+  // A line chart has no fill to anchor it, so its extremes get some air
+  // instead of running along the frame.
+  let linesOnly = $derived(visibleSeries.every((s) => s.kind === 'line'));
+
   const chartConfig = $derived(
     Object.fromEntries(visibleSeries.map((s) => [s.key, { label: s.label, color: s.color }]))
   );
 
   // Locale-aware axis ticks: layerchart defaults to English month names, so
-  // format explicitly with the app locale (cached formatters). X shows
-  // localized "Mon Year" (e.g. Jan 2024 / janv. 2024); Y shows grouped
-  // integers while the tooltip carries the full currency amount.
+  // format explicitly with the app locale (cached formatters). d3 picks the
+  // tick interval from the span and the width (days, weeks, months, years),
+  // so each tick is labelled by what it falls on rather than one format for
+  // the whole axis, which would repeat "Sept 2026" on weekly ticks: the 1st
+  // of a month reads "Mon Year" (e.g. Jan 2024 / janv. 2024), any other day
+  // "Day Mon". Sub-day ticks (two prices a day apart) stay unlabelled, since
+  // their day already has a label. Y shows grouped integers while the
+  // tooltip carries the full currency amount.
   function xTickFormatter(v: unknown): string {
     const d = v instanceof Date ? v : new Date(v as string | number);
     if (Number.isNaN(d.getTime())) return `${v ?? ''}`;
-    return formatDate(d, { month: 'short', year: 'numeric' });
+    if (d.getHours() !== 0 || d.getMinutes() !== 0 || d.getSeconds() !== 0) return '';
+    return d.getDate() === 1
+      ? formatDate(d, { month: 'short', year: 'numeric' })
+      : formatDate(d, { day: 'numeric', month: 'short' });
   }
   // Bar charts label every band, so "Mon Year" on each one collides; show the
   // year only on the first bar and on each January.
@@ -203,6 +223,9 @@
             bandPadding={0.4}
             groupPadding={0.15}
             props={{
+              // layerchart outlines bars in black; a card-coloured edge only
+              // separates stacked segments.
+              bars: { stroke: 'var(--color-card)' },
               xAxis: { format: xBarTickFormatter },
               yAxis: { format: yTickFormatter }
             }}
@@ -223,8 +246,15 @@
             seriesLayout="overlap"
             yBaseline={null}
             yNice={false}
+            yPadding={linesOnly ? [12, 12] : undefined}
             axis
-            series={visibleSeries.map((s) => ({ key: s.key, label: s.label, color: s.color }))}
+            series={visibleSeries.map((s) => ({
+              key: s.key,
+              label: s.label,
+              color: s.color,
+              // Later series draw on top, so a line reads over an earlier area.
+              props: s.kind === 'line' ? { fillOpacity: 0, line: { 'stroke-width': 2 } } : undefined
+            }))}
             padding={{ top: 0, right: 10, bottom: 20, left: 50 }}
             props={{
               area: {

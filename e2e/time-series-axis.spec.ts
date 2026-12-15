@@ -1,14 +1,17 @@
 import { expect, mockBackend, test, type BackendMocks } from './fixtures';
-import { DEMO_BOOK, TODAY, transactionsFor } from './screenshots/demo-book';
+import { DEMO, DEMO_PAGES } from './demo-pages';
+import { TODAY, transactionsFor } from './screenshots/demo-book';
 
 // Nearly four years of monthly points: enough for the axis to pick quarterly
 // ticks on a wide chart, whose "Mon Year" labels are wider than the default
-// tick spacing.
-const MOCKS: BackendMocks = { ...DEMO_BOOK, fetch_transactions: transactionsFor(8) };
+// tick spacing. The holding's price history spans one month, where the axis
+// picks weekly ticks that must not repeat a month's label.
+const MOCKS: BackendMocks = { ...DEMO_PAGES, fetch_transactions: transactionsFor(8) };
 
 const CHARTS = [
   { path: '/', title: 'Net worth over time' },
-  { path: '/portfolio', title: 'Portfolio performance' }
+  { path: '/portfolio', title: 'Portfolio performance' },
+  { path: `/portfolio/${DEMO.holding}`, title: 'Price history' }
 ];
 
 for (const width of [1024, 1280, 1440, 1600, 1920]) {
@@ -24,11 +27,14 @@ for (const width of [1024, 1280, 1440, 1600, 1920]) {
       const labels = card.locator('.lc-axis-tick-label[text-anchor="middle"]');
       await expect(labels.first()).toBeVisible();
 
+      // Sub-day ticks carry no label, so they take no room either.
       const boxes = await labels.evaluateAll((els) =>
-        els.map((el) => {
-          const r = el.getBoundingClientRect();
-          return { left: r.left, right: r.right, text: el.textContent };
-        })
+        els
+          .map((el) => {
+            const r = el.getBoundingClientRect();
+            return { left: r.left, right: r.right, text: el.textContent?.trim() ?? '' };
+          })
+          .filter((b) => b.text !== '')
       );
       expect(boxes.length).toBeGreaterThanOrEqual(2);
       boxes.sort((a, b) => a.left - b.left);
@@ -36,6 +42,9 @@ for (const width of [1024, 1280, 1440, 1600, 1920]) {
         const gap = boxes[i].left - boxes[i - 1].right;
         expect(gap, `${boxes[i - 1].text} → ${boxes[i].text}`).toBeGreaterThanOrEqual(4);
       }
+      // Each tick is a different date, so no two may read the same.
+      const texts = boxes.map((b) => b.text);
+      expect(new Set(texts).size, texts.join(', ')).toBe(texts.length);
     });
   }
 }
