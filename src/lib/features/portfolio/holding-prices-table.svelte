@@ -22,7 +22,7 @@
   import { PaginationNav } from '$lib/components/shared/pagination-nav';
   import { appSettings, applyPageSize } from '$lib/stores/settings.svelte';
   import type { ColumnVisibility } from '$lib/hooks/use-column-visibility.svelte';
-  import { signColor, formatCurrency, formatDate, fmtPct } from '$lib/utils/format.svelte';
+  import { resultColor, formatCurrency, formatDate, fmtPct } from '$lib/utils/format.svelte';
   import type { PriceHistoryEntry } from '$lib/tauri';
   import { dayChangePct, priceSourceLabel } from '$lib/features/portfolio/price-utils';
   import { tooltip } from '$lib/attachments/tooltip';
@@ -142,7 +142,7 @@
               <Table.Cell
                 class="py-2.5 text-right tabular-nums {row.changePct === null
                   ? 'text-muted-foreground'
-                  : signColor(row.changePct)}"
+                  : resultColor(row.changePct)}"
               >
                 {#if row.changePct === null}
                   <EmptyValue />

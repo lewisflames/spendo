@@ -25,6 +25,7 @@
 
   let barClass = $derived(size === 'md' ? 'h-2 flex-1' : 'h-1.5 w-20');
   let pctClass = $derived(size === 'md' ? 'text-sm tabular-nums' : 'text-xs tabular-nums');
+  // Ahead of pace is a warning (`paceColor`), never the red of over budget.
 </script>
 
 {#if tooltip}
@@ -38,14 +39,13 @@
             max={100}
             class={cn(
               barClass,
-              pacingPercentage > 100 &&
-                'bg-destructive/20 **:data-[slot=progress-indicator]:bg-destructive'
+              pacingPercentage > 100 && 'bg-warning/20 **:data-[slot=progress-indicator]:bg-warning'
             )}
           />
           <span
             class={cn(
               pctClass,
-              pacingPercentage > 100 ? 'font-medium text-destructive' : 'text-muted-foreground'
+              pacingPercentage > 100 ? 'font-medium text-warning-text' : 'text-muted-foreground'
             )}>{formatAllocPct(Math.max(0, pacingPercentage))}</span
           >
         </span>
@@ -70,14 +70,13 @@
       max={100}
       class={cn(
         barClass,
-        pacingPercentage > 100 &&
-          'bg-destructive/20 **:data-[slot=progress-indicator]:bg-destructive'
+        pacingPercentage > 100 && 'bg-warning/20 **:data-[slot=progress-indicator]:bg-warning'
       )}
     />
     <span
       class={cn(
         pctClass,
-        pacingPercentage > 100 ? 'font-medium text-destructive' : 'text-muted-foreground'
+        pacingPercentage > 100 ? 'font-medium text-warning-text' : 'text-muted-foreground'
       )}>{formatAllocPct(Math.max(0, pacingPercentage))}</span
     >
   </span>

@@ -289,7 +289,7 @@
           {/if}
           {#if isVisible('amount')}
             <Table.Cell class="py-2.5 text-right">
-              <Amount value={totalOf(txn)} format={(n) => formatSignedCurrency(n, currency)} tone />
+              <Amount value={totalOf(txn)} format={(n) => formatSignedCurrency(n, currency)} />
             </Table.Cell>
           {/if}
         {:else if isDetail(txn)}
@@ -309,7 +309,7 @@
           {/if}
           {#if isVisible('amount')}
             <Table.Cell class="py-2.5 text-right">
-              <Amount units={txn.amount} format={(n) => formatSignedCurrency(n, currency)} tone />
+              <Amount units={txn.amount} format={(n) => formatSignedCurrency(n, currency)} />
             </Table.Cell>
           {/if}
           {#if isVisible('runningBalance')}

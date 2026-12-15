@@ -28,9 +28,9 @@
   <Card.Content class="flex flex-col gap-3 text-sm">
     <dl class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1.5">
       <dt class="text-muted-foreground">Gains</dt>
-      <dd class="text-right"><Amount units={r.gains} /></dd>
+      <dd class="text-right"><Amount units={r.gains} tone /></dd>
       <dt class="text-muted-foreground">Losses</dt>
-      <dd class="text-right"><Amount units={r.losses} /></dd>
+      <dd class="text-right"><Amount units={r.losses} tone /></dd>
       <dt class="font-medium">Net</dt>
       <dd class="text-right"><Amount units={r.net} tone weight="semibold" /></dd>
     </dl>

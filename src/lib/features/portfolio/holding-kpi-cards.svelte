@@ -1,18 +1,10 @@
 <script lang="ts">
   import { TrendingUp, TrendingDown, HandCoins, Coins } from '@lucide/svelte';
   import KpiCard from '$lib/components/shared/kpi-card.svelte';
-  import {
-    signColor,
-    formatSessionCurrency as fmt,
-    formatSignedCurrency,
-    sessionCurrency,
-    EMPTY_DASH
-  } from '$lib/utils/format.svelte';
+  import { formatSessionCurrency as fmt } from '$lib/utils/format.svelte';
   import type { PortfolioHolding } from '$lib/tauri';
 
   let { holding: h }: { holding: PortfolioHolding } = $props();
-
-  let currency = $derived(sessionCurrency());
 </script>
 
 <!-- KPI summary cards -->
@@ -25,10 +17,7 @@
       {fmt(h.marketValue)}
     {/snippet}
   </KpiCard>
-  <KpiCard
-    title="Unrealized gain"
-    valueClass={h.unrealizedGain === null ? 'text-muted-foreground' : signColor(h.unrealizedGain)}
-  >
+  <KpiCard title="Unrealized gain" tone="result" result={h.unrealizedGain}>
     {#snippet icon()}
       {#if h.unrealizedGain !== null && h.unrealizedGain < 0}
         <TrendingDown aria-hidden="true" class="size-4 text-destructive" />
@@ -39,16 +28,10 @@
         />
       {/if}
     {/snippet}
-    {#snippet value()}
-      {h.unrealizedGain === null ? EMPTY_DASH : formatSignedCurrency(h.unrealizedGain, currency)}
-    {/snippet}
   </KpiCard>
-  <KpiCard title="All-time realized gain" valueClass={signColor(h.realizedGain)}>
+  <KpiCard title="All-time realized gain" tone="result" result={h.realizedGain}>
     {#snippet icon()}
       <HandCoins aria-hidden="true" class="size-4 text-muted-foreground" />
-    {/snippet}
-    {#snippet value()}
-      {formatSignedCurrency(h.realizedGain, currency)}
     {/snippet}
   </KpiCard>
   <KpiCard title="All-time dividends">

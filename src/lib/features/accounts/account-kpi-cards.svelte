@@ -14,18 +14,14 @@
       <Wallet aria-hidden="true" class="size-4 text-muted-foreground" />
     {/snippet}
   </KpiCard>
-  <KpiCard title="Income" value={fmt(fromUnits(summary.totalIncome))} valueClass="text-success">
+  <KpiCard title="Income" value={fmt(fromUnits(summary.totalIncome))}>
     {#snippet icon()}
-      <TrendingUp aria-hidden="true" class="size-4 text-success" />
+      <TrendingUp aria-hidden="true" class="size-4 text-muted-foreground" />
     {/snippet}
   </KpiCard>
-  <KpiCard
-    title="Expenses"
-    value={fmt(fromUnits(summary.totalExpenses))}
-    valueClass="text-destructive"
-  >
+  <KpiCard title="Expenses" value={fmt(fromUnits(summary.totalExpenses))}>
     {#snippet icon()}
-      <TrendingDown aria-hidden="true" class="size-4 text-destructive" />
+      <TrendingDown aria-hidden="true" class="size-4 text-muted-foreground" />
     {/snippet}
   </KpiCard>
 </div>

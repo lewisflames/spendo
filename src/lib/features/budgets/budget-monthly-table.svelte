@@ -4,7 +4,8 @@
   import TableShell from '$lib/components/shared/table-shell.svelte';
   import EmptyValue from '$lib/components/shared/empty-value.svelte';
   import PacingBar from './pacing-bar.svelte';
-  import { formatSessionCurrency, formatSignedCurrency, signColor } from '$lib/utils/format.svelte';
+  import { formatSessionCurrency, formatSignedCurrency } from '$lib/utils/format.svelte';
+  import { paceColor } from './budget-utils';
   import { fromUnits, type Units } from '$lib/utils/units';
   import { monthName } from '$lib/utils/date-utils.svelte';
   import { appSettings } from '$lib/stores/settings.svelte';
@@ -59,7 +60,7 @@
         <Table.Cell class="py-2.5 text-right tabular-nums">
           {fmt(e.cumulativeExpected)}
         </Table.Cell>
-        <Table.Cell class={cn('py-2.5 text-right tabular-nums', !isFuture && signColor(e.delta))}>
+        <Table.Cell class={cn('py-2.5 text-right tabular-nums', !isFuture && paceColor(e.delta))}>
           {#if isFuture}
             <EmptyValue />
           {:else}

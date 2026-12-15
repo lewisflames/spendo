@@ -5,7 +5,7 @@
     formatSignedSessionCurrency,
     fmtPct,
     formatDateRange,
-    signColor
+    resultColor
   } from '$lib/utils/format.svelte';
   import { subUnits, type Units } from '$lib/utils/units';
   import Amount from '$lib/components/shared/amount.svelte';
@@ -85,7 +85,7 @@
       </Table.Cell>
       <Table.Cell
         class={'py-2.5 text-right whitespace-nowrap tabular-nums ' +
-          (!isZeroVariance ? signColor(variance, positiveGood) : 'text-muted-foreground')}
+          (!isZeroVariance ? resultColor(variance, positiveGood) : 'text-muted-foreground')}
       >
         {#if isZeroVariance}
           <EmptyValue />
@@ -96,7 +96,7 @@
       <Table.Cell
         class={'py-2.5 text-right whitespace-nowrap tabular-nums ' +
           (!isZeroPct && row.changePct !== null
-            ? signColor(row.changePct, positiveGood)
+            ? resultColor(row.changePct, positiveGood)
             : 'text-muted-foreground')}
       >
         {#if isZeroPct}
@@ -150,7 +150,7 @@
     <Table.Cell
       class={cn(
         'py-2.5 text-right whitespace-nowrap tabular-nums',
-        !isZeroVariance ? signColor(variance, positiveGood) : 'text-muted-foreground'
+        !isZeroVariance ? resultColor(variance, positiveGood) : 'text-muted-foreground'
       )}
     >
       {#if isZeroVariance}
@@ -162,7 +162,7 @@
     <Table.Cell
       class={cn(
         'py-2.5 text-right whitespace-nowrap tabular-nums',
-        !isZeroPct && pct !== null ? signColor(pct, positiveGood) : 'text-muted-foreground'
+        !isZeroPct && pct !== null ? resultColor(pct, positiveGood) : 'text-muted-foreground'
       )}
     >
       {#if isZeroPct}

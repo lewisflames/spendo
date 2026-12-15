@@ -7,7 +7,8 @@
   import EmptyValue from '$lib/components/shared/empty-value.svelte';
   import AccountLabel from '$lib/features/accounts/account-label.svelte';
   import {
-    signColor,
+    resultColor,
+    clampZero,
     formatSignedCurrency,
     formatSessionCurrency as fmt,
     formatShares
@@ -72,7 +73,7 @@
           <Table.Cell class="py-2.5 text-right font-medium tabular-nums">
             {fmt(acct.shares * unitPrice)}
           </Table.Cell>
-          <Table.Cell class="py-2.5 text-right tabular-nums {signColor(acctGain)}">
+          <Table.Cell class="py-2.5 text-right tabular-nums {resultColor(clampZero(acctGain))}">
             {formatSignedCurrency(acctGain, currency)}
           </Table.Cell>
         </NavRow>

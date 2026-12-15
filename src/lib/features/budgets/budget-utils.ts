@@ -132,3 +132,13 @@ export function budgetTotals(rows: BudgetActualRow[]): BudgetTotals {
     elapsedMonths: rows[0]?.elapsedMonths ?? 0
   };
 }
+
+/**
+ * Colour for the pace columns (Ahead / behind, Pacing): spending ahead of the
+ * prorated budget is a warning, not a loss. Red stays for Remaining, which
+ * is over the whole budget, so one row never shows red beside green about
+ * the same budget. On or behind pace stays neutral.
+ */
+export function paceColor(delta: number): string {
+  return delta < 0 ? 'text-warning-text' : '';
+}

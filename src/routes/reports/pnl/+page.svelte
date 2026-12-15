@@ -2,13 +2,7 @@
   import { PAGE_META } from '$lib/features/nav/page-meta';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { fetchPnlReport, fetchPnlTrend } from '$lib/tauri';
-  import {
-    signColor,
-    formatSessionCurrency,
-    formatSignedSessionCurrency,
-    formatAllocPct,
-    EMPTY_DASH
-  } from '$lib/utils/format.svelte';
+  import { formatSessionCurrency, formatAllocPct, EMPTY_DASH } from '$lib/utils/format.svelte';
   import { ArrowLeftRight, History, PiggyBank, TrendingDown, TrendingUp } from '@lucide/svelte';
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import KpiCard from '$lib/components/shared/kpi-card.svelte';
@@ -105,8 +99,8 @@
       >
         <KpiCard
           title="Net income"
-          value={pnlData ? fmt(fromUnits(pnlData.netIncome)) : EMPTY_DASH}
-          valueClass={pnlData ? signColor(pnlData.netIncome) : ''}
+          tone="result"
+          result={pnlData ? fromUnits(pnlData.netIncome) : null}
           loading={!pnlData && (res.loading || dbBootstrapping.value)}
         >
           {#snippet icon()}
@@ -115,8 +109,9 @@
         </KpiCard>
         <KpiCard
           title="Savings rate"
-          value={rate !== null ? formatAllocPct(rate) : EMPTY_DASH}
-          valueClass={rate !== null ? signColor(rate) : 'text-muted-foreground'}
+          tone="result"
+          result={rate}
+          format={formatAllocPct}
           loading={!pnlData && (res.loading || dbBootstrapping.value)}
         >
           {#snippet icon()}
@@ -134,14 +129,10 @@
         </KpiCard>
         <KpiCard
           title="Difference"
-          value={pnlData && netVariance !== null
-            ? isZeroVariance
-              ? EMPTY_DASH
-              : formatSignedSessionCurrency(fromUnits(netVariance))
-            : EMPTY_DASH}
-          valueClass={pnlData && netVariance !== null && !isZeroVariance
-            ? signColor(netVariance)
-            : 'text-muted-foreground'}
+          tone="result"
+          result={pnlData && netVariance !== null && !isZeroVariance
+            ? fromUnits(netVariance)
+            : null}
           loading={!pnlData && (res.loading || dbBootstrapping.value)}
         >
           {#snippet icon()}

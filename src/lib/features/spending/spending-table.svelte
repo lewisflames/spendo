@@ -5,7 +5,7 @@
   import TableShell from '$lib/components/shared/table-shell.svelte';
   import NavRow from '$lib/components/shared/nav-row.svelte';
   import Amount from '$lib/components/shared/amount.svelte';
-  import { fmtPct, formatAllocPct, signColor } from '$lib/utils/format.svelte';
+  import { fmtPct, formatAllocPct, resultColor } from '$lib/utils/format.svelte';
   import { ChevronRight } from '@lucide/svelte';
   import type { SpendingCategory } from '$lib/tauri';
   import type { Units } from '$lib/utils/units';
@@ -35,7 +35,7 @@
   <span
     class="tabular-nums {pct === null || pct === 0
       ? 'text-muted-foreground'
-      : signColor(pct, false)}">{fmtPct(pct)}</span
+      : resultColor(pct, false)}">{fmtPct(pct)}</span
   >
 {/snippet}
 

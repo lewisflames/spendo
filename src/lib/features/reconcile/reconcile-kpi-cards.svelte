@@ -2,7 +2,7 @@
   import { tooltip } from '$lib/attachments/tooltip';
   import { CircleCheck, Scale, Target, Wallet } from '@lucide/svelte';
   import KpiCard from '$lib/components/shared/kpi-card.svelte';
-  import { EMPTY_DASH, formatCurrency } from '$lib/utils/format.svelte';
+  import { EMPTY_DASH, formatCurrency, withSign } from '$lib/utils/format.svelte';
   import { fromUnits, type Units } from '$lib/utils/units';
 
   let {
@@ -25,11 +25,8 @@
   } = $props();
 
   const fmt = (units: Units) => formatCurrency(fromUnits(units), currency);
-  // No color without a usable ending balance. Any non-zero difference is a
-  // mismatch, so it reads as a warning regardless of sign.
-  let differenceClass = $derived(
-    difference === null ? '' : balanced ? 'text-success' : 'text-warning-text'
-  );
+  // The difference is coloured (settled or not), so it carries its sign.
+  const fmtDifference = (units: Units) => withSign(fmt(units), fromUnits(units));
 </script>
 
 <div class="grid grid-cols-1 gap-6 @xl:grid-cols-2 @4xl:grid-cols-4">
@@ -48,7 +45,9 @@
       <Target aria-hidden="true" class="size-4 text-muted-foreground" />
     {/snippet}
   </KpiCard>
-  <KpiCard title="Difference" valueClass={differenceClass}>
+  <!-- No colour without a usable ending balance. Any non-zero difference is a
+       mismatch, so it reads as a warning whatever its sign. -->
+  <KpiCard title="Difference" tone="status" settled={difference === null ? null : balanced}>
     {#snippet icon()}
       <Scale aria-hidden="true" class="size-4 text-muted-foreground" />
     {/snippet}
@@ -63,10 +62,10 @@
             {@attach tooltip('Show the candidates matching this amount')}
             onclick={onFindDifference}
           >
-            {fmt(difference)}
+            {fmtDifference(difference)}
           </button>
         {:else}
-          {fmt(difference)}
+          {fmtDifference(difference)}
         {/if}
       </span>
     {/snippet}

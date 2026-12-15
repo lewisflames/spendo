@@ -47,11 +47,21 @@ function cachedRelativeTimeFormat(locale: string): Intl.RelativeTimeFormat {
   return fmt;
 }
 
-export function signColor(value: number, positiveGood = true): string {
-  if (positiveGood) {
-    return value >= 0 ? 'text-success' : 'text-destructive';
-  }
-  return value >= 0 ? 'text-destructive' : 'text-success';
+/**
+ * Text colour for a result: net income, a gain or loss, a variance, over or
+ * under budget. Balances, totals, income and spending stay neutral, so never
+ * call this for them. Zero is neutral (it has no sign to show), and the
+ * coloured text must carry its sign: format it with `withSign` or a
+ * `formatSigned…` helper.
+ */
+export function resultColor(value: number, positiveGood = true): string {
+  if (!(value > 0) && !(value < 0)) return '';
+  return value > 0 === positiveGood ? 'text-success' : 'text-destructive';
+}
+
+/** Prefix a positive value's formatted text with '+' (negatives already carry '-'). */
+export function withSign(text: string, n: number): string {
+  return n > 0 && !text.startsWith('+') ? `+${text}` : text;
 }
 
 export function fmtPct(n: number | null | undefined): string {
@@ -63,8 +73,7 @@ export function fmtPct(n: number | null | undefined): string {
     minimumFractionDigits: 1,
     maximumFractionDigits: 1
   }).format(n);
-  const sign = n >= 0 ? '+' : '';
-  return `${sign}${formatted}%`;
+  return withSign(`${formatted}%`, n);
 }
 
 /** Snap float dust (e.g. -0.004 from FX math) to a clean zero for display. */
@@ -72,23 +81,15 @@ export function clampZero(n: Decimal): number {
   return Math.abs(n) < 0.005 ? 0 : n;
 }
 
+/** '+' or '-' on every non-zero amount; float dust prints as a plain zero. */
 export function formatSignedCurrency(n: Decimal, currency: string): string {
-  return `${n > 0 ? '+' : ''}${formatCurrency(n, currency)}`;
+  const v = clampZero(n);
+  return withSign(formatCurrency(v, currency), v);
 }
 
 /** Signed variant in the report currency (P&L variances, gain/loss). */
 export function formatSignedSessionCurrency(n: Decimal): string {
   return formatSignedCurrency(n, sessionCurrency());
-}
-
-/**
- * Split amount for double-entry tables: an explicit '+' marks credits while
- * debits rely on the cell’s sign color.
- */
-export function formatSplitAmount(n: Decimal, currency: string): string {
-  if (n === 0) return '0';
-  const abs = formatCurrency(Math.abs(n), currency);
-  return n > 0 ? `+${abs}` : abs;
 }
 
 export function formatNumber(n: Decimal): string {

@@ -1,13 +1,18 @@
 <script lang="ts">
   import { cn } from '$lib/utils';
-  import { clampZero, formatSessionCurrency, signColor } from '$lib/utils/format.svelte';
+  import {
+    clampZero,
+    formatSessionCurrency,
+    resultColor,
+    withSign
+  } from '$lib/utils/format.svelte';
   import { fromUnits, type Decimal, type Units } from '$lib/utils/units';
 
   /**
    * One money value, rendered the same way everywhere: tabular digits, no
-   * wrapping, -0 clamped to 0 and an optional gain/loss tint. Pass `format`
-   * for signed or foreign-currency output; the default is the session currency.
-   * Exact backend amounts go in `units` instead of `value`.
+   * wrapping, -0 clamped to 0 and an optional result tint. Pass `format` for
+   * foreign-currency output; the default is the session currency. Exact
+   * backend amounts go in `units` instead of `value`.
    */
   let {
     value = 0,
@@ -21,7 +26,11 @@
     value?: Decimal;
     units?: Units;
     format?: (n: number) => string;
-    /** Tint positive/negative values (success/destructive). */
+    /**
+     * A result (net income, gain/loss, variance, over/under budget): tint it
+     * by its sign (zero stays neutral) and print the sign, '+' included.
+     * Balances, totals, income and spending stay untoned.
+     */
     tone?: boolean;
     positiveGood?: boolean;
     weight?: 'normal' | 'medium' | 'semibold';
@@ -36,7 +45,7 @@
     'whitespace-nowrap tabular-nums',
     weight === 'medium' && 'font-medium',
     weight === 'semibold' && 'font-semibold',
-    tone && signColor(n, positiveGood),
+    tone && resultColor(n, positiveGood),
     className
-  )}>{format(n)}</span
+  )}>{tone ? withSign(format(n), n) : format(n)}</span
 >

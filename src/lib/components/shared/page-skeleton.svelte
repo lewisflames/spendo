@@ -84,7 +84,7 @@
 {:else if variant === 'transaction-detail'}
   <PageHeaderSkeleton />
   <Skeleton class="h-16 w-full rounded-lg" />
-  <TableSkeleton cols={4} rows={3} />
+  <TableSkeleton cols={5} rows={3} />
 {:else if variant === 'budgets'}
   <KpiCardRow count={3} gridClass="@xl:grid-cols-2 @3xl:grid-cols-3" />
   <ToolbarSkeleton />

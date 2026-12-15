@@ -18,7 +18,7 @@
   import { exportRealizedGainsCsvViaDialog } from '$lib/features/book/import-export-actions';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { useUrlParams, yearParam } from '$lib/hooks/use-url-params.svelte';
-  import { formatSessionCurrency as fmt, signColor } from '$lib/utils/format.svelte';
+  import { formatSessionCurrency as fmt } from '$lib/utils/format.svelte';
 
   const meta = PAGE_META.realizedGains;
   const thisYear = new Date().getFullYear();
@@ -89,20 +89,17 @@
       {/if}
       <DimWrapper active={res.loading} class="flex flex-col gap-6">
         <div class="grid grid-cols-1 gap-6 @xl:grid-cols-2 @4xl:grid-cols-4">
-          <KpiCard title="Net realized" valueClass={signColor(r.netGain)}>
+          <KpiCard title="Net realized" tone="result" result={r.netGain}>
             {#snippet icon()}
               <HandCoins aria-hidden="true" class="size-4 text-muted-foreground" />
             {/snippet}
-            {#snippet value()}
-              {fmt(r.netGain)}
-            {/snippet}
           </KpiCard>
-          <KpiCard title="Gains" value={fmt(r.totalGains)}>
+          <KpiCard title="Gains" tone="result" result={r.totalGains}>
             {#snippet icon()}
               <TrendingUp aria-hidden="true" class="size-4 text-success" />
             {/snippet}
           </KpiCard>
-          <KpiCard title="Losses" value={fmt(r.totalLosses)}>
+          <KpiCard title="Losses" tone="result" result={r.totalLosses}>
             {#snippet icon()}
               <TrendingDown aria-hidden="true" class="size-4 text-destructive" />
             {/snippet}
