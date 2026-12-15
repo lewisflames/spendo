@@ -4,8 +4,7 @@
  * Reports a `title` attribute on an HTML element, and on a component imported
  * from `$lib/components/ui/` or `bits-ui`: those pass unknown props on to
  * their DOM element. Hand-written components with a `title` prop (PageHeader,
- * KpiCard, …) are fine. `src/lib/components/ui/` itself is exempt in the
- * config, because the shadcn CLI manages it.
+ * KpiCard, …) are fine.
  */
 const PASS_THROUGH = /^(\$lib\/components\/ui\/|bits-ui$)/;
 

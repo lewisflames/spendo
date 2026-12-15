@@ -85,9 +85,8 @@ export default defineConfig(
     rules: { 'no-restricted-imports': restrictedImports(BINDINGS_ONLY_IN_TAURI_TS) }
   },
   {
-    // Hints use the tooltip attachment; the CLI-managed ui/ components are exempt.
+    // Hints use the tooltip attachment.
     files: ['**/*.svelte'],
-    ignores: ['src/lib/components/ui/**'],
     rules: { 'spendo/no-native-title': 'error' }
   },
   {
