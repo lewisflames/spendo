@@ -7,10 +7,8 @@
   import { dbBootstrapping, dbSession, activeBookPath } from '$lib/stores/db.svelte';
   import { fetchPortfolioData, fetchAllocationTargets } from '$lib/tauri';
   import {
-    signColor,
     sessionCurrency,
     formatSessionCurrency,
-    formatSignedCurrency,
     fmtPct,
     formatAllocPct,
     formatDate,
@@ -216,16 +214,13 @@
                 <TrendingUp aria-hidden="true" class="size-4 text-muted-foreground" />
               {/snippet}
             </KpiCard>
-            <KpiCard title="Total return" valueClass={signColor(d.totalReturn)}>
+            <KpiCard title="Total return" tone="result" result={d.totalReturn}>
               {#snippet icon()}
                 {#if d.totalReturn >= 0}
                   <TrendingUp aria-hidden="true" class="size-4 text-success" />
                 {:else}
                   <TrendingDown aria-hidden="true" class="size-4 text-destructive" />
                 {/if}
-              {/snippet}
-              {#snippet value()}
-                {formatSignedCurrency(d.totalReturn, currency)}
               {/snippet}
             </KpiCard>
             <KpiCard
@@ -238,10 +233,7 @@
                 <HandCoins aria-hidden="true" class="size-4 text-muted-foreground" />
               {/snippet}
             </KpiCard>
-            <KpiCard
-              title="XIRR"
-              valueClass={d.totalXirr !== null ? signColor(d.totalXirr) : 'text-muted-foreground'}
-            >
+            <KpiCard title="XIRR" tone="result" result={d.totalXirr} format={fmtPct}>
               {#snippet icon()}
                 {#if d.totalXirr !== null && d.totalXirr < 0}
                   <TrendingDown aria-hidden="true" class="size-4 text-destructive" />
@@ -251,9 +243,6 @@
                     class="size-4 {d.totalXirr !== null ? 'text-success' : 'text-muted-foreground'}"
                   />
                 {/if}
-              {/snippet}
-              {#snippet value()}
-                {fmtPct(d.totalXirr)}
               {/snippet}
             </KpiCard>
           </div>

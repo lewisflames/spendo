@@ -10,29 +10,41 @@ import {
   formatRelativeTime,
   parseLocalDate,
   plural,
-  signColor,
+  resultColor,
+  withSign,
   yearOf
 } from './format.svelte';
 
-describe('signColor', () => {
-  it('treats zero as non-negative', () => {
-    expect(signColor(0)).toBe('text-success');
-    expect(signColor(0, false)).toBe('text-destructive');
+describe('resultColor', () => {
+  it('leaves zero neutral, since it has no sign to show', () => {
+    expect(resultColor(0)).toBe('');
+    expect(resultColor(0, false)).toBe('');
+    expect(resultColor(-0)).toBe('');
+    expect(resultColor(Number.NaN)).toBe('');
   });
 
   it('flips with positiveGood', () => {
-    expect(signColor(5)).toBe('text-success');
-    expect(signColor(-5)).toBe('text-destructive');
-    expect(signColor(5, false)).toBe('text-destructive');
-    expect(signColor(-5, false)).toBe('text-success');
+    expect(resultColor(5)).toBe('text-success');
+    expect(resultColor(-5)).toBe('text-destructive');
+    expect(resultColor(5, false)).toBe('text-destructive');
+    expect(resultColor(-5, false)).toBe('text-success');
+  });
+});
+
+describe('withSign', () => {
+  it('adds a plus to positives only, once', () => {
+    expect(withSign('€5.00', 5)).toBe('+€5.00');
+    expect(withSign('+€5.00', 5)).toBe('+€5.00');
+    expect(withSign('-€5.00', -5)).toBe('-€5.00');
+    expect(withSign('€0.00', 0)).toBe('€0.00');
   });
 });
 
 describe('fmtPct', () => {
-  it('formats with one decimal and explicit positive sign', () => {
+  it('formats with one decimal and an explicit sign on non-zero values', () => {
     expect(fmtPct(12.345)).toBe('+12.3%');
     expect(fmtPct(-4)).toBe('-4.0%');
-    expect(fmtPct(0)).toBe('+0.0%');
+    expect(fmtPct(0)).toBe('0.0%');
   });
 
   it('renders a dash for nullish input', () => {

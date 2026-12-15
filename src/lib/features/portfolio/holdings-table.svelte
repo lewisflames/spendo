@@ -29,7 +29,8 @@
   import {
     formatCurrency,
     formatDate,
-    signColor,
+    resultColor,
+    clampZero,
     fmtPct,
     formatSignedCurrency,
     formatShares,
@@ -428,7 +429,7 @@
               {#if cols.isVisible('unrealized')}
                 <Table.Cell
                   class="py-2.5 text-right tabular-nums {h.unrealizedGain !== null
-                    ? signColor(h.unrealizedGain)
+                    ? resultColor(clampZero(h.unrealizedGain))
                     : ''}"
                 >
                   {#if h.unrealizedGain !== null}
@@ -439,7 +440,9 @@
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('realized')}
-                <Table.Cell class="py-2.5 text-right tabular-nums {signColor(h.realizedGain)}">
+                <Table.Cell
+                  class="py-2.5 text-right tabular-nums {resultColor(clampZero(h.realizedGain))}"
+                >
                   {formatSignedCurrency(h.realizedGain, currency)}
                 </Table.Cell>
               {/if}
@@ -451,7 +454,7 @@
               {#if cols.isVisible('totalReturn')}
                 <Table.Cell
                   class="py-2.5 text-right tabular-nums {h.totalReturn !== null
-                    ? signColor(h.totalReturn)
+                    ? resultColor(clampZero(h.totalReturn))
                     : ''}"
                 >
                   {#if h.totalReturn !== null}
@@ -462,14 +465,16 @@
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('gainLoss')}
-                <Table.Cell class="py-2.5 text-right tabular-nums {signColor(h.gainLoss)}">
+                <Table.Cell
+                  class="py-2.5 text-right tabular-nums {resultColor(clampZero(h.gainLoss))}"
+                >
                   {formatSignedCurrency(h.gainLoss, currency)}
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('xirr')}
                 <Table.Cell
                   class="py-2.5 text-right tabular-nums {h.xirr !== null
-                    ? signColor(h.xirr)
+                    ? resultColor(h.xirr)
                     : 'text-muted-foreground'}"
                 >
                   {fmtPct(h.xirr)}
@@ -521,21 +526,21 @@
                   {:else if col.id === 'openBasis'}
                     {fmt(totals.openBasis)}
                   {:else if col.id === 'unrealized'}
-                    <span class={signColor(totals.unrealized)}>
+                    <span class={resultColor(clampZero(totals.unrealized))}>
                       {formatSignedCurrency(totals.unrealized, currency)}
                     </span>
                   {:else if col.id === 'realized'}
-                    <span class={signColor(totals.realized)}>
+                    <span class={resultColor(clampZero(totals.realized))}>
                       {formatSignedCurrency(totals.realized, currency)}
                     </span>
                   {:else if col.id === 'dividends'}
                     {fmt(totals.dividends)}
                   {:else if col.id === 'totalReturn'}
-                    <span class={signColor(totals.totalReturn)}>
+                    <span class={resultColor(clampZero(totals.totalReturn))}>
                       {formatSignedCurrency(totals.totalReturn, currency)}
                     </span>
                   {:else if col.id === 'gainLoss'}
-                    <span class={signColor(totals.gainLoss)}>
+                    <span class={resultColor(clampZero(totals.gainLoss))}>
                       {formatSignedCurrency(totals.gainLoss, currency)}
                     </span>
                   {:else if col.id === 'xirr'}

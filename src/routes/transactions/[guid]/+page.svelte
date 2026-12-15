@@ -21,9 +21,10 @@
   import { fetchTransaction } from '$lib/tauri';
   import type { SplitDetail } from '$lib/tauri';
   import {
+    formatCurrency,
     formatDate as fmtDate,
     formatNumber,
-    formatSplitAmount,
+    formatSignedCurrency,
     sessionCurrency
   } from '$lib/utils/format.svelte';
   import { errMsg } from '$lib/utils/error';
@@ -47,6 +48,7 @@
   import { payeeListHref } from '$lib/features/payees/payee-utils';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { openAccount, openTransaction } from '$lib/utils/navigation';
+  import { tooltip } from '$lib/attachments/tooltip';
 
   let guid = $derived(page.params.guid);
 
@@ -97,6 +99,17 @@
     if (Math.abs(split.quantity) === Math.abs(quantityFromUnits(split.amount))) return null;
     const n = formatNumber(Math.abs(fromQuantity(split.quantity)));
     return split.commodity ? `${n} ${split.commodity}` : n;
+  }
+
+  /**
+   * Which column a split's amount goes in: money leaves the account it is
+   * credited from and arrives in the one it is debited to, so a purchase
+   * reads "from Credit card, to Groceries" instead of a red and a green
+   * number. A zero amount (a share-only split) follows its quantity.
+   */
+  function splitSide(split: SplitDetail): 'from' | 'to' {
+    const n = split.amount !== 0 ? split.amount : (split.quantity ?? 0);
+    return n < 0 ? 'from' : 'to';
   }
 </script>
 
@@ -176,7 +189,9 @@
         {/if}
         <div class="flex flex-col gap-0.5">
           <dt class="text-xs text-muted-foreground">Total</dt>
-          <dd><Amount units={d.totalAmount} tone /></dd>
+          <dd>
+            <Amount units={d.totalAmount} format={(n) => formatSignedCurrency(n, currency)} />
+          </dd>
         </div>
         <div class="flex flex-col gap-0.5">
           <dt class="text-xs text-muted-foreground">Reconciled</dt>
@@ -205,12 +220,18 @@
               <Table.Head class="text-muted-foreground">Account</Table.Head>
               <Table.Head class="text-muted-foreground">Memo</Table.Head>
               <Table.Head class="text-muted-foreground">Status</Table.Head>
-              <Table.Head class="text-right text-muted-foreground">Amount</Table.Head>
+              <Table.Head class="text-right text-muted-foreground">
+                <span {@attach tooltip('Credit: what leaves this account')}>From</span>
+              </Table.Head>
+              <Table.Head class="text-right text-muted-foreground">
+                <span {@attach tooltip('Debit: what goes into this account')}>To</span>
+              </Table.Head>
             </Table.Row>
           </Table.Header>
           <Table.Body>
             {#each d.splits as split (split.guid)}
               {@const qline = quantityLine(split)}
+              {@const side = splitSide(split)}
               {@const status = statusFor(split.reconcileState)}
               <NavRow onNavigate={() => openAccount(split.accountGuid)}>
                 <Table.Cell class="py-2.5 font-medium">
@@ -235,16 +256,24 @@
                 <Table.Cell class="py-2.5">
                   <Badge variant={STATUS_VARIANT[status.tone]}>{status.label}</Badge>
                 </Table.Cell>
-                <Table.Cell class="py-2.5 text-right">
-                  <Amount
-                    units={split.amount}
-                    format={(n) => formatSplitAmount(n, currency)}
-                    tone
-                  />
-                  {#if qline}
-                    <p class="text-xs text-muted-foreground tabular-nums">{qline}</p>
-                  {/if}
-                </Table.Cell>
+                {#each ['from', 'to'] as const as column (column)}
+                  <Table.Cell class="py-2.5 text-right">
+                    {#if column === side}
+                      {#if split.amount !== 0}
+                        <!-- The column carries the direction, so the amount is unsigned. -->
+                        <Amount
+                          units={split.amount}
+                          format={(n) => formatCurrency(Math.abs(n), currency)}
+                        />
+                      {:else if !qline}
+                        <Amount units={split.amount} format={(n) => formatCurrency(n, currency)} />
+                      {/if}
+                      {#if qline}
+                        <p class="text-xs text-muted-foreground tabular-nums">{qline}</p>
+                      {/if}
+                    {/if}
+                  </Table.Cell>
+                {/each}
               </NavRow>
             {/each}
           </Table.Body>

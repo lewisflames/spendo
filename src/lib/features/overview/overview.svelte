@@ -31,8 +31,7 @@
     formatNumber,
     formatSessionCurrency as fmt,
     plural,
-    sessionCurrency,
-    signColor
+    sessionCurrency
   } from '$lib/utils/format.svelte';
 
   const meta = PAGE_META.overview;
@@ -126,7 +125,6 @@
       <KpiCard
         title="Net worth"
         value={summary ? fmt(clampZero(summary.netWorth)) : undefined}
-        valueClass={summary ? signColor(summary.netWorth) : ''}
         loading={!summary}
         href={resolve('/reports/balance-sheet')}
         linkLabel="Net worth, open the balance sheet"
@@ -159,8 +157,8 @@
       </KpiCard>
       <KpiCard
         title="Net this month"
-        value={month.data ? fmt(clampZero(fromUnits(month.data.netIncome))) : undefined}
-        valueClass={month.data ? signColor(month.data.netIncome) : ''}
+        tone="result"
+        result={month.data ? fromUnits(month.data.netIncome) : null}
         loading={monthLoading}
         href={pnlMonthHref}
         linkLabel="Net this month, open cash flow"

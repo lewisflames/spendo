@@ -73,7 +73,7 @@
               </a>
             </Table.Cell>
             <Table.Cell class="py-2.5 text-right">
-              <Amount value={d.amount} tone />
+              <Amount value={d.amount} />
             </Table.Cell>
           </NavRow>
         {/each}

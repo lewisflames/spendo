@@ -2,12 +2,11 @@
   import KpiCard from '$lib/components/shared/kpi-card.svelte';
   import {
     formatSessionCurrency as fmt,
-    formatSignedCurrency,
-    clampZero,
-    signColor
+    formatCurrency,
+    clampZero
   } from '$lib/utils/format.svelte';
   import type { BudgetYearSummary } from '$lib/tauri';
-  import { fromUnits, subUnits, type Units } from '$lib/utils/units';
+  import { fromUnits, type Units } from '$lib/utils/units';
 
   let {
     summary,
@@ -28,17 +27,15 @@
   <KpiCard title="Annual target" value={fmt(clampZero(fromUnits(annualTarget)))} />
   <KpiCard
     title="Carry-in (Jan 1)"
-    value={formatSignedCurrency(clampZero(carry), currency)}
-    valueClass={signColor(clampZero(carry))}
+    tone="result"
+    result={carry}
+    format={(n) => formatCurrency(n, currency)}
   />
-  <KpiCard
-    title="Spent (YTD)"
-    value={fmt(clampZero(fromUnits(summary.actualAmount)))}
-    valueClass={signColor(subUnits(summary.effectiveTotal, summary.actualAmount))}
-  />
+  <KpiCard title="Spent (YTD)" value={fmt(clampZero(fromUnits(summary.actualAmount)))} />
   <KpiCard
     title="Remaining"
-    value={formatSignedCurrency(clampZero(remaining), currency)}
-    valueClass={signColor(clampZero(remaining))}
+    tone="result"
+    result={remaining}
+    format={(n) => formatCurrency(n, currency)}
   />
 </div>

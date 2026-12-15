@@ -8,9 +8,7 @@
   import {
     sessionCurrency,
     formatSessionCurrency,
-    formatSignedCurrency,
     clampZero,
-    signColor,
     plural
   } from '$lib/utils/format.svelte';
   import { fetchBudgetVsActual, fetchAccounts, fetchBudgetDateRange } from '$lib/tauri';
@@ -186,11 +184,7 @@
             <TrendingDown aria-hidden="true" class="size-4 text-muted-foreground" />
           {/snippet}
         </KpiCard>
-        <KpiCard
-          title="Remaining"
-          value={formatSignedCurrency(clampZero(totalRemaining), currency)}
-          valueClass={signColor(clampZero(totalRemaining))}
-        >
+        <KpiCard title="Remaining" tone="result" result={totalRemaining}>
           {#snippet icon()}
             <PiggyBank aria-hidden="true" class="size-4 text-muted-foreground" />
           {/snippet}

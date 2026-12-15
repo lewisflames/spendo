@@ -40,7 +40,7 @@
   import FilteredEmptyState from '$lib/components/shared/filtered-empty-state.svelte';
   import EmptyValue from '$lib/components/shared/empty-value.svelte';
   import AccountLabel from '$lib/features/accounts/account-label.svelte';
-  import { formatCurrency, formatSignedCurrency, signColor } from '$lib/utils/format.svelte';
+  import { formatCurrency, formatSignedCurrency, resultColor } from '$lib/utils/format.svelte';
   import NavRow from '$lib/components/shared/nav-row.svelte';
   import { openBudget } from '$lib/utils/navigation';
   import { PiggyBank, Plus } from '@lucide/svelte';
@@ -48,7 +48,7 @@
   import type { BudgetActualRow } from '$lib/tauri';
   import type { ColumnVisibility } from '$lib/hooks/use-column-visibility.svelte';
   import PacingBar from './pacing-bar.svelte';
-  import { budgetTotals, monthlyBudget } from './budget-utils';
+  import { budgetTotals, monthlyBudget, paceColor } from './budget-utils';
   import { fromUnits, type Units } from '$lib/utils/units';
 
   let {
@@ -165,7 +165,7 @@
           {/if}
           {#if cols.isVisible('carryIn')}
             <Table.Cell
-              class={cn('py-2.5 text-right tabular-nums', signColor(item.rolloverBalance))}
+              class={cn('py-2.5 text-right tabular-nums', resultColor(item.rolloverBalance))}
             >
               {fmtSigned(item.rolloverBalance)}
             </Table.Cell>
@@ -188,7 +188,7 @@
             <Table.Cell
               class={cn(
                 'py-2.5 text-right tabular-nums',
-                item.elapsedMonths > 0 && signColor(item.delta)
+                item.elapsedMonths > 0 && paceColor(item.delta)
               )}
             >
               {#if item.elapsedMonths > 0}
@@ -214,7 +214,7 @@
             </Table.Cell>
           {/if}
           {#if cols.isVisible('remaining')}
-            <Table.Cell class={cn('py-2.5 text-right tabular-nums', signColor(item.remaining))}>
+            <Table.Cell class={cn('py-2.5 text-right tabular-nums', resultColor(item.remaining))}>
               {fmtSigned(item.remaining)}
             </Table.Cell>
           {/if}
@@ -236,7 +236,7 @@
         {/if}
         {#if cols.isVisible('carryIn')}
           <Table.Cell
-            class={cn('py-2.5 text-right tabular-nums', signColor(totals.rolloverBalance))}
+            class={cn('py-2.5 text-right tabular-nums', resultColor(totals.rolloverBalance))}
           >
             {fmtSigned(totals.rolloverBalance)}
           </Table.Cell>
@@ -259,7 +259,7 @@
           <Table.Cell
             class={cn(
               'py-2.5 text-right tabular-nums',
-              totals.elapsedMonths > 0 && signColor(totals.delta)
+              totals.elapsedMonths > 0 && paceColor(totals.delta)
             )}
           >
             {#if totals.elapsedMonths > 0}
@@ -285,7 +285,7 @@
           </Table.Cell>
         {/if}
         {#if cols.isVisible('remaining')}
-          <Table.Cell class={cn('py-2.5 text-right tabular-nums', signColor(totals.remaining))}>
+          <Table.Cell class={cn('py-2.5 text-right tabular-nums', resultColor(totals.remaining))}>
             {fmtSigned(totals.remaining)}
           </Table.Cell>
         {/if}

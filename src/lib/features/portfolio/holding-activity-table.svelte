@@ -29,7 +29,7 @@
   import { appSettings } from '$lib/stores/settings.svelte';
   import type { ColumnVisibility } from '$lib/hooks/use-column-visibility.svelte';
   import {
-    signColor,
+    withSign,
     formatSignedCurrency,
     formatCurrency,
     formatDate,
@@ -166,8 +166,9 @@
               </Table.Cell>
             {/if}
             {#if cols.isVisible('shares')}
-              <Table.Cell class="py-2.5 text-right tabular-nums {signColor(t.sharesDelta)}">
-                {t.sharesDelta >= 0 ? '+' : ''}{formatShares(Math.abs(t.sharesDelta))}
+              <!-- A buy or sell is a flow, not a result: signed, never toned. -->
+              <Table.Cell class="py-2.5 text-right tabular-nums">
+                {withSign(formatShares(t.sharesDelta), t.sharesDelta)}
               </Table.Cell>
             {/if}
             {#if cols.isVisible('price')}
@@ -181,7 +182,7 @@
               </Table.Cell>
             {/if}
             {#if cols.isVisible('value')}
-              <Table.Cell class="py-2.5 text-right tabular-nums {signColor(t.valueDelta)}">
+              <Table.Cell class="py-2.5 text-right tabular-nums">
                 {formatSignedCurrency(t.valueDelta, currency)}
               </Table.Cell>
             {/if}

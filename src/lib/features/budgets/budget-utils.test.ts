@@ -9,7 +9,8 @@ import {
   budgetTotals,
   budgetYearBounds,
   clampYear,
-  flattenExpenseAccounts
+  flattenExpenseAccounts,
+  paceColor
 } from './budget-utils';
 
 function node(partial: Partial<AccountNode> & { guid: string }): AccountNode {
@@ -204,5 +205,13 @@ describe('budgetTotals', () => {
       pacingPercentage: 0,
       elapsedMonths: 0
     });
+  });
+});
+
+describe('paceColor', () => {
+  it('warns only when spending is ahead of pace, never in the red of over budget', () => {
+    expect(paceColor(u(-10))).toBe('text-warning-text');
+    expect(paceColor(ZERO_UNITS)).toBe('');
+    expect(paceColor(u(10))).toBe('');
   });
 });

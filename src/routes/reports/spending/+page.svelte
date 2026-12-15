@@ -9,7 +9,7 @@
     formatDateRange,
     formatSessionCurrency as fmt,
     formatSignedSessionCurrency,
-    signColor
+    resultColor
   } from '$lib/utils/format.svelte';
   import { CalendarRange, ChartColumnStacked, History, Percent, Wallet } from '@lucide/svelte';
   import PageHeader from '$lib/components/layout/page-header.svelte';
@@ -178,7 +178,7 @@
               {#if report.changePct === null || report.changePct === 0}
                 <span class="text-muted-foreground">{EMPTY_DASH}</span>
               {:else}
-                <span class={signColor(report.changePct, false)}>{fmtPct(report.changePct)}</span>
+                <span class={resultColor(report.changePct, false)}>{fmtPct(report.changePct)}</span>
                 <span class="block text-xs font-normal text-muted-foreground"
                   >{formatSignedSessionCurrency(variance ?? 0)} vs previous</span
                 >

@@ -96,7 +96,7 @@
                 </Table.Cell>
                 {@render descriptionCell(line.description)}
                 <Table.Cell class="py-2 text-right">
-                  <Amount units={line.amount} format={fmt} tone />
+                  <Amount units={line.amount} format={fmt} />
                 </Table.Cell>
                 <Table.Cell class="w-24 py-2 text-right">
                   <Button
@@ -140,7 +140,7 @@
                   </a>
                 </Table.Cell>
                 <Table.Cell class="py-2 text-right">
-                  <Amount units={row.amount} format={fmt} tone />
+                  <Amount units={row.amount} format={fmt} />
                 </Table.Cell>
               </Table.Row>
             {/each}
@@ -181,7 +181,7 @@
                   {@render descriptionCell(pair.line.description)}
                   {@render descriptionCell(pair.candidate.description)}
                   <Table.Cell class="py-2 text-right">
-                    <Amount units={pair.line.amount} format={fmt} tone />
+                    <Amount units={pair.line.amount} format={fmt} />
                   </Table.Cell>
                 </Table.Row>
               {/each}

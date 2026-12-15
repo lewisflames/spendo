@@ -2,13 +2,35 @@
   import * as Card from '$lib/components/ui/card';
   import { Skeleton } from '$lib/components/ui/skeleton';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
+  import { cn } from '$lib/utils';
+  import {
+    clampZero,
+    EMPTY_DASH,
+    formatSessionCurrency,
+    resultColor,
+    withSign
+  } from '$lib/utils/format.svelte';
   import type { Snippet } from 'svelte';
+
+  /**
+   * What the number means, which decides its colour (never a free-form class):
+   * - `neutral`: balances, totals, income, spending. Shows `value` uncoloured.
+   * - `result`: net income, a gain or loss, a variance. Shows `result` through
+   *   `format`, signed and tinted by its sign (zero neutral, `null` a muted dash).
+   * - `status`: a difference that should settle at zero (reconcile). Shows
+   *   `value`, success when `settled`, a warning when not, uncoloured when `null`.
+   */
+  type KpiTone = 'neutral' | 'result' | 'status';
 
   let {
     icon,
     title = '',
     value,
-    valueClass = '',
+    tone = 'neutral',
+    result,
+    format = formatSessionCurrency,
+    positiveGood = true,
+    settled = null,
     loading = false,
     href,
     linkLabel
@@ -16,13 +38,42 @@
     icon?: Snippet;
     title?: string;
     value?: string | Snippet;
-    valueClass?: string;
+    tone?: KpiTone;
+    /** The signed number of a `result` card; `null` when there is none to show. */
+    result?: number | null;
+    /** Formats `result`; the sign is added for positives. Defaults to the session currency. */
+    format?: (n: number) => string;
+    /** For `result`: false when a positive number is bad (more spending). */
+    positiveGood?: boolean;
+    /** For `status`: whether the difference settled at zero; `null` when unknown. */
+    settled?: boolean | null;
     loading?: boolean;
     /** Makes the whole card a link to the page behind the number. */
     href?: string;
     /** Accessible name for the card link; defaults to `title`. */
     linkLabel?: string;
   } = $props();
+
+  let resultValue = $derived(
+    tone === 'result' && result !== null && result !== undefined ? clampZero(result) : null
+  );
+
+  let toneClass = $derived.by(() => {
+    if (tone === 'result') {
+      return resultValue === null
+        ? 'text-muted-foreground'
+        : resultColor(resultValue, positiveGood);
+    }
+    if (tone === 'status' && settled !== null) {
+      return settled ? 'text-success' : 'text-warning-text';
+    }
+    return '';
+  });
+
+  let shown = $derived.by((): string | Snippet | undefined => {
+    if (tone !== 'result') return value;
+    return resultValue === null ? EMPTY_DASH : withSign(format(resultValue), resultValue);
+  });
 </script>
 
 <Card.Root class={href ? 'relative transition-colors hover:bg-muted/50' : undefined}>
@@ -55,14 +106,14 @@
         <Card.Title>{title}</Card.Title>
       </Card.Header>
     {/if}
-    {#if value !== undefined}
+    {#if shown !== undefined}
       <Card.Content>
-        {#if typeof value === 'function'}
-          <div class="text-2xl font-bold tracking-tight tabular-nums {valueClass}">
-            {@render value()}
+        {#if typeof shown === 'function'}
+          <div class={cn('text-2xl font-bold tracking-tight tabular-nums', toneClass)}>
+            {@render shown()}
           </div>
         {:else}
-          <p class="text-2xl font-bold tracking-tight tabular-nums {valueClass}">{value}</p>
+          <p class={cn('text-2xl font-bold tracking-tight tabular-nums', toneClass)}>{shown}</p>
         {/if}
       </Card.Content>
     {/if}
