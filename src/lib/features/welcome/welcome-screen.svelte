@@ -21,7 +21,7 @@
   const FEATURES = [
     {
       icon: ChartLine,
-      title: 'Spending, P&L and tax reports',
+      title: 'Spending, cash flow and tax reports',
       detail: 'Monthly totals with month-end FX'
     },
     {

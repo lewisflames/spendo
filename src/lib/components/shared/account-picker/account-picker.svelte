@@ -9,6 +9,7 @@
   import { cn } from '$lib/utils.js';
   import type { PickerAccount } from '$lib/features/accounts/account-picker-utils';
   import AccountLabel from '$lib/features/accounts/account-label.svelte';
+  import { accountTypeLabel } from '$lib/features/accounts/account-types';
 
   let {
     value = $bindable(''),
@@ -104,7 +105,7 @@
             variant="outline"
             class="ml-2 hidden shrink-0 text-[10px] leading-none sm:inline-flex"
           >
-            {selected.accountType}
+            {accountTypeLabel(selected.accountType)}
           </Badge>
         {/if}
         <ChevronsUpDown aria-hidden="true" class="ml-2 size-4 shrink-0 opacity-50" />
@@ -143,7 +144,7 @@
                 opt.display,
                 opt.description ?? '',
                 opt.code ?? '',
-                opt.accountType,
+                accountTypeLabel(opt.accountType),
                 opt.commodity ?? ''
               ]}
               onSelect={() => select(opt.guid)}
@@ -166,7 +167,7 @@
                 {/if}
               </span>
               <Badge variant="outline" class="shrink-0 text-[10px] leading-none">
-                {opt.accountType}
+                {accountTypeLabel(opt.accountType)}
               </Badge>
             </Command.Item>
           {/each}

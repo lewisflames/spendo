@@ -18,6 +18,7 @@
   import { dbSession } from '$lib/stores/db.svelte';
   import CommodityBadge from '$lib/features/accounts/commodity-badge.svelte';
   import AccountLabel from '$lib/features/accounts/account-label.svelte';
+  import { accountTypeLabel } from '$lib/features/accounts/account-types';
   import { fromUnits } from '$lib/utils/units';
   import { statusFor } from '$lib/utils/reconcile';
   import { STATUS_VARIANT } from '$lib/utils/status';
@@ -63,7 +64,7 @@
           </a>
         </Table.Cell>
         <Table.Cell class="hidden py-2.5 text-sm text-muted-foreground @xl:table-cell">
-          {row.accountType}
+          {accountTypeLabel(row.accountType)}
         </Table.Cell>
         <Table.Cell class="py-2.5 text-right text-sm tabular-nums">
           {#if row.stats.unreconciledCount > 0}

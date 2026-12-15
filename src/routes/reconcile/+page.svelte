@@ -21,6 +21,7 @@
   import ReconcileAccountTable from '$lib/features/reconcile/reconcile-account-table.svelte';
   import { flattenReconcilableAccounts } from '$lib/features/reconcile/reconcile-accounts';
   import { openAccountDialog } from '$lib/features/accounts/account-dialog-state.svelte';
+  import { accountTypeLabel } from '$lib/features/accounts/account-types';
 
   const meta = PAGE_META.reconcile;
 
@@ -56,7 +57,7 @@
     return rows.filter(
       (r) =>
         r.label.toLowerCase().includes(q) ||
-        r.accountType.toLowerCase().includes(q) ||
+        accountTypeLabel(r.accountType).toLowerCase().includes(q) ||
         (r.code?.toLowerCase().includes(q) ?? false)
     );
   });

@@ -19,7 +19,7 @@
   } from '$lib/tauri';
   import { errMsg } from '$lib/utils/error';
   import { sessionCurrency } from '$lib/utils/format.svelte';
-  import { ACCOUNT_TYPES } from './account-types';
+  import { ACCOUNT_TYPES, accountTypeLabel } from './account-types';
   import { flattenAccountsForPicker, subtreeGuids } from './account-picker-utils';
 
   export interface AccountInitial {
@@ -84,6 +84,7 @@
     flattenAccountsForPicker(accountsData?.trees, { excludeGuids: excludedGuids })
   );
 
+  const typeItems = ACCOUNT_TYPES.map((t) => ({ value: t, label: accountTypeLabel(t) }));
   let currencyItems = $derived([
     { value: '', label: 'None' },
     ...currencies.map((c) => ({ value: c.guid, label: c.mnemonic }))
@@ -266,7 +267,7 @@
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div class="flex flex-col gap-1.5">
           <label for="acct-type" class="text-sm font-medium">Type</label>
-          <Select.Root type="single" bind:value={accountType}>
+          <Select.Root type="single" bind:value={accountType} items={typeItems}>
             <Select.Trigger
               id="acct-type"
               class="w-full"
@@ -277,7 +278,9 @@
             </Select.Trigger>
             <Select.Content>
               {#each ACCOUNT_TYPES as t (t)}
-                <Select.Item value={t} label={t}>{t}</Select.Item>
+                <Select.Item value={t} label={accountTypeLabel(t)}
+                  >{accountTypeLabel(t)}</Select.Item
+                >
               {/each}
             </Select.Content>
           </Select.Root>
