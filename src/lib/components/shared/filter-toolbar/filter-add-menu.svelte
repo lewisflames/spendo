@@ -4,11 +4,29 @@
   import { ChevronLeft, ChevronRight, ListFilter } from '@lucide/svelte';
   import type { ToolbarFilter } from './types';
 
-  let { filters }: { filters: ToolbarFilter[] } = $props();
+  let {
+    filters,
+    onPick
+  }: {
+    filters: ToolbarFilter[];
+    /** After a pick, with the filter's key (its chip takes focus from here). */
+    onPick: (key: string) => void;
+  } = $props();
 
   let open = $state(false);
+  let picked = false;
   let chosenKey = $state<string | null>(null);
   let chosen = $derived(filters.find((f) => f.key === chosenKey) ?? null);
+
+  // Plain function, not a closure over `chosen`: snippet arguments are read
+  // lazily, and a pick turns the filter on, which drops it from `filters`.
+  function done() {
+    if (chosenKey === null) return;
+    const key = chosenKey;
+    picked = true;
+    open = false;
+    onPick(key);
+  }
 
   // Every open starts at the list of kinds.
   $effect(() => {
@@ -26,7 +44,15 @@
       </Button>
     {/snippet}
   </Popover.Trigger>
-  <Popover.Content class="w-64 p-0" align="start">
+  <Popover.Content
+    class="w-64 p-0"
+    align="start"
+    onCloseAutoFocus={(e) => {
+      // The new chip has focus; don't pull it back to Filter.
+      if (picked) e.preventDefault();
+      picked = false;
+    }}
+  >
     {#if chosen?.picker}
       <div class="flex items-center gap-1 border-b p-1">
         <Button
@@ -39,7 +65,7 @@
         </Button>
         <span class="text-sm font-medium">{chosen.label}</span>
       </div>
-      {@render chosen.picker(() => (open = false))}
+      {@render chosen.picker(done)}
     {:else}
       <div class="flex flex-col p-1" role="group" aria-label="Filter by">
         {#each filters as f (f.key)}

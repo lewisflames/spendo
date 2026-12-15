@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { tick, type Snippet } from 'svelte';
   import FilterBar from '$lib/components/shared/filter-bar.svelte';
   import { Button } from '$lib/components/ui/button';
   import { X } from '@lucide/svelte';
@@ -51,6 +51,15 @@
   let offeredFilters = $derived(filters.filter((f) => f.value === null && f.picker));
   let hasFilters = $derived(!!(search || dateFrom || dateTo || activeFilters.length > 0));
 
+  const chipId = (key: string) => `${idPrefix}-filter-${key}`;
+
+  // The Filter menu (and its trigger, once nothing is left to offer) goes
+  // away on a pick: focus moves to the chip that took its place.
+  async function focusChip(key: string) {
+    await tick();
+    document.getElementById(chipId(key))?.focus();
+  }
+
   function clearAll() {
     search = '';
     if (hasDates) {
@@ -75,10 +84,10 @@
     <DateRangeFilter bind:from={dateFrom} bind:to={dateTo} {idPrefix} />
   {/if}
   {#each activeFilters as filter (filter.key)}
-    <FilterChip {filter} />
+    <FilterChip {filter} id={chipId(filter.key)} />
   {/each}
   {#if offeredFilters.length > 0}
-    <FilterAddMenu filters={offeredFilters} />
+    <FilterAddMenu filters={offeredFilters} onPick={focusChip} />
   {/if}
   {#if hasFilters}
     <!-- "Clear" alone saves a row when every filter is on; the name says what. -->
