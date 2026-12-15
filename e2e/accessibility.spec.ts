@@ -323,17 +323,30 @@ const ROUTES: Record<string, Visit[]> = {
       mocks: { fetch_transactions: transactionsFor(25) },
       views: [
         {
-          name: 'date picker',
+          name: 'date range',
           open: async (page) => {
-            await page.locator('#txn-from').click();
+            await page.locator('#txn-dates').click();
             return page.locator('[data-slot="popover-content"]');
+          }
+        },
+        {
+          name: 'custom date picker',
+          open: async (page) => {
+            await page.locator('#txn-dates').click();
+            await page.locator('#txn-from').click();
+            // The calendar's own popover, portalled beside the range's.
+            return page.locator('[data-slot="popover-content"]:has([data-bits-day])');
           }
         },
         {
           name: 'tag filter',
           open: async (page) => {
-            await page.getByText('Any tag').click();
-            return page.getByRole('listbox');
+            // Escape closed only the custom date picker, not the range around it.
+            await page.keyboard.press('Escape');
+            await expect(page.locator('[data-slot="popover-content"]')).toHaveCount(0);
+            await page.getByRole('button', { name: 'Filter', exact: true }).click();
+            await page.getByRole('button', { name: 'Tag' }).click();
+            return page.locator('[data-slot="popover-content"]');
           }
         },
         {

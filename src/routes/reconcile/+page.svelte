@@ -12,9 +12,7 @@
   import EmptyState from '$lib/components/shared/empty-state.svelte';
   import FilteredEmptyState from '$lib/components/shared/filtered-empty-state.svelte';
   import { Button } from '$lib/components/ui/button';
-  import { SearchInput } from '$lib/components/shared/search-input';
-  import FilterBar from '$lib/components/shared/filter-bar.svelte';
-  import FilterClearButton from '$lib/components/shared/filter-clear-button.svelte';
+  import { FilterToolbar } from '$lib/components/shared/filter-toolbar';
   import { useDebouncedSearch } from '$lib/hooks/use-debounced-search.svelte';
   import { useUrlParams, debouncedSearchParam } from '$lib/hooks/use-url-params.svelte';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
@@ -83,23 +81,14 @@
   <div class="page-stack">
     <PageHeader title={meta.title} {description}></PageHeader>
 
-    <FilterBar>
-      <SearchInput
-        id="reconcile-account-search"
-        label="Search accounts"
-        placeholder="Search accounts…"
-        bind:value={searchInput}
-        class="grow basis-48"
-      />
-      {#if search.value}
-        <FilterClearButton
-          onclick={() => {
-            searchInput = '';
-            search.set('');
-          }}
-        />
-      {/if}
-    </FilterBar>
+    <FilterToolbar
+      label="Filter accounts"
+      idPrefix="reconcile-account"
+      searchLabel="Search accounts"
+      searchPlaceholder="Search accounts…"
+      bind:search={searchInput}
+      onClear={() => search.set('')}
+    />
 
     {#if (res.loading || dbBootstrapping.value) && !res.data}
       <PageSkeleton variant="reconcile" />

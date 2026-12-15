@@ -10,7 +10,7 @@
   import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
   import { untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
-  import { CalendarDays, CircleCheck, FileUp, Undo2, X } from '@lucide/svelte';
+  import { CalendarDays, CircleCheck, FileUp, Undo2 } from '@lucide/svelte';
   import { toast } from '$lib/components/ui/sonner';
   import { Button } from '$lib/components/ui/button';
   import { dbSession, dbBootstrapping } from '$lib/stores/db.svelte';
@@ -39,9 +39,7 @@
   import EmptyState from '$lib/components/shared/empty-state.svelte';
   import FilteredEmptyState from '$lib/components/shared/filtered-empty-state.svelte';
   import PageSkeleton from '$lib/components/shared/page-skeleton.svelte';
-  import { SearchInput } from '$lib/components/shared/search-input';
-  import FilterBar from '$lib/components/shared/filter-bar.svelte';
-  import FilterClearButton from '$lib/components/shared/filter-clear-button.svelte';
+  import { FilterToolbar } from '$lib/components/shared/filter-toolbar';
   import { useDebouncedSearch } from '$lib/hooks/use-debounced-search.svelte';
   import { useUrlParams, dateParam, debouncedSearchParam } from '$lib/hooks/use-url-params.svelte';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
@@ -672,33 +670,25 @@
         {/if}
 
         <div class="flex flex-col gap-4">
-          <FilterBar>
-            <SearchInput
-              id="reconcile-search"
-              label="Search description, number, memo or amount"
-              placeholder="Search description, number, memo or amount…"
-              bind:value={searchInput}
-              class="grow basis-48"
-            />
-            {#if amountFilter !== null}
-              <Button
-                variant="outline"
-                {@attach tooltip('Clear the amount filter')}
-                onclick={() => (amountFilter = null)}
-              >
-                Amount = {formatSignedCurrency(fromUnits(amountFilter), currency)}
-                <X aria-hidden="true" class="size-3.5" />
-              </Button>
-            {/if}
-            {#if search.value}
-              <FilterClearButton
-                onclick={() => {
-                  searchInput = '';
-                  search.set('');
-                }}
-              />
-            {/if}
-          </FilterBar>
+          <FilterToolbar
+            label="Filter transactions"
+            idPrefix="reconcile"
+            searchLabel="Search description, number, memo or amount"
+            searchPlaceholder="Search description, number, memo or amount…"
+            bind:search={searchInput}
+            filters={[
+              {
+                key: 'amount',
+                label: 'Amount',
+                value:
+                  amountFilter === null
+                    ? null
+                    : formatSignedCurrency(fromUnits(amountFilter), currency),
+                clear: () => (amountFilter = null)
+              }
+            ]}
+            onClear={() => search.set('')}
+          />
 
           {#if hiddenCount > 0}
             <p class="text-sm text-muted-foreground">

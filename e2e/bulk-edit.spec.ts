@@ -276,8 +276,10 @@ test('tags show on rows, filter the list and bulk tagging sends the name', async
 
 test('the tag filter narrows the list request', async ({ page }) => {
   await openLedger(page);
-  await page.getByLabel('Tag').click();
+  await page.getByRole('button', { name: 'Filter', exact: true }).click();
+  await page.getByRole('button', { name: 'Tag' }).click();
   await page.getByRole('option', { name: 'Summer trip' }).click();
+  await expect(page.getByRole('button', { name: 'Tag: Summer trip' })).toBeVisible();
   await expect(page).toHaveURL(/tag=g-trip/);
   const lastList = await page.evaluate(
     () =>
