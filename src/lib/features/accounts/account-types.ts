@@ -35,6 +35,33 @@ export const ACCOUNT_TYPES = [
   'TRADING'
 ];
 
+const TYPE_LABEL: Record<string, string> = {
+  ASSET: 'Asset',
+  BANK: 'Bank',
+  CASH: 'Cash',
+  STOCK: 'Stock',
+  MUTUAL: 'Mutual fund',
+  FUND: 'Fund',
+  CURRENCY: 'Currency',
+  RECEIVABLE: 'Receivable',
+  LIABILITY: 'Liability',
+  CREDIT: 'Credit card',
+  PAYABLE: 'Payable',
+  INCOME: 'Income',
+  EXPENSE: 'Expense',
+  EQUITY: 'Equity',
+  TRADING: 'Trading'
+};
+
+/** User-facing name of an account type: the only way a type reaches the UI
+ * (an unknown one, like `ROOT`, comes out in sentence case, never raw). */
+export function accountTypeLabel(accountType: string): string {
+  const known = TYPE_LABEL[accountType];
+  if (known) return known;
+  const lower = accountType.toLowerCase().replaceAll('_', ' ');
+  return lower.charAt(0).toUpperCase() + lower.slice(1);
+}
+
 /** Types whose balances read negated (mirrors `utils::CREDIT_NORMAL`): the
  * account register shows their splits with the sign flipped. */
 export const CREDIT_NORMAL_TYPES: ReadonlySet<string> = new Set([

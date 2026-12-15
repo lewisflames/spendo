@@ -128,3 +128,5 @@ The README and the site show `docs/screenshots/<page>-<light|dark>.png` (site al
 - `guid: string` = stable entity id (accounts, transactions, commodities). `id: number` is only the autoincrement config row key (`import_rules.id`).
 - `commodity` = DB row (security/currency), `holding` = aggregated position for one commodity, `symbol` = Yahoo ticker override, `mnemonic` = display code. Route `portfolio/[holding]` holds a `commodityGuid`.
 - IPC args are single `camelCase` keys in TS mapping to `snake_case` in Rust via `#[tauri::command]`; prefer one `Input` struct with `rename_all = "camelCase"` for new commands.
+- Account types reach the UI only through `accountTypeLabel()` (`$lib/features/accounts/account-types.ts`): Asset, Bank, Cash, Stock, Mutual fund, Fund, Currency, Receivable, Liability, Credit card, Payable, Income, Expense, Equity, Trading. The raw enum (`BANK`) stays in data, IPC and CSV files.
+- The income and expense report is "Cash flow" in every piece of copy (never "P&L"); code, routes and settings keep `pnl`. Its current-minus-previous amount is "Difference", its percentage "Change".

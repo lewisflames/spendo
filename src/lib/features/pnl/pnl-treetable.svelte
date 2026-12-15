@@ -217,7 +217,7 @@
             </span>
           </Table.Head>
           <Table.Head class="text-right whitespace-nowrap text-muted-foreground"
-            >Variance</Table.Head
+            >Difference</Table.Head
           >
           <Table.Head class="text-right whitespace-nowrap text-muted-foreground">Change</Table.Head>
         </Table.Row>

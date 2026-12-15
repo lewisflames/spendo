@@ -62,7 +62,7 @@
   <Card.Content class="flex flex-col gap-4">
     <SettingSelectRow
       label="Fiscal year starts"
-      description="Sets what This-year means in P&amp;L; more grouping options are next"
+      description="Sets what This-year means in Cash flow; more grouping options are next"
       labelFor="setting-fy-start"
     >
       {#if dbSession.value}
@@ -91,7 +91,7 @@
       {/if}
     </SettingSelectRow>
     <SettingSelectRow
-      label="Default P&amp;L period"
+      label="Default cash flow period"
       description="Where Cash flow starts when the link has no dates"
       labelFor="setting-pnl-period"
     >

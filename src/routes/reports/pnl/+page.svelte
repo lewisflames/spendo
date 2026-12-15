@@ -133,7 +133,7 @@
           {/snippet}
         </KpiCard>
         <KpiCard
-          title="Variance"
+          title="Difference"
           value={pnlData && netVariance !== null
             ? isZeroVariance
               ? EMPTY_DASH

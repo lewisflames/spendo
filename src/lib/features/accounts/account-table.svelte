@@ -10,6 +10,7 @@
   import type { AccountNode, ChildAccountInfo } from '$lib/tauri';
   import CommodityBadge from './commodity-badge.svelte';
   import AccountLabel from './account-label.svelte';
+  import { accountTypeLabel } from './account-types';
 
   type Row = Pick<
     AccountNode,
@@ -60,7 +61,7 @@
         </Table.Cell>
         {#if showType}
           <Table.Cell class="py-2.5 text-sm text-muted-foreground">
-            {node.accountType}
+            {accountTypeLabel(node.accountType)}
           </Table.Cell>
         {/if}
         <Table.Cell class="py-2.5 text-right text-sm text-muted-foreground tabular-nums">

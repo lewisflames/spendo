@@ -375,7 +375,7 @@ export class App {
       .poll(() => this.textOf(this.field(label)), {
         message: `waiting for the ${label} picker to show ${account}`
       })
-      // The trigger adds the account's type: `Bank  BANK`.
+      // The trigger adds the account's type: `Bank  Bank`.
       .toMatch(new RegExp(`^${escapeRegExp(account)}(\\s|$)`));
   }
 

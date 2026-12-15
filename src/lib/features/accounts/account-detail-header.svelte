@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte';
   import PageHeader, { type Breadcrumb } from '$lib/components/layout/page-header.svelte';
   import { plural } from '$lib/utils/format.svelte';
+  import { accountTypeLabel } from './account-types';
   import type { AccountDetailInfo, AccountSummary } from '$lib/tauri';
 
   let {
@@ -24,7 +25,7 @@
     {/if}
     {#if account.code}{account.code} ·
     {/if}
-    {account.accountType}
+    {accountTypeLabel(account.accountType)}
     {#if account.placeholder}· Placeholder{/if}
     {#if account.descendantsCount > 0}
       · {plural(account.descendantsCount, 'sub-account')}

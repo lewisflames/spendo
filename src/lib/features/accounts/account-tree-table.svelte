@@ -13,6 +13,7 @@
   import AccountLabel from './account-label.svelte';
   import CommodityBadge from './commodity-badge.svelte';
   import { visibleAccountRows, type AccountTreeSection } from './account-tree';
+  import { accountTypeLabel } from './account-types';
 
   let {
     sections,
@@ -33,11 +34,6 @@
       .map((section) => ({ section, rows: visibleAccountRows(section.roots, expanded, query) }))
       .filter((entry) => entry.rows.length > 0)
   );
-
-  /** `BANK` → `Bank`: raw account types read as shouting in a dense table. */
-  function typeLabel(accountType: string): string {
-    return accountType.charAt(0) + accountType.slice(1).toLowerCase();
-  }
 </script>
 
 <TableShell>
@@ -90,7 +86,7 @@
             </div>
           </Table.Cell>
           <Table.Cell class="py-1.5 text-sm text-muted-foreground">
-            {typeLabel(row.node.accountType)}
+            {accountTypeLabel(row.node.accountType)}
           </Table.Cell>
           <Table.Cell class="py-1.5 text-right text-sm text-muted-foreground tabular-nums">
             {formatNumber(row.node.txCount)}

@@ -162,7 +162,7 @@
     <Dialog.Header>
       <Dialog.Title>Change base currency?</Dialog.Title>
       <Dialog.Description>
-        This converts net worth, P&amp;L and portfolio totals to {pendingCurrency ?? ''}. Past
+        This converts net worth, cash flow and portfolio totals to {pendingCurrency ?? ''}. Past
         transactions keep their original amounts; only the report currency changes.
       </Dialog.Description>
     </Dialog.Header>
