@@ -84,13 +84,14 @@
                   code={row.node.code}
                 />
                 <CommodityBadge commodity={row.node.commodity} {reportCurrency} />
-                {#if row.node.accountType !== section.category}
-                  <!-- The section heading names Asset, Income…; only a narrower type adds anything. -->
-                  <span class="ml-2 shrink-0 text-xs text-muted-foreground">
-                    {accountTypeLabel(row.node.accountType)}
-                  </span>
-                {/if}
               </a>
+              {#if row.node.accountType !== section.category}
+                <!-- The section heading names Asset, Income…; only a narrower type adds anything.
+                     Outside the link, so the link's name stays the account's. -->
+                <span class="ml-1 shrink-0 text-xs text-muted-foreground">
+                  {accountTypeLabel(row.node.accountType)}
+                </span>
+              {/if}
             </div>
           </Table.Cell>
           <Table.Cell class="py-1.5 text-right text-sm text-muted-foreground tabular-nums">
