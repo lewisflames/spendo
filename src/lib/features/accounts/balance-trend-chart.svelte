@@ -7,6 +7,7 @@
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { sessionCurrency, parseLocalDate } from '$lib/utils/format.svelte';
   import { TYPE_COLOR } from '$lib/features/accounts/account-types';
+  import type { Snippet } from 'svelte';
 
   // `accountType` arrives with the detail payload while the trend resolves on
   // its own fetch. Unknown reads as `undefined` (never omit the prop), so the
@@ -14,10 +15,13 @@
   // fallback and flashing to the type color once detail arrives.
   let {
     guid,
-    accountType
+    accountType,
+    action
   }: {
     guid: string;
     accountType: string | undefined;
+    /** Header action, e.g. the charts' collapse toggle. */
+    action?: Snippet;
   } = $props();
 
   let color = $derived(TYPE_COLOR[accountType ?? ''] ?? 'var(--color-primary)');
@@ -48,5 +52,6 @@
     getX={(d: AccountBalancePoint) => parseLocalDate(d.date)}
     series={[{ key: 'balance', label: 'Balance', color }]}
     {currency}
+    {action}
   />
 {/if}

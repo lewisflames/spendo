@@ -318,8 +318,12 @@ export const DEMO_PAGES = {
     },
     summary: {
       totalTransactions: 1214,
-      totalIncome: toUnits(224310.4),
-      totalExpenses: toUnits(220098.03)
+      // October's rows in `ledger()`.
+      monthIn: toUnits(4850),
+      monthOut: toUnits(3279.8),
+      // The balance less the uncleared total `fetch_reconcile_summaries` reports.
+      clearedBalance: sumUnits([findNode(DEMO.account).balance, toUnits(-2620.2)]),
+      lastReconciledDate: '2026-09-30'
     },
     transactions: ledger(),
     total: 1214,

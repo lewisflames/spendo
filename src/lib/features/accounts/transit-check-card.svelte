@@ -1,10 +1,10 @@
 <script lang="ts">
   import { resolve } from '$app/paths';
-  import { ArrowLeftRight } from '@lucide/svelte';
+  import { ArrowLeftRight, ChevronDown } from '@lucide/svelte';
+  import { Button } from '$lib/components/ui/button';
   import * as Card from '$lib/components/ui/card';
   import * as Table from '$lib/components/ui/table';
   import { Skeleton } from '$lib/components/ui/skeleton';
-  import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import NavRow from '$lib/components/shared/nav-row.svelte';
   import Amount from '$lib/components/shared/amount.svelte';
@@ -23,30 +23,53 @@
   });
 
   let legs = $derived(res.data?.openLegs ?? []);
+
+  const TABLE_ID = 'unmatched-transfer-legs';
+  let expanded = $state(false);
 </script>
 
-<Card.Root>
-  <IconCardHeader
-    title="Unmatched transfers"
-    description="Legs with no opposite amount within 14 days, oldest first"
-  >
-    {#snippet icon()}
-      <ArrowLeftRight aria-hidden="true" class="size-4 text-muted-foreground" />
-    {/snippet}
-  </IconCardHeader>
-  <Card.Content>
-    {#if res.error}
-      <ErrorCard message={res.error} onRetry={() => res.reload()} />
+<!-- One line until asked: the register below is what this page is for. -->
+<Card.Root class="gap-0 py-0">
+  <div class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-sm">
+    <ArrowLeftRight aria-hidden="true" class="size-4 shrink-0 text-muted-foreground" />
+    <h2 class="font-medium">Unmatched transfers</h2>
+    {#if res.error && !res.data}
+      <span class="text-muted-foreground">We couldn’t check them</span>
     {:else if res.loading && !res.data}
-      <Skeleton class="h-16 w-full" />
+      <Skeleton class="h-4 w-48" />
     {:else if legs.length === 0}
-      <p class="text-sm text-muted-foreground">
-        Every transfer here has both sides. Nice and tidy.
-      </p>
+      <span class="text-muted-foreground">Every transfer here has both sides. Nice and tidy.</span>
     {:else}
-      <p class="mb-3 text-sm text-muted-foreground">
+      <span class="text-muted-foreground">
         {plural(legs.length, 'open leg')} ·
         <Amount units={res.data?.openTotal ?? ZERO_UNITS} /> waiting for the other side
+      </span>
+      <Button
+        variant="ghost"
+        size="sm"
+        class="ml-auto"
+        aria-label={expanded ? 'Hide open legs' : 'Show open legs'}
+        aria-expanded={expanded}
+        aria-controls={TABLE_ID}
+        onclick={() => (expanded = !expanded)}
+      >
+        {expanded ? 'Hide' : 'Show'}
+        <ChevronDown
+          aria-hidden="true"
+          class="size-4 transition-transform {expanded ? 'rotate-180' : ''}"
+        />
+      </Button>
+    {/if}
+  </div>
+  {#if res.error}
+    <div class="px-4 pb-3">
+      <ErrorCard message={res.error} onRetry={() => res.reload()} />
+    </div>
+  {/if}
+  {#if expanded && legs.length > 0}
+    <div id={TABLE_ID} class="border-t px-4 pb-3">
+      <p class="pt-3 text-xs text-muted-foreground">
+        Legs with no opposite amount within 14 days, oldest first
       </p>
       <Table.Root>
         <Table.Header>
@@ -83,6 +106,6 @@
           {/each}
         </Table.Body>
       </Table.Root>
-    {/if}
-  </Card.Content>
+    </div>
+  {/if}
 </Card.Root>

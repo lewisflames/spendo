@@ -24,7 +24,7 @@
     { id: 'runningBalance', label: 'Balance' }
   ];
 
-  const DEFAULT_COLUMNS: ColumnId[] = ['payee', 'transfer', 'amount'];
+  const DEFAULT_COLUMNS: ColumnId[] = ['payee', 'transfer', 'status', 'amount', 'runningBalance'];
 
   let {
     data,

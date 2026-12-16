@@ -301,9 +301,33 @@ export type AccountNode = {
 };
 
 export type AccountSummary = {
+	/**
+	 *  Every visible transaction touching the subtree, whatever the ledger's
+	 *  filters: the header and KPI cards describe the account, not the page.
+	 */
 	totalTransactions: number,
-	totalIncome: number & { readonly __brand: "Units" },
-	totalExpenses: number & { readonly __brand: "Units" },
+	/**
+	 *  Inflows in the current local calendar month, in the report currency
+	 *  (refunds on an EXPENSE subtree).
+	 */
+	monthIn: number & { readonly __brand: "Units" },
+	/**
+	 *  Outflows in the current local calendar month (spending on an EXPENSE
+	 *  subtree), as a positive amount.
+	 */
+	monthOut: number & { readonly __brand: "Units" },
+	/**
+	 *  Balance of the cleared and reconciled splits, signed like `balance` and
+	 *  in the report currency; `None` unless the account itself can be
+	 *  reconciled (a cash-like or liability leaf that isn't a placeholder).
+	 */
+	clearedBalance: number & { readonly __brand: "Units" } | null,
+	/**
+	 *  Through date of the last reconciliation, or the latest split
+	 *  reconciled outside Spendo; `None` when never reconciled or not
+	 *  reconcilable.
+	 */
+	lastReconciledDate: string | null,
 };
 
 export type AccountsExportInput = {

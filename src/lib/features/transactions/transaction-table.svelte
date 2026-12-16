@@ -32,12 +32,11 @@
   import EmptyValue from '$lib/components/shared/empty-value.svelte';
   import { openTransaction } from '$lib/utils/navigation';
   import { statusFor } from '$lib/utils/reconcile';
-  import { STATUS_VARIANT } from '$lib/utils/status';
   import TagBadges from '$lib/features/tags/tag-badges.svelte';
   import { payeeListHref } from '$lib/features/payees/payee-utils';
   import { pageSelectionState } from './bulk-edit';
   import { accountFlow, accountFlowText } from './account-flow';
-  import { ArrowRight } from '@lucide/svelte';
+  import { ArrowRight, CircleCheck, CircleDot } from '@lucide/svelte';
   import type { DetailTransaction, TransactionRow, TxSortKey } from '$lib/tauri';
   import type { AccountFlow } from './account-flow';
   import { fromUnits } from '$lib/utils/units';
@@ -147,6 +146,21 @@
   {/if}
 {/snippet}
 
+{#snippet statusMarker(state: string | null)}
+  <!-- New rows stay blank: the normal state is the quiet one. -->
+  {#if state === 'y' || state === 'c'}
+    {@const status = statusFor(state)}
+    <span class="inline-flex align-middle" {@attach tooltip(status.label)}>
+      {#if state === 'y'}
+        <CircleCheck aria-hidden="true" class="size-4 text-muted-foreground" />
+      {:else}
+        <CircleDot aria-hidden="true" class="size-4 text-warning" />
+      {/if}
+      <span class="sr-only">{status.label}</span>
+    </span>
+  {/if}
+{/snippet}
+
 <TableShell>
   <Table.Header>
     <Table.Row class="bg-muted/75">
@@ -200,7 +214,9 @@
           <Table.Head class="text-muted-foreground">Transfer</Table.Head>
         {/if}
         {#if isVisible('status')}
-          <Table.Head class="text-muted-foreground">Status</Table.Head>
+          <Table.Head class="w-8 px-0 text-center text-muted-foreground">
+            <span class="sr-only">Status</span>
+          </Table.Head>
         {/if}
         {#if isVisible('amount')}
           <SortHead
@@ -342,9 +358,8 @@
             </Table.Cell>
           {/if}
           {#if isVisible('status')}
-            <Table.Cell class="py-2.5">
-              {@const status = statusFor(txn.reconcileState)}
-              <Badge variant={STATUS_VARIANT[status.tone]}>{status.label}</Badge>
+            <Table.Cell class="w-8 px-0 py-2.5 text-center">
+              {@render statusMarker(txn.reconcileState)}
             </Table.Cell>
           {/if}
           {#if isVisible('amount')}

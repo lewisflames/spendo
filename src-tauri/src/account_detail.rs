@@ -11,6 +11,7 @@ use crate::db::{run_blocking, AppError, AppState};
 use crate::fx;
 use crate::payees::{self, PayeeRef};
 use crate::prices::get_cached_prices_map;
+use crate::reconcile;
 use crate::sql;
 use crate::units::{Units, VALUE_UNITS};
 use crate::utils;
@@ -80,9 +81,23 @@ pub struct AccountDetailInfo {
 #[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSummary {
+    /// Every visible transaction touching the subtree, whatever the ledger's
+    /// filters: the header and KPI cards describe the account, not the page.
     pub total_transactions: i64,
-    pub total_income: Units,
-    pub total_expenses: Units,
+    /// Inflows in the current local calendar month, in the report currency
+    /// (refunds on an EXPENSE subtree).
+    pub month_in: Units,
+    /// Outflows in the current local calendar month (spending on an EXPENSE
+    /// subtree), as a positive amount.
+    pub month_out: Units,
+    /// Balance of the cleared and reconciled splits, signed like `balance` and
+    /// in the report currency; `None` unless the account itself can be
+    /// reconciled (a cash-like or liability leaf that isn't a placeholder).
+    pub cleared_balance: Option<Units>,
+    /// Through date of the last reconciliation, or the latest split
+    /// reconciled outside Spendo; `None` when never reconciled or not
+    /// reconcilable.
+    pub last_reconciled_date: Option<String>,
 }
 
 #[derive(Debug, Serialize, specta::Type)]
@@ -182,24 +197,31 @@ fn filter_clauses(
     Ok(w)
 }
 
-/// Income/expense totals across transactions in the subtree that match
-/// `search`. Effects are converted to the report currency and bucketed by the
-/// split account's category: EXPENSE is debit-normal, so spending (a positive
-/// signed effect) counts as an expense there, while balance-sheet/income
-/// accounts keep the sign heuristic (inflow = income).
+/// First day of the current local month (`YYYY-MM-01`), the lower bound of
+/// the summary's month figures; matches the local-time visibility window.
+fn month_start() -> String {
+    Local::now().date_naive().format("%Y-%m-01").to_string()
+}
+
+/// Transaction count and this month's in/out across the subtree. Effects are
+/// converted to the report currency and bucketed by the split account's
+/// category: EXPENSE is debit-normal, so spending (a positive signed effect)
+/// counts as money out there, while balance-sheet/income accounts keep the
+/// sign heuristic (inflow = in). Ignores the ledger's search and dates.
 fn compute_summary(
     conn: &Connection,
     ctx: &FxCtx,
     sub_guids: &[String],
-    search: Option<&str>,
-) -> Result<AccountSummary, AppError> {
+    month_start: &str,
+) -> Result<(i64, Units, Units), AppError> {
     let in_list = sql::in_clause(sub_guids.len());
     let sub_params = sql::string_param_refs(sub_guids);
 
-    let w = filter_clauses(None, None, search, sub_guids.len())?;
+    let w = filter_clauses(None, None, None, sub_guids.len())?;
 
     let summary_sql = format!(
-        "SELECT t.guid, c.mnemonic, a.account_type, SUM({}) as effect
+        "SELECT t.guid, t.post_date >= ?{} AS this_month, c.mnemonic, a.account_type,
+                SUM({}) as effect
          FROM transactions t
          JOIN splits s ON s.tx_guid = t.guid
          JOIN accounts a ON a.guid = s.account_guid
@@ -207,52 +229,83 @@ fn compute_summary(
          WHERE s.account_guid IN ({})
          AND {}
          GROUP BY t.guid, c.mnemonic, a.account_type",
+        sub_guids.len() + w.params.len() + 1,
         utils::signed_amount_expr(VALUE_UNITS, "a.account_type"),
         in_list,
         w.joined()
     );
 
     let mut summary_stmt = conn.prepare(&summary_sql)?;
+    let month_param: &dyn rusqlite::types::ToSql = &month_start;
     let summary_params: Vec<&dyn rusqlite::types::ToSql> = sub_params
         .iter()
         .copied()
         .chain(w.params.iter().map(|p| p.as_ref()))
+        .chain(std::iter::once(month_param))
         .collect();
 
-    let summary_rows: Vec<(String, String, String, Units)> = summary_stmt
+    let summary_rows: Vec<(String, bool, String, String, Units)> = summary_stmt
         .query_map(summary_params.as_slice(), |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut total_txns: i64 = 0;
-    let mut pos_effect = Units::ZERO;
-    let mut neg_effect = Units::ZERO;
+    let mut month_in = Units::ZERO;
+    let mut month_out = Units::ZERO;
     let mut seen: HashSet<String> = HashSet::new();
-    for (tx_guid, mnemonic, account_type, effect) in &summary_rows {
+    for (tx_guid, this_month, mnemonic, account_type, effect) in &summary_rows {
         if seen.insert(tx_guid.clone()) {
             total_txns += 1;
+        }
+        if !this_month {
+            continue;
         }
         let converted = fx::convert_units(*effect, mnemonic, &ctx.report_currency, &ctx.fx_map);
         if utils::category_for_type(account_type) == "EXPENSE" {
             // Debit-normal: a spend increases the expense, a refund reverses it.
             if converted >= Units::ZERO {
-                neg_effect += converted;
+                month_out += converted;
             } else {
-                pos_effect += -converted;
+                month_in += -converted;
             }
         } else if converted >= Units::ZERO {
-            pos_effect += converted;
+            month_in += converted;
         } else {
-            neg_effect += -converted;
+            month_out += -converted;
         }
     }
 
-    Ok(AccountSummary {
-        total_transactions: total_txns,
-        total_income: pos_effect,
-        total_expenses: neg_effect,
-    })
+    Ok((total_txns, month_in, month_out))
+}
+
+/// Cleared balance and last reconciled date for a reconcilable leaf account,
+/// in the report currency like the tree balance; `(None, None)` otherwise.
+fn reconcile_status(
+    conn: &Connection,
+    ctx: &FxCtx,
+    header: &AccountHeader,
+    descendants_count: i64,
+) -> Result<(Option<Units>, Option<String>), AppError> {
+    if header.placeholder
+        || descendants_count > 0
+        || !reconcile::is_reconcilable_type(&header.account_type)
+    {
+        return Ok((None, None));
+    }
+    let cleared = reconcile::cleared_balance(conn, &header.guid)?;
+    let converted = match header.commodity.as_deref() {
+        Some(mnemonic) => fx::convert_units(cleared, mnemonic, &ctx.report_currency, &ctx.fx_map),
+        None => cleared,
+    };
+    let last = reconcile::last_reconciled_date(conn, &header.guid)?;
+    Ok((Some(converted), last))
 }
 
 pub(crate) fn fetch_account_detail_inner(
@@ -282,7 +335,17 @@ pub(crate) fn fetch_account_detail_inner(
     // from the tree (e.g. ROOT, which the tree excludes).
     let balance = subtree.as_ref().map(|n| n.balance).unwrap_or(Units::ZERO);
 
-    let summary = compute_summary(conn, &ctx, &sub_guids, query.search)?;
+    let (total_transactions, month_in, month_out) =
+        compute_summary(conn, &ctx, &sub_guids, &month_start())?;
+    let (cleared_balance, last_reconciled_date) =
+        reconcile_status(conn, &ctx, &header, descendants_count)?;
+    let summary = AccountSummary {
+        total_transactions,
+        month_in,
+        month_out,
+        cleared_balance,
+        last_reconciled_date,
+    };
     let tx_page = load_tx_page(conn, &ctx, &sub_guids, &query)?;
 
     Ok(AccountDetailResult {
@@ -348,8 +411,18 @@ fn load_tx_page(
     let total = count_subtree_transactions(conn, sub_guids, query)?;
     let (page_size, total_pages, safe_page, _) = utils::paginate(total, page, page_size);
 
-    let (tx_map, tx_order) = group_tx_effects(fetch_tx_effects(conn, sub_guids, query)?);
-    let balances = accumulate_running_balances(conn, ctx, &tx_order, &tx_map)?;
+    // The running balance accumulates over every visible transaction, so a
+    // search or date range shows each row's true balance, not a sum of the
+    // matches; the filters only pick which rows are listed.
+    let (tx_map, all_order) = group_tx_effects(fetch_tx_effects(conn, sub_guids)?);
+    let balances = accumulate_running_balances(conn, ctx, &all_order, &tx_map)?;
+    let tx_order = match filtered_tx_guids(conn, sub_guids, query)? {
+        Some(matching) => all_order
+            .into_iter()
+            .filter(|g| matching.contains(g))
+            .collect(),
+        None => all_order,
+    };
 
     let page_guids = order_page_guids(
         &tx_order,
@@ -417,17 +490,51 @@ fn count_subtree_transactions(
         .map_err(AppError::from)
 }
 
-/// Per-currency transaction effects from the subtree CTE, in
+/// GUIDs of the subtree transactions matching the ledger's search and date
+/// filters; `None` when there are none, so every visible transaction lists.
+fn filtered_tx_guids(
+    conn: &Connection,
+    sub_guids: &[String],
+    query: &TxQuery<'_>,
+) -> Result<Option<HashSet<String>>, AppError> {
+    if query.date_from.is_none() && query.date_to.is_none() && query.search.is_none() {
+        return Ok(None);
+    }
+    let sub_params = sql::string_param_refs(sub_guids);
+    let w = filter_clauses(
+        query.date_from,
+        query.date_to,
+        query.search,
+        sub_guids.len(),
+    )?;
+    let guids_sql = format!(
+        "SELECT DISTINCT t.guid
+         FROM transactions t
+         JOIN splits s ON s.tx_guid = t.guid
+         WHERE s.account_guid IN ({})
+         AND {}",
+        sql::in_clause(sub_guids.len()),
+        w.joined()
+    );
+    let mut stmt = conn.prepare(&guids_sql)?;
+    let params: Vec<&dyn rusqlite::types::ToSql> = sub_params
+        .iter()
+        .copied()
+        .chain(w.params.iter().map(|p| p.as_ref()))
+        .collect();
+    let guids = stmt
+        .query_map(params.as_slice(), |row| row.get(0))?
+        .collect::<Result<HashSet<String>, _>>()?;
+    Ok(Some(guids))
+}
+
+/// Per-currency effects of every visible subtree transaction, in
 /// (post_date, guid) order. The running balance is accumulated in report
 /// currency in Rust so multi-currency subtrees convert each currency at the
 /// transaction's own date. The recursive CTE re-derives the subtree starting
 /// at ?1, so filter params start at ?2.
-fn fetch_tx_effects(
-    conn: &Connection,
-    sub_guids: &[String],
-    query: &TxQuery<'_>,
-) -> Result<Vec<TxEffect>, AppError> {
-    let w = filter_clauses(query.date_from, query.date_to, query.search, 1)?;
+fn fetch_tx_effects(conn: &Connection, sub_guids: &[String]) -> Result<Vec<TxEffect>, AppError> {
+    let w = filter_clauses(None, None, None, 1)?;
 
     let grouped_balance = utils::signed_amount_expr("t.raw_amount", "t.account_type");
 
@@ -1034,8 +1141,119 @@ mod tests {
         .unwrap();
 
         assert_eq!(result.summary.total_transactions, 2);
-        assert_eq!(result.summary.total_expenses, Units::from_f64(42.10));
-        assert_eq!(result.summary.total_income, Units::from_f64(5.0));
+        // Both are older than this month, so the month figures stay zero.
+        assert_eq!(result.summary.month_out, Units::ZERO);
+        assert_eq!(result.summary.month_in, Units::ZERO);
+        // Expense accounts can't be reconciled.
+        assert_eq!(result.summary.cleared_balance, None);
+
+        let ctx = FxCtx {
+            report_currency: "EUR".into(),
+            fx_map: HashMap::new(),
+        };
+        let subtree = accounts::get_subaccount_guids(&conn, "groceries").unwrap();
+        let (count, month_in, month_out) =
+            compute_summary(&conn, &ctx, &subtree, "2024-03-01").unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(month_out, Units::from_f64(42.10));
+        assert_eq!(month_in, Units::from_f64(5.0));
+    }
+
+    fn query<'a>(search: Option<&'a str>, date_from: Option<&'a str>) -> TxQuery<'a> {
+        TxQuery {
+            page: 1,
+            page_size: 50,
+            date_from,
+            date_to: None,
+            search,
+            sort_by: None,
+            sort_dir: None,
+        }
+    }
+
+    #[test]
+    fn month_figures_start_on_the_first_of_the_month() {
+        let conn = setup();
+        let ctx = FxCtx {
+            report_currency: "EUR".into(),
+            fx_map: HashMap::new(),
+        };
+        let subtree = accounts::get_subaccount_guids(&conn, "checking").unwrap();
+        // t1 (+100, 2024-01-10) is before February; t2 (-30, 2024-02-05) is in it.
+        let (count, month_in, month_out) =
+            compute_summary(&conn, &ctx, &subtree, "2024-02-01").unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(month_in, Units::ZERO);
+        assert_eq!(month_out, Units::from_f64(30.0));
+    }
+
+    /// The running balance is the account's, not a sum of the rows a search
+    /// or date range lists; the summary ignores both filters.
+    #[test]
+    fn filters_keep_the_true_running_balance() {
+        let conn = setup();
+        conn.execute(
+            "UPDATE transactions SET description = 'Rent' WHERE guid = 't2'",
+            [],
+        )
+        .unwrap();
+
+        let searched =
+            fetch_account_detail_inner(&conn, "checking", query(Some("rent"), None)).unwrap();
+        assert_eq!(searched.total, 1);
+        assert_eq!(searched.transactions.len(), 1);
+        assert_eq!(searched.transactions[0].guid, "t2");
+        assert_eq!(searched.transactions[0].amount, Units::from_f64(-30.0));
+        assert_eq!(
+            searched.transactions[0].running_balance,
+            Units::from_f64(70.0)
+        );
+        assert_eq!(searched.summary.total_transactions, 2);
+
+        let dated =
+            fetch_account_detail_inner(&conn, "checking", query(None, Some("2024-02-01"))).unwrap();
+        assert_eq!(dated.total, 1);
+        assert_eq!(dated.transactions[0].running_balance, Units::from_f64(70.0));
+        assert_eq!(dated.summary.total_transactions, 2);
+    }
+
+    #[test]
+    fn cleared_balance_counts_cleared_and_reconciled_splits() {
+        let conn = setup();
+        conn.execute(
+            "UPDATE splits SET reconcile_state = 'y' WHERE guid = 's-t1'",
+            [],
+        )
+        .unwrap();
+        let detail = fetch_account_detail_inner(&conn, "checking", query(None, None)).unwrap();
+        assert_eq!(detail.summary.cleared_balance, Some(Units::from_f64(100.0)));
+        // Reconciled outside Spendo: the latest reconciled split's day.
+        assert_eq!(
+            detail.summary.last_reconciled_date.as_deref(),
+            Some("2024-01-10")
+        );
+
+        conn.execute(
+            "UPDATE splits SET reconcile_state = 'c' WHERE guid = 's-t2'",
+            [],
+        )
+        .unwrap();
+        let detail = fetch_account_detail_inner(&conn, "checking", query(None, None)).unwrap();
+        assert_eq!(detail.summary.cleared_balance, Some(Units::from_f64(70.0)));
+
+        // Credit-normal: a cleared 40 spend reads as -40, like the balance.
+        conn.execute(
+            "UPDATE splits SET reconcile_state = 'c' WHERE guid = 's-t3'",
+            [],
+        )
+        .unwrap();
+        let card = fetch_account_detail_inner(&conn, "card", query(None, None)).unwrap();
+        assert_eq!(card.summary.cleared_balance, Some(Units::from_f64(-40.0)));
+        assert_eq!(card.summary.last_reconciled_date, None);
+
+        // A parent groups accounts; reconciliation is per account.
+        let parent = fetch_account_detail_inner(&conn, "assets", query(None, None)).unwrap();
+        assert_eq!(parent.summary.cleared_balance, None);
     }
 
     /// Regression: malformed ledger filter dates used to silently return an

@@ -149,7 +149,13 @@ const BOOK: BackendMocks = {
       descendantsCount: 0,
       childAccounts: []
     },
-    summary: { totalTransactions: 0, totalIncome: ZERO_UNITS, totalExpenses: ZERO_UNITS },
+    summary: {
+      totalTransactions: 0,
+      monthIn: ZERO_UNITS,
+      monthOut: ZERO_UNITS,
+      clearedBalance: ZERO_UNITS,
+      lastReconciledDate: null
+    },
     transactions: [],
     total: 0,
     page: 1,

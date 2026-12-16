@@ -52,7 +52,8 @@
     stacked = false,
     showRangeFilter = true,
     ranges = ALL_RANGES,
-    footer
+    footer,
+    action
   }: {
     title: string;
     description?: string;
@@ -72,6 +73,8 @@
     ranges?: readonly ChartRange[];
     /** Rendered under the chart, e.g. a legend. */
     footer?: Snippet;
+    /** Rendered at the end of the header, after the range buttons (e.g. a collapse toggle). */
+    action?: Snippet;
   } = $props();
 
   let dateRange = $state('All');
@@ -176,24 +179,27 @@
           <Card.Description>{description}</Card.Description>
         {/if}
       </div>
-      {#if showRangeFilter}
-        <div class="flex flex-wrap gap-1" role="group" aria-label="Chart date range">
-          {#each rangeOptions as opt (opt.value)}
-            <button
-              type="button"
-              class="rounded-md px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring {dateRange ===
-              opt.value
-                ? 'bg-primary text-primary-foreground'
-                : 'text-muted-foreground hover:bg-muted'}"
-              aria-pressed={dateRange === opt.value}
-              aria-label={opt.value === 'All' ? 'Show all dates' : `Show last ${opt.value}`}
-              onclick={() => (dateRange = opt.value)}
-            >
-              {opt.label}
-            </button>
-          {/each}
-        </div>
-      {/if}
+      <div class="flex items-start gap-2">
+        {#if showRangeFilter}
+          <div class="flex flex-wrap gap-1" role="group" aria-label="Chart date range">
+            {#each rangeOptions as opt (opt.value)}
+              <button
+                type="button"
+                class="rounded-md px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring {dateRange ===
+                opt.value
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:bg-muted'}"
+                aria-pressed={dateRange === opt.value}
+                aria-label={opt.value === 'All' ? 'Show all dates' : `Show last ${opt.value}`}
+                onclick={() => (dateRange = opt.value)}
+              >
+                {opt.label}
+              </button>
+            {/each}
+          </div>
+        {/if}
+        {@render action?.()}
+      </div>
     </div>
   </Card.Header>
   <Card.Content>

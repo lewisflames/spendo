@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import { tooltip } from '$lib/attachments/tooltip';
   import { Input } from '$lib/components/ui/input';
+  import { DatePicker } from '$lib/components/shared/date-picker';
   import { Button } from '$lib/components/ui/button';
   import { AccountPicker } from '$lib/components/shared/account-picker';
   import Kbd from '$lib/components/shared/kbd.svelte';
@@ -78,7 +79,7 @@
   let units = $derived(parseAmount(amount));
 
   let dateError = $derived.by(() => {
-    if (!isIsoDate(date)) return 'Enter the date as YYYY-MM-DD';
+    if (!isIsoDate(date)) return 'Pick a date';
     if (date > today) return 'Pick today or earlier. Balances only include past dates';
     return '';
   });
@@ -161,7 +162,12 @@
     // Open suggestion lists handle their own Enter and Escape.
     if (e.defaultPrevented || e.isComposing) return;
     const target = e.target as HTMLElement | null;
-    if (e.key === 'Enter') {
+    if (target?.id === `${ID}-date` && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      // The date button steps a day at a time; its calendar opens on Enter.
+      e.preventDefault();
+      const base = isIsoDate(date) ? date : today;
+      date = shiftDate(base, e.key === 'ArrowUp' ? 1 : -1, today);
+    } else if (e.key === 'Enter') {
       // Buttons (the category picker, Add, More…) keep their own Enter.
       if (target?.closest('button, a')) return;
       e.preventDefault();
@@ -170,13 +176,6 @@
       e.preventDefault();
       clear();
     }
-  }
-
-  function handleDateKeydown(e: KeyboardEvent) {
-    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
-    e.preventDefault();
-    const base = isIsoDate(date) ? date : today;
-    date = shiftDate(base, e.key === 'ArrowUp' ? 1 : -1, today);
   }
 </script>
 
@@ -191,17 +190,11 @@
   <div class="grid grid-cols-2 gap-2 @3xl:grid-cols-[9.5rem_minmax(0,1fr)_minmax(0,1fr)_9rem_auto]">
     <div class="flex flex-col gap-1">
       <label for="{ID}-date" class="text-xs font-medium text-muted-foreground">Date</label>
-      <Input
+      <DatePicker
         id="{ID}-date"
         bind:value={date}
-        placeholder="YYYY-MM-DD"
-        inputmode="numeric"
-        autocomplete="off"
-        maxlength={10}
-        class="tabular-nums"
-        aria-invalid={showErrors && !!dateError}
-        onkeydown={handleDateKeydown}
-        {@attach tooltip('Up and Down arrows change the day')}
+        max={today}
+        invalid={showErrors && !!dateError}
       />
     </div>
     <div class="flex flex-col gap-1">
@@ -266,7 +259,8 @@
       </p>
     {/if}
     <p class="text-muted-foreground">
-      <Kbd>Enter</Kbd> adds · <Kbd>Esc</Kbd> clears
+      <Kbd>Enter</Kbd> adds · <Kbd>Esc</Kbd> clears · <Kbd>↑</Kbd>
+      <Kbd>↓</Kbd> change the date
     </p>
   </div>
 </div>

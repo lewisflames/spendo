@@ -387,6 +387,45 @@ fn unbatched_last_reconciled_date(
     Ok(date)
 }
 
+/// Whether `account_type` is one the reconcile page accepts (placeholders
+/// aside), for callers outside this module.
+pub(crate) fn is_reconcilable_type(account_type: &str) -> bool {
+    RECONCILABLE_TYPES.contains(&account_type)
+}
+
+/// Signed display total (credit-normal accounts negated) of the account's
+/// cleared and reconciled splits in the visibility window, in its commodity.
+pub(crate) fn cleared_balance(conn: &Connection, account_guid: &str) -> Result<Units, AppError> {
+    let signed = utils::signed_amount_expr(VALUE_UNITS, "a.account_type");
+    let total = conn.query_row(
+        &format!(
+            "SELECT COALESCE(SUM({signed}), 0)
+             FROM splits s
+             JOIN transactions t ON t.guid = s.tx_guid
+             JOIN accounts a ON a.guid = s.account_guid
+             WHERE s.account_guid = ?1 AND s.reconcile_state IN ('c', 'y')
+               AND {}",
+            utils::VISIBLE_TX_FILTER
+        ),
+        params![account_guid],
+        |row| row.get(0),
+    )?;
+    Ok(total)
+}
+
+/// Through date of the account's latest finished batch, else the day of its
+/// latest split reconciled outside Spendo; `None` when never reconciled.
+/// The same date `fetch_reconcile_info` reports.
+pub(crate) fn last_reconciled_date(
+    conn: &Connection,
+    account_guid: &str,
+) -> Result<Option<String>, AppError> {
+    match latest_batch_row(conn, account_guid)? {
+        Some((_, through, _)) => Ok(Some(through)),
+        None => unbatched_last_reconciled_date(conn, account_guid),
+    }
+}
+
 /// Latest finished batch for an account:
 /// `(batch_guid, through_date, previous_through_date)`. Ordered by finish time
 /// with rowid as the tie-break so same-instant batches keep insertion order.
