@@ -2,7 +2,10 @@
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
-  import { ArrowLeftRight, Pencil, Plus, CircleCheck } from '@lucide/svelte';
+  import { ArrowLeftRight, ChevronDown, Pencil, Plus, CircleCheck } from '@lucide/svelte';
+  import { tooltip } from '$lib/attachments/tooltip';
+  import { cn } from '$lib/utils';
+  import { isBoolean, usePersistedState } from '$lib/hooks/use-persisted-state.svelte';
   import { toast } from '$lib/components/ui/sonner';
   import { Button } from '$lib/components/ui/button';
   import AccountDialog, { type AccountInitial } from '$lib/features/accounts/account-dialog.svelte';
@@ -188,6 +191,11 @@
     if (dbSession.value) loadBookSettings().catch(() => {});
   });
 
+  // The charts start collapsed so the register opens near the top of the
+  // page; expanding is remembered per viewer, and a collapsed chart isn’t
+  // fetched.
+  const chartsCollapsed = usePersistedState('account-charts:collapsed', true, isBoolean);
+
   // The book’s clearing account gets the unmatched-transfers check.
   let isTransit = $derived(!!guid && bookSettings.value.transitAccount === guid);
 
@@ -234,6 +242,24 @@
       <RegisterEntryRow account={inlineAccount} onAdded={() => res.reload()} />
     {/key}
   {/if}
+{/snippet}
+
+{#snippet chartsToggle()}
+  {@const label = chartsCollapsed.value ? 'Show charts' : 'Hide charts'}
+  <Button
+    variant="ghost"
+    size="icon-sm"
+    class="text-muted-foreground"
+    aria-expanded={!chartsCollapsed.value}
+    aria-label={label}
+    {@attach tooltip(label)}
+    onclick={() => (chartsCollapsed.value = !chartsCollapsed.value)}
+  >
+    <ChevronDown
+      aria-hidden="true"
+      class={cn('size-4 transition-transform duration-150', chartsCollapsed.value && '-rotate-90')}
+    />
+  </Button>
 {/snippet}
 
 <BookGate title="Account" description={PAGE_META.accounts.description}>
@@ -293,7 +319,7 @@
     {#if (res.loading || dbBootstrapping.value) && !res.data}
       <KpiCardRow />
     {:else if res.data}
-      <AccountKpiCards summary={res.data.summary} {currentBalance} />
+      <AccountKpiCards guid={res.data.account.guid} summary={res.data.summary} {currentBalance} />
     {/if}
 
     {#if isTransit}
@@ -304,11 +330,27 @@
       detail fetch: the pie slot is reserved with a skeleton while loading,
       and the trend chart instance is never remounted by the loading/settle
       transition, so independent fetch timing can’t shift layout. -->
-    {#if guid}
+    {#if guid && chartsCollapsed.value}
+      <Card.Root class="gap-0 py-3">
+        <Card.Header>
+          <Card.Title>Balance over time</Card.Title>
+          <div
+            data-slot="card-action"
+            class="col-start-2 row-span-2 row-start-1 self-start justify-self-end"
+          >
+            {@render chartsToggle()}
+          </div>
+        </Card.Header>
+      </Card.Root>
+    {:else if guid}
       <div class="grid grid-cols-1 gap-6 @3xl:grid-cols-3">
         <div class={showPie || chartsLoading ? '@3xl:col-span-2' : '@3xl:col-span-3'}>
           {#if dbSession.value}
-            <BalanceTrendChart {guid} accountType={res.data?.account.accountType} />
+            <BalanceTrendChart
+              {guid}
+              accountType={res.data?.account.accountType}
+              action={chartsToggle}
+            />
           {:else}
             <Card.Root>
               <Card.Header>

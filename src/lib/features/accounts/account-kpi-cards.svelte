@@ -1,27 +1,61 @@
 <script lang="ts">
-  import { Wallet, TrendingUp, TrendingDown } from '@lucide/svelte';
+  import { resolve } from '$app/paths';
+  import { ArrowDownLeft, ArrowUpRight, CircleCheck, Wallet } from '@lucide/svelte';
   import KpiCard from '$lib/components/shared/kpi-card.svelte';
-  import { formatSessionCurrency as fmt } from '$lib/utils/format.svelte';
+  import { clampZero, formatDate, formatSessionCurrency as fmt } from '$lib/utils/format.svelte';
   import type { AccountSummary } from '$lib/tauri';
   import { fromUnits, type Units } from '$lib/utils/units';
 
-  let { summary, currentBalance }: { summary: AccountSummary; currentBalance: Units } = $props();
+  /**
+   * Figures for now and this month: the balance, the cleared balance where the
+   * account can be reconciled, and this calendar month's money in and out.
+   */
+  let {
+    guid,
+    summary,
+    currentBalance
+  }: { guid: string; summary: AccountSummary; currentBalance: Units } = $props();
+
+  let cleared = $derived(summary.clearedBalance);
 </script>
 
-<div class="grid grid-cols-1 gap-6 @xl:grid-cols-2 @3xl:grid-cols-3">
-  <KpiCard title="Total balance" value={fmt(fromUnits(currentBalance))}>
+<div
+  class="grid grid-cols-1 gap-6 @xl:grid-cols-2 {cleared === null
+    ? '@3xl:grid-cols-3'
+    : '@3xl:grid-cols-4'}"
+>
+  <KpiCard title="Balance" value={fmt(clampZero(fromUnits(currentBalance)))}>
     {#snippet icon()}
       <Wallet aria-hidden="true" class="size-4 text-muted-foreground" />
     {/snippet}
   </KpiCard>
-  <KpiCard title="Income" value={fmt(fromUnits(summary.totalIncome))}>
+  {#if cleared !== null}
+    <KpiCard
+      title="Cleared balance"
+      href={resolve('/reconcile/[guid]', { guid })}
+      linkLabel="Cleared balance, open reconcile"
+    >
+      {#snippet icon()}
+        <CircleCheck aria-hidden="true" class="size-4 text-muted-foreground" />
+      {/snippet}
+      {#snippet value()}
+        <p>{fmt(clampZero(fromUnits(cleared)))}</p>
+        <p class="mt-1 text-xs font-normal tracking-normal text-muted-foreground">
+          {summary.lastReconciledDate
+            ? `Reconciled through ${formatDate(summary.lastReconciledDate)}`
+            : 'Never reconciled'}
+        </p>
+      {/snippet}
+    </KpiCard>
+  {/if}
+  <KpiCard title="In this month" value={fmt(clampZero(fromUnits(summary.monthIn)))}>
     {#snippet icon()}
-      <TrendingUp aria-hidden="true" class="size-4 text-muted-foreground" />
+      <ArrowDownLeft aria-hidden="true" class="size-4 text-muted-foreground" />
     {/snippet}
   </KpiCard>
-  <KpiCard title="Expenses" value={fmt(fromUnits(summary.totalExpenses))}>
+  <KpiCard title="Out this month" value={fmt(clampZero(fromUnits(summary.monthOut)))}>
     {#snippet icon()}
-      <TrendingDown aria-hidden="true" class="size-4 text-muted-foreground" />
+      <ArrowUpRight aria-hidden="true" class="size-4 text-muted-foreground" />
     {/snippet}
   </KpiCard>
 </div>

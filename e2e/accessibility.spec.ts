@@ -123,7 +123,27 @@ const ROUTES: Record<string, Visit[]> = {
       mocks: {
         get_book_settings: { ...DEMO_PAGES.get_book_settings, transitAccount: DEMO.account }
       },
-      views: [dialog('Edit account', button('Edit'))]
+      views: [
+        dialog('Edit account', button('Edit')),
+        {
+          name: 'charts',
+          open: async (page) => {
+            await page.getByRole('button', { name: 'Show charts' }).click();
+            await expect(page.getByText('Balance over time')).toBeVisible();
+            return page.locator('#main-content');
+          },
+          close: false
+        },
+        {
+          name: 'unmatched transfers',
+          open: async (page) => {
+            await page.getByRole('button', { name: 'Show open legs' }).click();
+            await expect(page.getByRole('cell', { name: 'Transfer to savings' })).toBeVisible();
+            return page.locator('#main-content');
+          },
+          close: false
+        }
+      ]
     }
   ],
   '/budgets': [

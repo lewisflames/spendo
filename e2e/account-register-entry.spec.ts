@@ -68,7 +68,13 @@ const BOOK: BackendMocks = {
       descendantsCount: 0,
       childAccounts: []
     },
-    summary: { totalTransactions: 0, totalIncome: ZERO_UNITS, totalExpenses: ZERO_UNITS },
+    summary: {
+      totalTransactions: 0,
+      monthIn: ZERO_UNITS,
+      monthOut: ZERO_UNITS,
+      clearedBalance: ZERO_UNITS,
+      lastReconciledDate: null
+    },
     transactions: [],
     total: 0,
     page: 1,
@@ -104,6 +110,28 @@ function callsTo(page: Page, cmd: string): Promise<Call[]> {
   );
 }
 
+/**
+ * A day relative to today, as the row sends it (`iso`) and shows it (`label`,
+ * the default en-IE format). The clock stays real: a frozen one stops the
+ * category search from taking Enter. Labels come from the page, so they use
+ * the browser's own date formatting and clock.
+ */
+async function day(page: Page, offset: number): Promise<{ iso: string; label: string }> {
+  return page.evaluate((offset) => {
+    const d = new Date();
+    d.setDate(d.getDate() + offset);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return {
+      iso: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
+      label: new Intl.DateTimeFormat('en-IE', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric'
+      }).format(d)
+    };
+  }, offset);
+}
+
 async function openRegister(page: Page) {
   await mockBackend(page, BOOK);
   await recordCalls(page);
@@ -119,8 +147,13 @@ test('several transactions go in from the keyboard alone', async ({ page }) => {
   const payee = row.getByRole('combobox', { name: 'Payee' });
   const amount = row.getByLabel(/^Amount/);
 
-  await date.click();
-  await date.fill('2024-03-05');
+  // The date is a picker button: arrows step it a day, never past today.
+  await date.focus();
+  await expect(date).toContainText((await day(page, 0)).label);
+  await page.keyboard.press('ArrowUp');
+  await expect(date).toContainText((await day(page, 0)).label);
+  await page.keyboard.press('ArrowDown');
+  await expect(date).toContainText((await day(page, -1)).label);
   await page.keyboard.press('Tab');
   await expect(payee).toBeFocused();
   await page.keyboard.type('Market');
@@ -135,7 +168,7 @@ test('several transactions go in from the keyboard alone', async ({ page }) => {
 
   await expect.poll(async () => (await callsTo(page, 'create_transaction')).length).toBe(1);
   expect((await callsTo(page, 'create_transaction'))[0].args.input).toMatchObject({
-    postDate: '2024-03-05',
+    postDate: (await day(page, -1)).iso,
     payee: 'Market',
     splits: [
       { accountGuid: 'bank', amount: -125_000 },
@@ -145,7 +178,7 @@ test('several transactions go in from the keyboard alone', async ({ page }) => {
 
   // The next row starts at the date, kept from the last one; the rest is clear.
   await expect(date).toBeFocused();
-  await expect(date).toHaveValue('2024-03-05');
+  await expect(date).toContainText((await day(page, -1)).label);
   await expect(payee).toHaveValue('');
   await expect(amount).toHaveValue('');
   await expect(row.getByRole('status')).toHaveText('Added 1 transaction');
@@ -153,7 +186,7 @@ test('several transactions go in from the keyboard alone', async ({ page }) => {
   await expect.poll(async () => (await callsTo(page, 'fetch_account_detail')).length).toBe(2);
 
   await page.keyboard.press('ArrowDown');
-  await expect(date).toHaveValue('2024-03-04');
+  await expect(date).toContainText((await day(page, -2)).label);
   await page.keyboard.press('Tab');
   await page.keyboard.press('Tab');
   await page.keyboard.type('sal');
@@ -164,7 +197,7 @@ test('several transactions go in from the keyboard alone', async ({ page }) => {
 
   await expect.poll(async () => (await callsTo(page, 'create_transaction')).length).toBe(2);
   expect((await callsTo(page, 'create_transaction'))[1].args.input).toMatchObject({
-    postDate: '2024-03-04',
+    postDate: (await day(page, -2)).iso,
     payee: null,
     splits: [
       { accountGuid: 'bank', amount: 20_000_000 },
@@ -185,6 +218,30 @@ test('Enter without a category points at it instead of saving', async ({ page })
   expect(await callsTo(page, 'create_transaction')).toHaveLength(0);
 });
 
+test('Enter on the date opens its calendar, and a picked day sticks', async ({ page }) => {
+  const row = await openRegister(page);
+  const date = row.getByLabel('Date');
+  await date.focus();
+  await page.keyboard.press('Enter');
+  await expect(date).toHaveAttribute('aria-expanded', 'true');
+  const calendar = page.locator('[data-slot="popover-content"]');
+  await expect(calendar).toBeVisible();
+  const dayCell = (iso: string) => calendar.locator(`[data-bits-day][data-value="${iso}"]`);
+  // The calendar opens on the row's date; days after today can't be picked.
+  await expect(dayCell((await day(page, 0)).iso)).toHaveAttribute('data-selected', '');
+  if (await dayCell((await day(page, 1)).iso).count()) {
+    await expect(dayCell((await day(page, 1)).iso)).toHaveAttribute('aria-disabled', 'true');
+  }
+  // Yesterday may sit in last month's page of the calendar.
+  if (!(await dayCell((await day(page, -1)).iso).isVisible())) {
+    await calendar.getByRole('button', { name: /previous/i }).click();
+  }
+  await dayCell((await day(page, -1)).iso).click();
+  await expect(calendar).toBeHidden();
+  await expect(date).toContainText((await day(page, -1)).label);
+  expect(await callsTo(page, 'create_transaction')).toHaveLength(0);
+});
+
 test('Esc clears the row and returns to the date', async ({ page }) => {
   const row = await openRegister(page);
   const payee = row.getByRole('combobox', { name: 'Payee' });
@@ -200,7 +257,7 @@ test('Esc clears the row and returns to the date', async ({ page }) => {
 
 test('More… opens the full form with what was typed', async ({ page }) => {
   const row = await openRegister(page);
-  await row.getByLabel('Date').fill('2024-03-05');
+  await row.getByLabel('Date').press('ArrowDown');
   await row.getByRole('combobox', { name: 'Payee' }).fill('Market');
   await row.getByRole('combobox', { name: 'Category' }).click();
   await page.getByRole('option', { name: /Groceries/ }).click();
@@ -211,7 +268,7 @@ test('More… opens the full form with what was typed', async ({ page }) => {
   await expect(page).toHaveURL(/account=bank/);
   await expect(page.getByRole('combobox', { name: 'Payee' })).toHaveValue('Market');
   await expect(page.getByRole('link', { name: 'Bank' })).toBeVisible();
-  await expect(page.locator('#tx-date')).toContainText(/2024/);
+  await expect(page.locator('#tx-date')).toContainText((await day(page, -1)).label);
   // The register's signed amount reads as an expense from the account.
   await expect(page.getByRole('tab', { name: 'Expense' })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('textbox', { name: /^Amount/ })).toHaveValue('4.25');
