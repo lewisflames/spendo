@@ -15,6 +15,7 @@
   import {
     buildAccountSections,
     parentGuids,
+    periodTotals,
     visibleAccountRows
   } from '$lib/features/accounts/account-tree';
   import { openAccountDialog } from '$lib/features/accounts/account-dialog-state.svelte';
@@ -23,8 +24,10 @@
   import { useDebouncedSearch } from '$lib/hooks/use-debounced-search.svelte';
   import { debouncedSearchParam, useUrlParams } from '$lib/hooks/use-url-params.svelte';
   import { isStringArray, usePersistedState } from '$lib/hooks/use-persisted-state.svelte';
+  import { loadBookSettings } from '$lib/stores/book-settings.svelte';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
-  import { fetchAccounts } from '$lib/tauri';
+  import { fetchAccounts, fetchPnlReport } from '$lib/tauri';
+  import { getPnlPeriodRange, todayStr } from '$lib/utils/date-utils.svelte';
   import { plural } from '$lib/utils/format.svelte';
 
   const meta = PAGE_META.accounts;
@@ -49,14 +52,31 @@
     label: 'We couldn’t load your accounts'
   });
 
+  // Income and expenses show this (fiscal) year, as the Cash flow report counts it.
+  const period = useAsyncData({
+    enabled: () => !!dbSession.value,
+    fetch: async () => {
+      const settings = await loadBookSettings();
+      const { start, end } = getPnlPeriodRange('this_year', settings.fiscalYearStartMonth);
+      const report = await fetchPnlReport(start.toString(), end.toString());
+      return periodTotals(report, todayStr());
+    },
+    label: 'We couldn’t load this year’s income and expenses'
+  });
+  // Wait for the period on first load, so income and expenses don't switch
+  // from all-time balances to this year's figures under the reader.
+  let periodSettled = $derived(!!period.data || !!period.error);
+
   const expandedStore = usePersistedState<string[]>('tree:accounts', [], isStringArray);
   let expanded = $derived(new Set(expandedStore.value));
 
-  let sections = $derived(res.data ? buildAccountSections(res.data) : []);
+  let sections = $derived(res.data ? buildAccountSections(res.data, period.data) : []);
   let allParents = $derived(sections.flatMap((s) => parentGuids(s.roots)));
   let allExpanded = $derived(allParents.length > 0 && allParents.every((g) => expanded.has(g)));
   let hasMatches = $derived(
-    sections.some((s) => visibleAccountRows(s.roots, expanded, search.value).length > 0)
+    sections.some(
+      (s) => visibleAccountRows(s.roots, expanded, search.value, s.periodAmounts).length > 0
+    )
   );
 
   function toggle(guid: string) {
@@ -93,11 +113,14 @@
       {/if}
     </PageHeader>
 
-    {#if (res.loading || dbBootstrapping.value) && !res.data}
-      <TableSkeleton cols={4} rows={8} />
+    {#if ((res.loading || dbBootstrapping.value) && !res.data) || (res.data && !periodSettled)}
+      <TableSkeleton cols={3} rows={8} />
     {:else if res.data}
       {#if res.error}
         <ErrorCard message={res.error} onRetry={() => res.reload()} />
+      {/if}
+      {#if period.error}
+        <ErrorCard message={period.error} onRetry={() => period.reload()} />
       {/if}
       {#if sections.length === 0}
         <EmptyState
@@ -145,7 +168,7 @@
         </FilterBar>
 
         {#if hasMatches}
-          <DimWrapper active={res.loading}>
+          <DimWrapper active={res.loading || period.loading}>
             <AccountTreeTable
               {sections}
               {expanded}

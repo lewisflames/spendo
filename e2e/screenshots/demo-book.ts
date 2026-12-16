@@ -382,9 +382,10 @@ function node(
 }
 
 function parent(guid: string, name: string, accountType: string, children: Node[]): Node {
+  // Placeholders carry their children's counts, as `accounts.rs` rolls them up.
   return node(guid, name, accountType, sum(children.map((c) => c.balance)), {
     placeholder: true,
-    txCount: 0,
+    txCount: children.reduce((n, c) => n + c.txCount, 0),
     children
   });
 }
