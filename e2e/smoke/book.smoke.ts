@@ -15,19 +15,19 @@ test('creates an account, adds a transaction and shows the balance', async ({ la
   // The dialog lives in the layout and doesn't reload the page: the list
   // shows the account because the write refreshed it.
   await app.click(app.button('Travel fund'));
-  await app.waitForText('Total balance');
+  await app.waitForText('Out this month');
   await app.pickAccount('Category', 'Salary');
   await app.fill(app.field('Amount'), '250');
   await app.type(app.field('Amount'), KEYS.enter);
   await app.waitForText('Added 1 transaction');
-  await expect.poll(() => app.text()).toMatch(/Total balance\s+€250\.00/);
+  await expect.poll(() => app.text()).toMatch(/Balance\s+€250\.00/);
 });
 
 test('a write refreshes the sidebar and the page without navigating', async ({ launch }) => {
   const app = await launch();
   await app.waitForBook();
   await app.goto('/accounts/a-cash');
-  await app.waitForText('Total balance');
+  await app.waitForText('Out this month');
   const url = await app.session.url();
   const before = await app.text();
   expect(before).not.toContain('Corner café');
