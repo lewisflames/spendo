@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { toUnits as u } from '$lib/utils/units';
 import type { AccountNode, AccountsResult } from '$lib/tauri';
-import { buildAccountSections, parentGuids, visibleAccountRows } from './account-tree';
+import type { ProfitLossReport } from '$lib/tauri';
+import {
+  buildAccountSections,
+  parentGuids,
+  periodTotals,
+  subtreeTxCount,
+  visibleAccountRows
+} from './account-tree';
 
 function node(guid: string, accountType: string, children: AccountNode[] = [], balance = 0) {
   return {
@@ -43,6 +50,91 @@ describe('buildAccountSections', () => {
     expect(sections.map((s) => s.category)).toEqual(['ASSET', 'EXPENSE']);
     expect(sections[0].roots.map((r) => r.guid)).toEqual(['Bank']);
     expect(sections[0].total).toBe(u(150));
+  });
+});
+
+describe('subtreeTxCount', () => {
+  const withCount = (n: AccountNode, txCount: number) => ({ ...n, txCount });
+
+  it('adds sub-accounts to a parent that holds splits of its own', () => {
+    const parent = withCount(
+      node('Bank', 'ASSET', [withCount(checking, 12), withCount(savings, 3)]),
+      2
+    );
+    expect(subtreeTxCount(parent)).toBe(17);
+    expect(visibleAccountRows([parent], new Set()).map((r) => r.count)).toEqual([17]);
+  });
+
+  it("takes a placeholder's count as the backend rolled it up", () => {
+    const parent = {
+      ...withCount(node('Bank', 'ASSET', [withCount(checking, 12), withCount(savings, 3)]), 15),
+      placeholder: true
+    };
+    expect(subtreeTxCount(parent)).toBe(15);
+  });
+});
+
+describe('period totals', () => {
+  const salary = node('Salary', 'INCOME', [], 90000);
+  const incomeRoot = { ...node('Income', 'INCOME', [salary], 90000), placeholder: true };
+  const report = {
+    dateFrom: '2026-01-01',
+    dateTo: '2026-12-31',
+    prevDateFrom: '2025-01-01',
+    prevDateTo: '2025-12-31',
+    reportCurrency: 'EUR',
+    incomeRows: [
+      {
+        accountGuid: 'Salary',
+        accountName: 'Salary',
+        accountDescription: null,
+        accountCode: null,
+        indent: 0,
+        currentAmount: u(30000),
+        previousAmount: u(0),
+        changePct: null
+      }
+    ],
+    incomeRootGuid: null,
+    totalIncome: u(30000),
+    totalIncomePrev: u(0),
+    expenseRows: [],
+    expenseRootGuid: null,
+    totalExpenses: u(0),
+    totalExpensesPrev: u(0),
+    netIncome: u(30000),
+    netIncomePrev: u(0),
+    netIncomeChangePct: null,
+    missingFx: []
+  } satisfies ProfitLossReport;
+  const withIncome = { ...data, trees: [assetsRoot, incomeRoot, groceries] };
+
+  it('shows the period for income and expenses, balances elsewhere', () => {
+    const period = periodTotals(report, '2026-12-16');
+    const sections = buildAccountSections(withIncome, period);
+    const income = sections.find((s) => s.category === 'INCOME')!;
+    expect(income.label).toBe(`Income · ${period.label}`);
+    expect(income.total).toBe(u(30000));
+    expect(visibleAccountRows(income.roots, new Set(), '', income.periodAmounts)[0].total).toBe(
+      u(30000)
+    );
+    // No activity in the period is zero, not the all-time balance.
+    const expenses = sections.find((s) => s.category === 'EXPENSE')!;
+    expect(visibleAccountRows(expenses.roots, new Set(), '', expenses.periodAmounts)[0].total).toBe(
+      u(0)
+    );
+    expect(sections[0]).toMatchObject({ label: 'Assets', total: u(150) });
+  });
+
+  it('labels the period up to today, not past it', () => {
+    expect(periodTotals(report, '2026-12-16').label).toBe(
+      periodTotals({ ...report, dateTo: '2026-12-16' }, '2027-01-01').label
+    );
+  });
+
+  it('labels all-time balances when there is no period', () => {
+    const labels = buildAccountSections(withIncome).map((s) => s.label);
+    expect(labels).toEqual(['Assets', 'Income · all time', 'Expenses · all time']);
   });
 });
 

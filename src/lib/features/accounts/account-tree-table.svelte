@@ -31,7 +31,10 @@
 
   let rendered = $derived(
     sections
-      .map((section) => ({ section, rows: visibleAccountRows(section.roots, expanded, query) }))
+      .map((section) => ({
+        section,
+        rows: visibleAccountRows(section.roots, expanded, query, section.periodAmounts)
+      }))
       .filter((entry) => entry.rows.length > 0)
   );
 </script>
@@ -40,14 +43,13 @@
   <Table.Header>
     <Table.Row class="bg-muted/75">
       <Table.Head class="text-muted-foreground">Account</Table.Head>
-      <Table.Head class="text-muted-foreground">Type</Table.Head>
       <Table.Head class="text-right text-muted-foreground">Transactions</Table.Head>
       <Table.Head class="text-right text-muted-foreground">Balance</Table.Head>
     </Table.Row>
   </Table.Header>
   <Table.Body>
     {#each rendered as { section, rows } (section.category)}
-      <SectionRow label={section.label} total={section.total} columns={4} />
+      <SectionRow label={section.label} total={section.total} columns={3} />
       {#each rows as row (row.node.guid)}
         <NavRow onNavigate={() => openAccount(row.node.guid)}>
           <Table.Cell class="p-0">
@@ -82,14 +84,17 @@
                   code={row.node.code}
                 />
                 <CommodityBadge commodity={row.node.commodity} {reportCurrency} />
+                {#if row.node.accountType !== section.category}
+                  <!-- The section heading names Asset, Income…; only a narrower type adds anything. -->
+                  <span class="ml-2 shrink-0 text-xs text-muted-foreground">
+                    {accountTypeLabel(row.node.accountType)}
+                  </span>
+                {/if}
               </a>
             </div>
           </Table.Cell>
-          <Table.Cell class="py-1.5 text-sm text-muted-foreground">
-            {accountTypeLabel(row.node.accountType)}
-          </Table.Cell>
           <Table.Cell class="py-1.5 text-right text-sm text-muted-foreground tabular-nums">
-            {formatNumber(row.node.txCount)}
+            {formatNumber(row.count)}
           </Table.Cell>
           <Table.Cell class="py-1.5 text-right">
             <Amount units={row.total} weight={row.hasChildren ? 'semibold' : 'medium'} />
