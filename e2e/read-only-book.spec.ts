@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { type BackendMocks, expect, mockBackend, pnlReport, test } from './fixtures';
 import { DEMO, DEMO_PAGES, DEMO_READ_ONLY } from './demo-pages';
 import { TODAY } from './screenshots/demo-book';
@@ -123,15 +124,19 @@ test('a writable demo book offers the same entry points', async ({ page }) => {
   );
 });
 
-test('list and detail pages disable or hide their write buttons', async ({ page }) => {
-  await mockBackend(page, readOnlyDemo());
+/** A write button that stays on screen, disabled, with the read-only reason as its hint. */
+async function expectDisabled(page: Page, name: string) {
+  const button = page.getByRole('button', { name, exact: true });
+  await expect(button).toHaveAttribute('aria-disabled', 'true');
+  await button.hover();
+  await expect(page.getByRole('tooltip')).toHaveText(REASON);
+}
 
-  const disabled = async (name: string) => {
-    const button = page.getByRole('button', { name, exact: true });
-    await expect(button).toHaveAttribute('aria-disabled', 'true');
-    await button.hover();
-    await expect(page.getByRole('tooltip')).toHaveText(REASON);
-  };
+// One test per group of pages: WebKit on CI takes a second or two per page,
+// so a single walk through all of them outgrows the test timeout.
+test('account and transaction pages disable or hide their write buttons', async ({ page }) => {
+  await mockBackend(page, readOnlyDemo());
+  const disabled = (name: string) => expectDisabled(page, name);
 
   await page.goto('/accounts');
   await disabled('New account');
@@ -154,6 +159,11 @@ test('list and detail pages disable or hide their write buttons', async ({ page 
   await expect(page.getByRole('menuitem', { name: 'Duplicate' })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: 'Add files' })).toHaveCount(0);
+});
+
+test('planning pages disable or hide their write buttons', async ({ page }) => {
+  await mockBackend(page, readOnlyDemo());
+  const disabled = (name: string) => expectDisabled(page, name);
 
   await page.goto('/scheduled');
   await disabled('New schedule');
@@ -173,6 +183,11 @@ test('list and detail pages disable or hide their write buttons', async ({ page 
 
   await page.goto('/budgets');
   await disabled('New budget');
+});
+
+test('manage pages and the portfolio disable or hide their write buttons', async ({ page }) => {
+  await mockBackend(page, readOnlyDemo());
+  const disabled = (name: string) => expectDisabled(page, name);
 
   await page.goto('/import-rules');
   await expect(page.getByText('GREENS')).toBeVisible();
