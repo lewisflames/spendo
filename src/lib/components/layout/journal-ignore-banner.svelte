@@ -36,7 +36,7 @@
 
 <div
   role="status"
-  class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-sm"
+  class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-2 text-sm"
 >
   <TriangleAlert aria-hidden="true" class="size-4 shrink-0 text-warning" />
   <p class="min-w-0 flex-1">

@@ -56,7 +56,7 @@
 {/snippet}
 
 {#if notices.length > 0}
-  <div id={listId} class="mb-(--page-gap) flex flex-col gap-2">
+  <div id={listId} class="mb-4 flex flex-col gap-2">
     {#each shown as notice, i (notice.id)}
       {@render notice.render(i === 0 && more > 0 ? toggle : undefined)}
     {/each}

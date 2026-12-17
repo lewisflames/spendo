@@ -101,9 +101,20 @@ const ROUTES: Record<string, Visit[]> = {
     {
       name: 'overview, read-only with a collapsed sidebar',
       url: '/',
-      ready: (page) => page.getByText(/A conflicting copy from/),
+      ready: (page) => page.getByText(/A newer Spendo saved this book/),
       mocks: { ...DEMO_READ_ONLY, fetch_transactions: transactionsFor(8) },
-      localStorage: { 'spendo-settings': { sidebarCollapsed: true } }
+      localStorage: { 'spendo-settings': { sidebarCollapsed: true } },
+      views: [
+        {
+          name: 'every notice',
+          open: async (page) => {
+            await page.getByRole('button', { name: '+2 more' }).click();
+            await expect(page.getByText(/A conflicting copy from/)).toBeVisible();
+            return page.locator('#layout-notices');
+          },
+          close: false
+        }
+      ]
     }
   ],
   '/about': [{ name: 'about', url: '/about', ready: heading('About') }],
