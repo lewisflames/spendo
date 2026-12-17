@@ -86,8 +86,8 @@
 <TableShell>
   <Table.Header>
     <Table.Row class="bg-muted/75">
-      <Table.Head class="text-muted-foreground">Status</Table.Head>
-      <Table.Head class="text-muted-foreground">Name</Table.Head>
+      <Table.Head class="hidden text-muted-foreground @2xl:table-cell">Status</Table.Head>
+      <Table.Head class="w-full max-w-0 min-w-28 text-muted-foreground">Name</Table.Head>
       <Table.Head class="hidden text-muted-foreground @4xl:table-cell">Repeats</Table.Head>
       <Table.Head class="text-muted-foreground">Next due</Table.Head>
       <Table.Head class="text-right text-muted-foreground">Amount</Table.Head>
@@ -105,20 +105,25 @@
         onNavigate={writable ? () => openSchedule(schedule.guid) : null}
         class={writable ? undefined : ''}
       >
-        <Table.Cell class="py-2.5 whitespace-nowrap">
+        <Table.Cell class="hidden py-2.5 whitespace-nowrap @2xl:table-cell">
           <Badge variant={STATUS_VARIANT[badge.tone]}>{badge.label}</Badge>
         </Table.Cell>
-        <Table.Cell class="max-w-48 truncate py-2.5">
+        <Table.Cell class="max-w-0 py-2.5">
+          <!-- The narrowest column drops Status: its badge moves here. -->
+          <Badge variant={STATUS_VARIANT[badge.tone]} class="mb-1 @2xl:hidden">{badge.label}</Badge>
           {#if writable}
             <a
               href={resolve('/scheduled/[guid]/edit', { guid: schedule.guid })}
-              class="font-medium focus-visible:outline-2 focus-visible:outline-ring"
-              {@attach tooltip(schedule.name)}
+              class="block truncate font-medium focus-visible:outline-2 focus-visible:outline-ring"
+              {@attach tooltip(schedule.name, { truncated: true })}
             >
               {schedule.name}
             </a>
           {:else}
-            <span class="font-medium" {@attach tooltip(schedule.name, { truncated: true })}>
+            <span
+              class="block truncate font-medium"
+              {@attach tooltip(schedule.name, { truncated: true })}
+            >
               {schedule.name}
             </span>
           {/if}
@@ -148,7 +153,7 @@
             <EmptyValue />
           {/if}
           <!-- Narrow windows drop the Repeats column: its text moves here. -->
-          <span class="block text-xs text-muted-foreground @4xl:hidden">
+          <span class="block text-xs whitespace-normal text-muted-foreground @4xl:hidden">
             {frequencyLabel(schedule.frequency, schedule.intervalMult)}{schedule.autoPost
               ? ' · posts automatically'
               : ''}
@@ -170,6 +175,7 @@
                   size="sm"
                   onclick={() => onPost(schedule)}
                   disabled={busy}
+                  aria-label={`Post ${schedule.name}`}
                   {@attach tooltip('Post this occurrence to the ledger')}
                 >
                   <CalendarCheck aria-hidden="true" class="size-3.5" />

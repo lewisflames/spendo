@@ -86,14 +86,16 @@
     'buy'
   ];
 
-  // Narrower windows drop the default columns that matter least first
-  // (container widths: the 1280 px window with the sidebar, the 900 px one
-  // without), so Market value and Alloc never scroll out of sight. Columns
-  // someone turned on themselves always show.
+  // Narrower windows drop the default columns that matter least first, so
+  // Market value, Unrealized and Alloc never scroll out of sight: Realized
+  // under the 1280 px window, Target and Buy under the default 1200 px one,
+  // Price where the 900 px window keeps the sidebar open. Columns someone
+  // turned on themselves always show.
   const NARROW_HIDDEN: Partial<Record<ColumnId, string>> = {
+    price: 'hidden @2xl:table-cell',
     realized: 'hidden @5xl:table-cell',
-    target: 'hidden @4xl:table-cell',
-    buy: 'hidden @4xl:table-cell'
+    target: 'hidden @[52rem]:table-cell',
+    buy: 'hidden @[52rem]:table-cell'
   };
 
   let {
@@ -341,7 +343,7 @@
           <Table.Row class="bg-muted/75">
             <SortHead
               label="Holding"
-              class="w-full max-w-0 min-w-32"
+              class="w-full max-w-0 min-w-28"
               active={sortBy === 'name'}
               dir={sortDir}
               onclick={() => sort.toggle('name')}
@@ -408,7 +410,7 @@
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('price')}
-                <Table.Cell class="py-2.5 text-right tabular-nums">
+                <Table.Cell class="py-2.5 text-right tabular-nums {NARROW_HIDDEN.price}">
                   {#if h.price !== null}
                     {@const stale =
                       h.priceDate !== null && priceStaleDays(h.priceDate) > STALE_PRICE_DAYS}

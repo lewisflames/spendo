@@ -96,16 +96,24 @@
   /** Tags fit on the description's line: a couple, then "+N". */
   const INLINE_TAGS = 2;
 
-  // The text columns share what the date and amount leave, and truncate:
+  // The text columns share what the date and amounts leave, and truncate:
   // `max-w-0` lets a cell shrink below its text in an auto-layout table, and
   // the minimums still fit Amount in at the 900 px window with the sidebar open.
-  // The ledger keeps its own widths.
-  let shared = $derived(variant === 'all');
+  // The ledger has a running balance too, so there Payee and Transfer drop out
+  // of a column that narrow (`e2e/window-widths.spec.ts`).
   const WIDTH = {
-    payee: 'w-[17%] max-w-0 min-w-20',
-    description: 'w-[40%] max-w-0 min-w-28',
-    accounts: 'w-[33%] max-w-0 min-w-24'
+    all: {
+      payee: 'w-[17%] max-w-0 min-w-20',
+      description: 'w-[40%] max-w-0 min-w-24',
+      accounts: 'w-[33%] max-w-0 min-w-24'
+    },
+    account: {
+      payee: 'hidden w-[20%] max-w-0 min-w-20 @2xl:table-cell',
+      description: 'w-[50%] max-w-0 min-w-24',
+      transfer: 'hidden w-[30%] max-w-0 min-w-20 @2xl:table-cell'
+    }
   };
+  let payeeWidth = $derived(WIDTH[variant].payee);
 </script>
 
 {#snippet multiValue(values: string[])}
@@ -113,7 +121,7 @@
     <EmptyValue />
   {:else}
     <div class="flex items-center gap-1">
-      <span class="truncate">{values[0]}</span>
+      <span class="min-w-0 truncate">{values[0]}</span>
       {#if values.length > 1}
         <Badge variant="outline" class="shrink-0 text-[10px] leading-none"
           >+{values.length - 1} more</Badge
@@ -185,10 +193,11 @@
         />
       {/if}
       {#if isVisible('payee')}
-        <Table.Head class="text-muted-foreground">Payee</Table.Head>
+        <Table.Head class={cn('text-muted-foreground', payeeWidth)}>Payee</Table.Head>
       {/if}
       <SortHead
         label="Description"
+        class={WIDTH[variant].description}
         active={sortBy === 'description'}
         dir={sortDir}
         onclick={onSort ? () => onSort('description') : undefined}
@@ -211,7 +220,9 @@
         {/if}
       {:else}
         {#if isVisible('transfer')}
-          <Table.Head class="text-muted-foreground">Transfer</Table.Head>
+          <Table.Head class={cn('text-muted-foreground', WIDTH.account.transfer)}
+            >Transfer</Table.Head
+          >
         {/if}
         {#if isVisible('status')}
           <Table.Head class="w-8 px-0 text-center text-muted-foreground">
@@ -272,7 +283,7 @@
           </Table.Cell>
         {/if}
         {#if isVisible('payee')}
-          <Table.Cell class={cn('py-2.5 text-muted-foreground', shared ? WIDTH.payee : 'max-w-48')}>
+          <Table.Cell class={cn('py-2.5 text-muted-foreground', payeeWidth)}>
             {#if txn.payee}
               <!-- Opens the list filtered to this payee; the row click ignores links. -->
               <!-- eslint-disable svelte/no-navigation-without-resolve -- payeeListHref resolves the path -->
@@ -289,10 +300,10 @@
             {/if}
           </Table.Cell>
         {/if}
-        <Table.Cell class={cn('py-2.5 font-medium', shared ? WIDTH.description : 'max-w-md')}>
+        <Table.Cell class={cn('py-2.5 font-medium', WIDTH[variant].description)}>
           <!-- Tags sit on the description's line so every row keeps one height;
                a narrow cell leaves them to the transaction page. -->
-          <div class={cn('flex min-w-0 items-center gap-2', shared && '@container')}>
+          <div class="@container flex min-w-0 items-center gap-2">
             <!-- Accessible link target for keyboard/middle-click; the row click
                    is a convenience shortcut. Its event must keep bubbling so
                    SvelteKit’s router can intercept it. -->
@@ -339,7 +350,7 @@
           {/if}
           {#if isVisible('accounts')}
             {@const flow = accountFlow(txn.splits)}
-            <Table.Cell class={cn('py-2.5 text-muted-foreground', WIDTH.accounts)}>
+            <Table.Cell class={cn('py-2.5 text-muted-foreground', WIDTH.all.accounts)}>
               {@render flowCell(flow)}
             </Table.Cell>
           {/if}
@@ -351,7 +362,7 @@
         {:else if isDetail(txn)}
           {#if isVisible('transfer')}
             <Table.Cell
-              class="max-w-xs py-2.5 text-muted-foreground"
+              class={cn('py-2.5 text-muted-foreground', WIDTH.account.transfer)}
               {@attach tooltip(txn.counterAccounts.join(', '))}
             >
               {@render multiValue(txn.counterAccounts)}
