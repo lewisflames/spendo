@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { KPI_GRID } from '$lib/components/shared/kpi-grid';
   import { tooltip } from '$lib/attachments/tooltip';
   import { CircleCheck, Scale, Target, Wallet } from '@lucide/svelte';
   import KpiCard from '$lib/components/shared/kpi-card.svelte';
@@ -29,7 +30,7 @@
   const fmtDifference = (units: Units) => withSign(fmt(units), fromUnits(units));
 </script>
 
-<div class="grid grid-cols-1 gap-6 @xl:grid-cols-2 @4xl:grid-cols-4">
+<div class={KPI_GRID[4]}>
   <KpiCard title="Starting (reconciled)" value={fmt(startingBalance)}>
     {#snippet icon()}
       <Wallet aria-hidden="true" class="size-4 text-muted-foreground" />

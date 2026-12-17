@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { KPI_GRID, KPI_GRID_SHORT_4 } from '$lib/components/shared/kpi-grid';
   import { resolve } from '$app/paths';
   import { ArrowDownLeft, ArrowUpRight, CircleCheck, Wallet } from '@lucide/svelte';
   import KpiCard from '$lib/components/shared/kpi-card.svelte';
@@ -19,11 +20,7 @@
   let cleared = $derived(summary.clearedBalance);
 </script>
 
-<div
-  class="grid grid-cols-1 gap-6 @xl:grid-cols-2 {cleared === null
-    ? '@3xl:grid-cols-3'
-    : '@3xl:grid-cols-4'}"
->
+<div class={cleared === null ? KPI_GRID[3] : KPI_GRID_SHORT_4}>
   <KpiCard title="Balance" value={fmt(clampZero(fromUnits(currentBalance)))}>
     {#snippet icon()}
       <Wallet aria-hidden="true" class="size-4 text-muted-foreground" />

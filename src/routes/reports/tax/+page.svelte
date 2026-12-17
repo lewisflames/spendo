@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { KPI_GRID } from '$lib/components/shared/kpi-grid';
   import { PAGE_META } from '$lib/features/nav/page-meta';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { fetchTags, fetchTaxSummary } from '$lib/tauri';
@@ -158,7 +159,7 @@
             </div>
           {/if}
 
-          <div class="grid grid-cols-1 gap-6 @xl:grid-cols-2 @4xl:grid-cols-4">
+          <div class={KPI_GRID[4]}>
             <KpiCard title="Gross income" value={fmt(fromUnits(s.grossIncome))}>
               {#snippet icon()}
                 <Wallet aria-hidden="true" class="size-4 text-muted-foreground" />
