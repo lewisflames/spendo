@@ -1,13 +1,12 @@
 import type {
   AccountNode,
   DetailTransaction,
-  Schedule,
   SplitDetail,
   TransactionDetail
 } from '../src/lib/tauri';
 import { negUnits, sumUnits, toUnits, ZERO_UNITS } from '../src/lib/utils/units';
 import type { BackendMocks } from './fixtures';
-import { DEMO_BOOK, TODAY } from './screenshots/demo-book';
+import { DEMO_BOOK, SCHEDULES, TODAY } from './screenshots/demo-book';
 
 /**
  * The demo book's answers for the pages the screenshots don't visit (details,
@@ -20,7 +19,7 @@ import { DEMO_BOOK, TODAY } from './screenshots/demo-book';
 export const DEMO = {
   account: 'acct-checking',
   transaction: 'tx-detail',
-  schedule: 'sched-rent',
+  schedule: SCHEDULES[0].guid,
   holding: 'cmdty-vwrl',
   budgetAccount: 'exp-groceries',
   conflictCopy: 'Household.sync-conflict-20261018-143022-ABCDEF7.spendo'
@@ -125,60 +124,6 @@ function ledger(): DetailTransaction[] {
     return row;
   });
 }
-
-// ── Schedules ──
-
-const schedule = (fields: Partial<Schedule> & Pick<Schedule, 'guid' | 'name'>): Schedule => ({
-  frequency: 'monthly',
-  intervalMult: 1,
-  startDate: '2024-01-01',
-  endDate: null,
-  maxOccurrences: null,
-  occurrencesPosted: 33,
-  skippedCount: 0,
-  nextDueDate: '2026-11-01',
-  active: true,
-  description: fields.name,
-  num: null,
-  notes: null,
-  payee: null,
-  splits: [
-    {
-      accountGuid: 'acct-checking',
-      accountName: 'Checking',
-      amount: toUnits(-1350),
-      quantity: null,
-      memo: null
-    },
-    {
-      accountGuid: 'exp-rent',
-      accountName: 'Rent',
-      amount: toUnits(1350),
-      quantity: null,
-      memo: null
-    }
-  ],
-  previewAmount: toUnits(-1350),
-  autoPost: false,
-  spreadTotal: false,
-  createdAt: '2024-01-01T09:00:00Z',
-  ...fields
-});
-
-const SCHEDULES: Schedule[] = [
-  schedule({ guid: DEMO.schedule, name: 'Rent', payee: 'Harbour Lane Lettings' }),
-  schedule({ guid: 'sched-power', name: 'Electricity', nextDueDate: '2026-10-05' }),
-  schedule({ guid: 'sched-pass', name: 'Monthly pass', nextDueDate: TODAY, autoPost: true }),
-  schedule({ guid: 'sched-gym', name: 'Gym', active: false, skippedCount: 2 }),
-  schedule({
-    guid: 'sched-sofa',
-    name: 'Sofa instalments',
-    maxOccurrences: 6,
-    occurrencesPosted: 6,
-    nextDueDate: null,
-    spreadTotal: true
-  })
-];
 
 // ── Reconcile ──
 
@@ -392,7 +337,6 @@ export const DEMO_PAGES = {
     lastReconciledCount: 12
   },
 
-  fetch_schedules: SCHEDULES,
   fetch_schedule: SCHEDULES[0],
 
   fetch_budget_years: [YEAR - 1, YEAR],
