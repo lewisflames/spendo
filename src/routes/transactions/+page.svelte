@@ -33,12 +33,13 @@
   import { flattenAccountsForPicker } from '$lib/features/accounts/account-picker-utils';
   import { toast } from '$lib/components/ui/sonner';
   import { toastUndoable } from '$lib/features/undo/undo-actions';
-  import { Button } from '$lib/components/ui/button';
   import { Plus } from '@lucide/svelte';
   import { resolve } from '$app/paths';
   import { PaginationNav } from '$lib/components/shared/pagination-nav';
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import PageSkeleton from '$lib/components/shared/page-skeleton.svelte';
+  import WriteButton from '$lib/components/shared/write-button.svelte';
+  import { bookWritable } from '$lib/features/book/read-only';
   import BookGate from '$lib/components/shared/book-gate.svelte';
   import EmptyState from '$lib/components/shared/empty-state.svelte';
   import EmptyBookPrompt from '$lib/components/shared/empty-book-prompt.svelte';
@@ -229,6 +230,8 @@
   let rows = $derived(res.data?.transactions ?? []);
   let total = $derived(res.data?.total ?? 0);
   let hasSelection = $derived(allMatching || selected.size > 0);
+  // Selecting only leads to bulk edits, so a read-only book offers neither.
+  let writable = $derived(bookWritable());
 
   function clearSelection() {
     selected.clear();
@@ -358,10 +361,10 @@
               <ArrowLeftRight aria-hidden="true" class="text-muted-foreground" />
             {/snippet}
             {#snippet action()}
-              <Button href={resolve('/transactions/new')}>
+              <WriteButton href={resolve('/transactions/new')}>
                 <Plus aria-hidden="true" class="size-4" />
                 New transaction
-              </Button>
+              </WriteButton>
             {/snippet}
           </EmptyState>
         {/if}
@@ -376,7 +379,7 @@
             {sortDir}
             onSort={sort.toggle}
             {visibleColumns}
-            {selected}
+            selected={writable ? selected : null}
             onToggle={toggleRow}
             onToggleAll={togglePage}
             onRangeSelect={selectRange}
@@ -391,7 +394,7 @@
         </DimWrapper>
         <!-- Below the table and sticky to the viewport bottom: showing it never
              pushes the rows the user is clicking. -->
-        {#if hasSelection}
+        {#if hasSelection && writable}
           <BulkEditBar
             count={selected.size}
             {total}

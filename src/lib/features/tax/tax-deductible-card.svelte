@@ -8,6 +8,7 @@
   import { toast } from '$lib/components/ui/sonner';
   import { ReceiptText } from '@lucide/svelte';
   import { saveBookSetting } from '$lib/stores/book-settings.svelte';
+  import { bookWritable } from '$lib/features/book/read-only';
   import { errMsg } from '$lib/utils/error';
   import { plural } from '$lib/utils/format.svelte';
   import type { TagSummary, TaxSummary } from '$lib/tauri';
@@ -70,7 +71,7 @@
         value={d?.tagGuid ?? NONE}
         onValueChange={(v) => void pick(v)}
         {items}
-        disabled={saving || tags.length === 0}
+        disabled={saving || tags.length === 0 || !bookWritable()}
       >
         <Select.Trigger id="tax-deductible-tag" class="w-44">
           <SelectPrimitive.Value placeholder="None" />

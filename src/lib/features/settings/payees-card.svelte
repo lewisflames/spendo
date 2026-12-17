@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { bookWritable } from '$lib/features/book/read-only';
   import { tooltip } from '$lib/attachments/tooltip';
   import * as Card from '$lib/components/ui/card';
   import { Button } from '$lib/components/ui/button';
@@ -33,6 +34,8 @@
     return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   }
 
+  // Renaming and deleting write: a read-only book lists its payees only.
+  let writable = $derived(bookWritable());
   let query = $state('');
   let shown = $derived.by(() => {
     const q = fold(query.trim());
@@ -210,48 +213,50 @@
                     : ''}
                 </span>
               </div>
-              <div class="flex shrink-0 items-center gap-0.5">
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="Rename payee {payee.name}"
-                  {@attach tooltip('Rename')}
-                  disabled={busyGuid !== null}
-                  onclick={() => startEdit(payee)}
-                >
-                  <Pencil aria-hidden="true" class="size-4" />
-                </Button>
-                {#if confirmDeleteGuid === payee.guid}
-                  <Button
-                    variant="destructive"
-                    size="sm"
-                    onclick={() => void handleDelete(payee)}
-                    disabled={busyGuid !== null}
-                  >
-                    {busyGuid === payee.guid ? 'Deleting…' : 'Confirm delete'}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onclick={() => (confirmDeleteGuid = null)}
-                    disabled={busyGuid !== null}
-                  >
-                    Cancel
-                  </Button>
-                {:else}
+              {#if writable}
+                <div class="flex shrink-0 items-center gap-0.5">
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    class="text-destructive hover:text-destructive"
-                    aria-label="Delete payee {payee.name}"
-                    {@attach tooltip('Delete. Transactions stay, just without a payee')}
+                    aria-label="Rename payee {payee.name}"
+                    {@attach tooltip('Rename')}
                     disabled={busyGuid !== null}
-                    onclick={() => void handleDelete(payee)}
+                    onclick={() => startEdit(payee)}
                   >
-                    <Trash2 aria-hidden="true" class="size-4" />
+                    <Pencil aria-hidden="true" class="size-4" />
                   </Button>
-                {/if}
-              </div>
+                  {#if confirmDeleteGuid === payee.guid}
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      onclick={() => void handleDelete(payee)}
+                      disabled={busyGuid !== null}
+                    >
+                      {busyGuid === payee.guid ? 'Deleting…' : 'Confirm delete'}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onclick={() => (confirmDeleteGuid = null)}
+                      disabled={busyGuid !== null}
+                    >
+                      Cancel
+                    </Button>
+                  {:else}
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      class="text-destructive hover:text-destructive"
+                      aria-label="Delete payee {payee.name}"
+                      {@attach tooltip('Delete. Transactions stay, just without a payee')}
+                      disabled={busyGuid !== null}
+                      onclick={() => void handleDelete(payee)}
+                    >
+                      <Trash2 aria-hidden="true" class="size-4" />
+                    </Button>
+                  {/if}
+                </div>
+              {/if}
             {/if}
           </li>
         {/each}

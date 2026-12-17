@@ -34,6 +34,8 @@
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import DimWrapper from '$lib/components/shared/dim-wrapper.svelte';
   import EmptyValue from '$lib/components/shared/empty-value.svelte';
+  import WriteButton from '$lib/components/shared/write-button.svelte';
+  import { bookWritable } from '$lib/features/book/read-only';
   import BookGate from '$lib/components/shared/book-gate.svelte';
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import PageSkeleton from '$lib/components/shared/page-skeleton.svelte';
@@ -63,6 +65,7 @@
   });
 
   let detail = $derived(res.data?.transaction ?? null);
+  let writable = $derived(bookWritable());
   let prevGuid = $derived(res.data?.prevGuid ?? null);
   let nextGuid = $derived(res.data?.nextGuid ?? null);
   let currency = $derived(sessionCurrency());
@@ -160,13 +163,15 @@
             <ChevronRight aria-hidden="true" class="size-4" />
           </Button>
         </ButtonGroup.Root>
-        <Button href={resolve('/transactions/[guid]/edit', { guid: d.guid })}>
+        <WriteButton href={resolve('/transactions/[guid]/edit', { guid: d.guid })}>
           <Pencil aria-hidden="true" class="size-4" />
           Edit
-        </Button>
+        </WriteButton>
         <OverflowMenu
           actions={[
-            { label: 'Duplicate', icon: CopyPlus, onSelect: duplicateTransaction },
+            ...(writable
+              ? [{ label: 'Duplicate', icon: CopyPlus, onSelect: duplicateTransaction }]
+              : []),
             { label: 'Copy GUID', icon: Copy, onSelect: () => void copyGuid() }
           ]}
         />

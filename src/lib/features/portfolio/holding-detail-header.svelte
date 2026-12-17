@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { Button } from '$lib/components/ui/button';
+  import WriteButton from '$lib/components/shared/write-button.svelte';
+  import { bookWritable } from '$lib/features/book/read-only';
   import { Coins, HandCoins, Pencil, RefreshCw } from '@lucide/svelte';
   import PageHeader, { type Breadcrumb } from '$lib/components/layout/page-header.svelte';
   import OverflowMenu from '$lib/components/shared/overflow-menu.svelte';
@@ -28,6 +29,8 @@
     children?: Snippet;
   } = $props();
 
+  let writable = $derived(bookWritable());
+
   let positionLabel = $derived(
     holding.shares !== 0 ? null : holding.accounts.length > 0 ? 'Closed' : 'Not held'
   );
@@ -41,19 +44,22 @@
   {#if children}
     {@render children()}
   {/if}
-  <Button variant="outline" onclick={onRefresh} disabled={refreshing}>
+  <WriteButton variant="outline" onclick={onRefresh} disabled={refreshing}>
     <RefreshCw aria-hidden="true" class="size-4 {refreshing ? 'animate-spin' : ''}" />
     {refreshing ? 'Refreshing…' : 'Refresh prices'}
-  </Button>
+  </WriteButton>
+  <!-- Each of these writes: a read-only book has no menu. -->
   <OverflowMenu
-    actions={[
-      { label: 'Edit Yahoo symbol', icon: Pencil, onSelect: onEditSymbol },
-      {
-        label: 'Record dividend',
-        icon: Coins,
-        onSelect: onRecordDividend
-      },
-      { label: 'Dividend accounts', icon: HandCoins, onSelect: onEditDividends }
-    ]}
+    actions={writable
+      ? [
+          { label: 'Edit Yahoo symbol', icon: Pencil, onSelect: onEditSymbol },
+          {
+            label: 'Record dividend',
+            icon: Coins,
+            onSelect: onRecordDividend
+          },
+          { label: 'Dividend accounts', icon: HandCoins, onSelect: onEditDividends }
+        ]
+      : []}
   />
 </PageHeader>

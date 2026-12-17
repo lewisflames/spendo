@@ -4,14 +4,19 @@
   import { resolve } from '$app/paths';
   import { FileUp, Settings } from '@lucide/svelte';
   import { modKeyLabel } from '$lib/utils/platform';
+  import { readOnlyReason } from '$lib/features/book/read-only';
 
   const modKey = modKeyLabel();
+  // Also shown with no book open (BookGate), which isn't read-only.
+  let readOnly = $derived(readOnlyReason() !== null);
 </script>
 
 <EmptyState
   card
   title="This book is empty"
-  description={`Bring in a bank CSV from the book menu at the bottom of the sidebar, or press ${modKey}+K and search for “import”. Imported transactions will show up here.`}
+  description={!readOnly
+    ? `Bring in a bank CSV from the book menu at the bottom of the sidebar, or press ${modKey}+K and search for “import”. Imported transactions will show up here.`
+    : 'It’s read-only here, so nothing can be imported into it.'}
 >
   {#snippet icon()}
     <FileUp aria-hidden="true" class="text-muted-foreground" />

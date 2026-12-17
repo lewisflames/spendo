@@ -4,6 +4,7 @@
   import { dbSession, dbBootstrapping } from '$lib/stores/db.svelte';
   import { fetchAccounts, fetchReconcileSummaries } from '$lib/tauri';
   import { plural } from '$lib/utils/format.svelte';
+  import WriteButton from '$lib/components/shared/write-button.svelte';
   import BookGate from '$lib/components/shared/book-gate.svelte';
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import PageSkeleton from '$lib/components/shared/page-skeleton.svelte';
@@ -11,7 +12,6 @@
   import DimWrapper from '$lib/components/shared/dim-wrapper.svelte';
   import EmptyState from '$lib/components/shared/empty-state.svelte';
   import FilteredEmptyState from '$lib/components/shared/filtered-empty-state.svelte';
-  import { Button } from '$lib/components/ui/button';
   import { FilterToolbar } from '$lib/components/shared/filter-toolbar';
   import { useDebouncedSearch } from '$lib/hooks/use-debounced-search.svelte';
   import { useUrlParams, debouncedSearchParam } from '$lib/hooks/use-url-params.svelte';
@@ -115,10 +115,10 @@
               <Scale aria-hidden="true" class="text-muted-foreground" />
             {/snippet}
             {#snippet action()}
-              <Button variant="outline" onclick={openAccountDialog}>
+              <WriteButton variant="outline" onclick={openAccountDialog}>
                 <Plus aria-hidden="true" class="size-4" />
                 New account
-              </Button>
+              </WriteButton>
             {/snippet}
           </EmptyState>
         {/if}

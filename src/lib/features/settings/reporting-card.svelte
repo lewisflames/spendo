@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { bookWritable } from '$lib/features/book/read-only';
   import * as Card from '$lib/components/ui/card';
   import * as Select from '$lib/components/ui/select';
   import { Switch } from '$lib/components/ui/switch';
@@ -75,7 +76,7 @@
               void handleBookSetting('fiscalYearStartMonth', month);
           }}
           items={fyMonths}
-          disabled={savingBookKey}
+          disabled={savingBookKey || !bookWritable()}
         >
           <Select.Trigger id="setting-fy-start" class="w-36">
             <SelectPrimitive.Value placeholder="Select month" />
@@ -109,7 +110,7 @@
               void handleBookSetting('defaultPnlPeriod', v);
           }}
           items={pnlPeriods}
-          disabled={savingBookKey}
+          disabled={savingBookKey || !bookWritable()}
         >
           <Select.Trigger id="setting-pnl-period" class="w-44">
             <SelectPrimitive.Value placeholder="Select period" />
@@ -137,7 +138,7 @@
             if (v === 'fifo' || v === 'average') void handleBookSetting('costBasisMethod', v);
           }}
           items={costMethods}
-          disabled={savingBookKey}
+          disabled={savingBookKey || !bookWritable()}
         >
           <Select.Trigger id="setting-cost-method" class="w-36">
             <SelectPrimitive.Value placeholder="Select method" />
@@ -160,7 +161,7 @@
         checked={bookSettings.value.priceAutoRefresh === 'on_startup'}
         onCheckedChange={(v) =>
           void handleBookSetting('priceAutoRefresh', v ? 'on_startup' : 'off')}
-        disabled={!dbSession.value || savingBookKey}
+        disabled={!bookWritable() || savingBookKey}
         aria-label="Auto-refresh prices on portfolio open"
       />
     </SettingSelectRow>

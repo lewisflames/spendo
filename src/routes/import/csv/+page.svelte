@@ -13,7 +13,7 @@
   <meta name="description" content={meta.description} />
 </svelte:head>
 
-<BookGate title={meta.title} description={meta.description}>
+<BookGate writes title={meta.title} description={meta.description}>
   <div class="page-form page-stack">
     <PageHeader
       title={meta.title}

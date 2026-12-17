@@ -1,4 +1,6 @@
 <script lang="ts">
+  import WriteButton from '$lib/components/shared/write-button.svelte';
+  import { bookWritable } from '$lib/features/book/read-only';
   import { tooltip } from '$lib/attachments/tooltip';
   import * as Card from '$lib/components/ui/card';
   import { Button } from '$lib/components/ui/button';
@@ -34,6 +36,8 @@
     label: 'We couldn’t load your accounts'
   });
 
+  // Rules live in the book: a read-only one lists them without the edits.
+  const writable = $derived(bookWritable());
   const rules = $derived(rulesRes.data ?? []);
   const pickerOptions = $derived(
     flattenAccountsForPicker(accountsRes.data?.trees, { hidePlaceholders: true })
@@ -111,10 +115,10 @@
           Nothing yet
         {/if}
       </p>
-      <Button variant="outline" size="sm" onclick={openCreate}>
+      <WriteButton variant="outline" size="sm" onclick={openCreate}>
         <Plus aria-hidden="true" class="size-4" />
         Add rule
-      </Button>
+      </WriteButton>
     </div>
 
     {#if accountsRes.error}
@@ -145,68 +149,70 @@
                 code={rule.accountCode}
               />
             </span>
-            <div class="flex shrink-0 items-center gap-0.5">
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Move rule up"
-                {@attach tooltip('Move up')}
-                disabled={i === 0 || movingId !== null || deletingId !== null}
-                onclick={() => void moveRule(i, -1)}
-              >
-                <ArrowUp aria-hidden="true" class="size-4" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Move rule down"
-                {@attach tooltip('Move down')}
-                disabled={i === rules.length - 1 || movingId !== null || deletingId !== null}
-                onclick={() => void moveRule(i, 1)}
-              >
-                <ArrowDown aria-hidden="true" class="size-4" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Edit import rule"
-                {@attach tooltip('Edit')}
-                disabled={deletingId !== null}
-                onclick={() => openEdit(rule)}
-              >
-                <Pencil aria-hidden="true" class="size-4" />
-              </Button>
-              {#if confirmDeleteId === rule.id}
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  onclick={() => void handleDelete(rule)}
-                  disabled={deletingId !== null}
-                >
-                  {deletingId === rule.id ? 'Deleting…' : 'Confirm delete'}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onclick={() => (confirmDeleteId = null)}
-                  disabled={deletingId !== null}
-                >
-                  Cancel
-                </Button>
-              {:else}
+            {#if writable}
+              <div class="flex shrink-0 items-center gap-0.5">
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  class="text-destructive hover:text-destructive"
-                  aria-label="Delete import rule"
-                  {@attach tooltip('Delete')}
-                  disabled={deletingId !== null}
-                  onclick={() => void handleDelete(rule)}
+                  aria-label="Move rule up"
+                  {@attach tooltip('Move up')}
+                  disabled={i === 0 || movingId !== null || deletingId !== null}
+                  onclick={() => void moveRule(i, -1)}
                 >
-                  <Trash2 aria-hidden="true" class="size-4" />
+                  <ArrowUp aria-hidden="true" class="size-4" />
                 </Button>
-              {/if}
-            </div>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Move rule down"
+                  {@attach tooltip('Move down')}
+                  disabled={i === rules.length - 1 || movingId !== null || deletingId !== null}
+                  onclick={() => void moveRule(i, 1)}
+                >
+                  <ArrowDown aria-hidden="true" class="size-4" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Edit import rule"
+                  {@attach tooltip('Edit')}
+                  disabled={deletingId !== null}
+                  onclick={() => openEdit(rule)}
+                >
+                  <Pencil aria-hidden="true" class="size-4" />
+                </Button>
+                {#if confirmDeleteId === rule.id}
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    onclick={() => void handleDelete(rule)}
+                    disabled={deletingId !== null}
+                  >
+                    {deletingId === rule.id ? 'Deleting…' : 'Confirm delete'}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onclick={() => (confirmDeleteId = null)}
+                    disabled={deletingId !== null}
+                  >
+                    Cancel
+                  </Button>
+                {:else}
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    class="text-destructive hover:text-destructive"
+                    aria-label="Delete import rule"
+                    {@attach tooltip('Delete')}
+                    disabled={deletingId !== null}
+                    onclick={() => void handleDelete(rule)}
+                  >
+                    <Trash2 aria-hidden="true" class="size-4" />
+                  </Button>
+                {/if}
+              </div>
+            {/if}
           </li>
         {/each}
       </ul>

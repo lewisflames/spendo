@@ -38,6 +38,7 @@
   import { keyboardShortcutsDialog } from '$lib/stores/ui.svelte';
   import { bookDisplayName, bookFolder } from '$lib/utils/book';
   import { plural } from '$lib/utils/format.svelte';
+  import { readOnlyReason } from '$lib/features/book/read-only';
 
   const bookName = $derived(bookDisplayName(activeBookPath.value));
   const bookSubtitle = $derived.by(() => {
@@ -52,6 +53,8 @@
     return currency ? `${currency} · ${count}` : count;
   });
 
+  // Why writes are off, or null in a writable book.
+  const readOnly = $derived(readOnlyReason());
   const updateEntry = $derived(updateNavEntry());
 
   // Resolve active state and badge counts once per render pass.
@@ -78,15 +81,30 @@
     <Sidebar.Group class="pr-0">
       <Sidebar.Menu>
         <Sidebar.MenuItem>
+          <!-- A read-only book keeps the button in place, disabled, with the
+               reason as its hint. -->
           <Sidebar.MenuButton
-            class="bg-sidebar-primary text-sidebar-primary-foreground hover:bg-sidebar-primary/90 hover:text-sidebar-primary-foreground active:bg-sidebar-primary/90 active:text-sidebar-primary-foreground"
-            tooltipContent="New transaction"
+            class="bg-sidebar-primary text-sidebar-primary-foreground hover:bg-sidebar-primary/90 hover:text-sidebar-primary-foreground active:bg-sidebar-primary/90 active:text-sidebar-primary-foreground aria-disabled:pointer-events-auto aria-disabled:cursor-not-allowed"
+            tooltipContent={readOnly ? undefined : 'New transaction'}
           >
             {#snippet child({ props })}
-              <a href={resolve('/transactions/new')} {...props}>
-                <Plus aria-hidden="true" />
-                <span class="group-data-[collapsible=icon]:sr-only">New transaction</span>
-              </a>
+              {#if readOnly}
+                <button
+                  {...props}
+                  type="button"
+                  aria-disabled="true"
+                  onclick={(e) => e.preventDefault()}
+                  {@attach tooltip(readOnly)}
+                >
+                  <Plus aria-hidden="true" />
+                  <span class="group-data-[collapsible=icon]:sr-only">New transaction</span>
+                </button>
+              {:else}
+                <a href={resolve('/transactions/new')} {...props}>
+                  <Plus aria-hidden="true" />
+                  <span class="group-data-[collapsible=icon]:sr-only">New transaction</span>
+                </a>
+              {/if}
             {/snippet}
           </Sidebar.MenuButton>
         </Sidebar.MenuItem>
@@ -212,10 +230,12 @@
               <FolderSearch aria-hidden="true" />
               Show in folder
             </DropdownMenu.Item>
-            <DropdownMenu.Item onclick={() => openCsvImport()}>
-              <Upload aria-hidden="true" />
-              Import bank CSV…
-            </DropdownMenu.Item>
+            {#if !readOnly}
+              <DropdownMenu.Item onclick={() => openCsvImport()}>
+                <Upload aria-hidden="true" />
+                Import bank CSV…
+              </DropdownMenu.Item>
+            {/if}
             <DropdownMenu.Sub>
               <DropdownMenu.SubTrigger>
                 <FileDown aria-hidden="true" />

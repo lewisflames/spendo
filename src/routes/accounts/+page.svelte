@@ -2,6 +2,7 @@
   import { ChevronsDownUp, ChevronsUpDown, Landmark, Plus } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import PageHeader from '$lib/components/layout/page-header.svelte';
+  import WriteButton from '$lib/components/shared/write-button.svelte';
   import BookGate from '$lib/components/shared/book-gate.svelte';
   import DimWrapper from '$lib/components/shared/dim-wrapper.svelte';
   import EmptyState from '$lib/components/shared/empty-state.svelte';
@@ -106,10 +107,10 @@
         : meta.description}
     >
       {#if dbSession.value}
-        <Button onclick={openAccountDialog}>
+        <WriteButton onclick={openAccountDialog}>
           <Plus aria-hidden="true" class="size-4" />
           New account
-        </Button>
+        </WriteButton>
       {/if}
     </PageHeader>
 
@@ -132,10 +133,10 @@
             <Landmark aria-hidden="true" class="text-muted-foreground" />
           {/snippet}
           {#snippet action()}
-            <Button onclick={openAccountDialog}>
+            <WriteButton onclick={openAccountDialog}>
               <Plus aria-hidden="true" class="size-4" />
               New account
-            </Button>
+            </WriteButton>
           {/snippet}
         </EmptyState>
       {:else}

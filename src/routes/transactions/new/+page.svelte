@@ -131,6 +131,7 @@
 </svelte:head>
 
 <BookGate
+  writes
   title={duplicateGuid ? 'Duplicate transaction' : 'New transaction'}
   description={duplicateGuid
     ? 'Copy a transaction and its splits'

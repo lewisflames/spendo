@@ -1,4 +1,5 @@
 <script lang="ts">
+  import WriteButton from '$lib/components/shared/write-button.svelte';
   import * as Card from '$lib/components/ui/card';
   import { Button } from '$lib/components/ui/button';
   import * as Dialog from '$lib/components/ui/dialog';
@@ -55,13 +56,13 @@
       class="w-full"
     >
       <Dialog.Root bind:open={clearDialogOpen}>
-        <Button
+        <WriteButton
           variant="destructive"
           disabled={!dbSession.value || clearing}
           onclick={() => (clearDialogOpen = true)}
         >
           Clear all data
-        </Button>
+        </WriteButton>
         <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-lg">
           <Dialog.Header>
             <Dialog.Title>Clear all data?</Dialog.Title>

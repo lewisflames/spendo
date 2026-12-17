@@ -18,7 +18,7 @@
   <meta name="description" content="Set up a recurring transaction" />
 </svelte:head>
 
-<BookGate title="New schedule" description="Set up a recurring transaction">
+<BookGate writes title="New schedule" description="Set up a recurring transaction">
   <div class="page-form page-stack">
     <ScheduleForm
       mode="create"

@@ -581,7 +581,11 @@
 
 <svelte:window onkeydown={onWindowKeydown} />
 
-<BookGate title="Reconcile" description="Tick cleared transactions until the difference is zero">
+<BookGate
+  writes
+  title="Reconcile"
+  description="Tick cleared transactions until the difference is zero"
+>
   <div class="page-stack">
     <PageHeader
       title={res.data ? `Reconcile ${res.data.accountName}` : 'Reconcile'}

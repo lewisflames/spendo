@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { bookWritable } from '$lib/features/book/read-only';
   import { resolve } from '$app/paths';
   import { tooltip } from '$lib/attachments/tooltip';
   import * as Card from '$lib/components/ui/card';
@@ -21,6 +22,8 @@
   });
   const tags = $derived(tagsRes.data ?? []);
 
+  // Renaming and deleting write: a read-only book lists its tags only.
+  let writable = $derived(bookWritable());
   let editingGuid = $state<string | null>(null);
   let draft = $state('');
   let busyGuid = $state<string | null>(null);
@@ -169,48 +172,50 @@
                     : ''}
                 </span>
               </div>
-              <div class="flex shrink-0 items-center gap-0.5">
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="Rename tag {tag.name}"
-                  {@attach tooltip('Rename')}
-                  disabled={busyGuid !== null}
-                  onclick={() => startEdit(tag)}
-                >
-                  <Pencil aria-hidden="true" class="size-4" />
-                </Button>
-                {#if confirmDeleteGuid === tag.guid}
-                  <Button
-                    variant="destructive"
-                    size="sm"
-                    onclick={() => void handleDelete(tag)}
-                    disabled={busyGuid !== null}
-                  >
-                    {busyGuid === tag.guid ? 'Deleting…' : 'Confirm delete'}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onclick={() => (confirmDeleteGuid = null)}
-                    disabled={busyGuid !== null}
-                  >
-                    Cancel
-                  </Button>
-                {:else}
+              {#if writable}
+                <div class="flex shrink-0 items-center gap-0.5">
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    class="text-destructive hover:text-destructive"
-                    aria-label="Delete tag {tag.name}"
-                    {@attach tooltip('Delete. Transactions stay, just without this tag')}
+                    aria-label="Rename tag {tag.name}"
+                    {@attach tooltip('Rename')}
                     disabled={busyGuid !== null}
-                    onclick={() => void handleDelete(tag)}
+                    onclick={() => startEdit(tag)}
                   >
-                    <Trash2 aria-hidden="true" class="size-4" />
+                    <Pencil aria-hidden="true" class="size-4" />
                   </Button>
-                {/if}
-              </div>
+                  {#if confirmDeleteGuid === tag.guid}
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      onclick={() => void handleDelete(tag)}
+                      disabled={busyGuid !== null}
+                    >
+                      {busyGuid === tag.guid ? 'Deleting…' : 'Confirm delete'}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onclick={() => (confirmDeleteGuid = null)}
+                      disabled={busyGuid !== null}
+                    >
+                      Cancel
+                    </Button>
+                  {:else}
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      class="text-destructive hover:text-destructive"
+                      aria-label="Delete tag {tag.name}"
+                      {@attach tooltip('Delete. Transactions stay, just without this tag')}
+                      disabled={busyGuid !== null}
+                      onclick={() => void handleDelete(tag)}
+                    >
+                      <Trash2 aria-hidden="true" class="size-4" />
+                    </Button>
+                  {/if}
+                </div>
+              {/if}
             {/if}
           </li>
         {/each}

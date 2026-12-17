@@ -46,7 +46,7 @@
   <meta name="description" content="Change a recurring transaction" />
 </svelte:head>
 
-<BookGate title="Edit schedule" description="Change a recurring transaction">
+<BookGate writes title="Edit schedule" description="Change a recurring transaction">
   <div class="page-form page-stack">
     {#if (res.loading || dbBootstrapping.value) && !res.data}
       <PageSkeleton variant="form" />

@@ -11,7 +11,7 @@
     ReceiptText,
     Wallet
   } from '@lucide/svelte';
-  import { Button } from '$lib/components/ui/button';
+  import WriteButton from '$lib/components/shared/write-button.svelte';
   import BookGate from '$lib/components/shared/book-gate.svelte';
   import DimWrapper from '$lib/components/shared/dim-wrapper.svelte';
   import EmptyState from '$lib/components/shared/empty-state.svelte';
@@ -90,10 +90,10 @@
         onPrev={() => (yearSel = String(Math.max(bounds.min, year - 1)))}
         onNext={() => (yearSel = String(Math.min(bounds.max, year + 1)))}
       />
-      <Button variant="outline" onclick={() => (rolesOpen = true)}>
+      <WriteButton variant="outline" onclick={() => (rolesOpen = true)}>
         <ListChecks aria-hidden="true" class="size-4" />
         Tax roles
-      </Button>
+      </WriteButton>
       <OverflowMenu
         actions={[
           {
@@ -125,10 +125,10 @@
             <BadgePercent aria-hidden="true" class="text-muted-foreground" />
           {/snippet}
           {#snippet action()}
-            <Button onclick={() => (rolesOpen = true)}>
+            <WriteButton onclick={() => (rolesOpen = true)}>
               <ListChecks aria-hidden="true" class="size-4" />
               Set up tax roles
-            </Button>
+            </WriteButton>
           {/snippet}
         </EmptyState>
       {:else}
@@ -152,9 +152,9 @@
                 {s.untagged.length === 1 ? 'has' : 'have'} no tax role:
                 {s.untagged.map((l) => l.accountName).join(', ')}.
               </p>
-              <Button variant="outline" size="sm" onclick={() => (rolesOpen = true)}>
+              <WriteButton variant="outline" size="sm" onclick={() => (rolesOpen = true)}>
                 Assign roles
-              </Button>
+              </WriteButton>
             </div>
           {/if}
 

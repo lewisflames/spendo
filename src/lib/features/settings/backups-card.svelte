@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { bookWritable } from '$lib/features/book/read-only';
   import { tooltip } from '$lib/attachments/tooltip';
   import * as Card from '$lib/components/ui/card';
   import { Button } from '$lib/components/ui/button';
@@ -135,7 +136,7 @@
       <Switch
         checked={bookSettings.value.autoBackup === 'daily'}
         onCheckedChange={(v) => void handleAutoBackup(v)}
-        disabled={!bookOpen || savingSetting}
+        disabled={!bookOpen || savingSetting || !bookWritable()}
         aria-label="Take a daily backup"
       />
     </SettingSelectRow>
@@ -158,15 +159,18 @@
                 {REASON_LABEL[entry.reason]} &middot; {formatBytes(entry.byteSize)}
               </span>
             </div>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onclick={() => ask('restore', entry)}
-            >
-              <ArchiveRestore aria-hidden="true" class="size-4" />
-              Restore
-            </Button>
+            <!-- Restoring rewrites the book: not in a read-only one. -->
+            {#if bookWritable()}
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onclick={() => ask('restore', entry)}
+              >
+                <ArchiveRestore aria-hidden="true" class="size-4" />
+                Restore
+              </Button>
+            {/if}
             <Button
               variant="ghost"
               size="icon"

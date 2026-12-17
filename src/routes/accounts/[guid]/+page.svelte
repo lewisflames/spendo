@@ -20,6 +20,8 @@
   import { fetchAccountDetail } from '$lib/tauri';
   import { clampZero, sessionCurrency } from '$lib/utils/format.svelte';
   import { fromUnits, ZERO_UNITS } from '$lib/utils/units';
+  import WriteButton from '$lib/components/shared/write-button.svelte';
+  import { bookWritable } from '$lib/features/book/read-only';
   import BookGate from '$lib/components/shared/book-gate.svelte';
   import { useDebouncedSearch } from '$lib/hooks/use-debounced-search.svelte';
   import {
@@ -156,9 +158,10 @@
   });
 
   // A writable book can add to any non-placeholder account: the full form
-  // always, the inline row where two value-only splits are enough.
-  let writable = $derived(!!dbSession.value && !dbSession.value.summary.readOnly);
-  let canAdd = $derived(writable && !!res.data && !res.data.account.placeholder);
+  // always, the inline row where two value-only splits are enough. A
+  // read-only one keeps Add transaction, disabled, and hides the rest.
+  let writable = $derived(bookWritable());
+  let canAdd = $derived(!!res.data && !res.data.account.placeholder);
   let inlineAccount = $derived(
     writable && res.data && canEnterInline(res.data.account) ? res.data.account : null
   );
@@ -212,7 +215,7 @@
 
   let moreActions = $derived.by((): OverflowAction[] => {
     const a = res.data?.account;
-    if (!a || !guid) return [];
+    if (!a || !guid || !writable) return [];
     return [
       ...(isReconcilable(a.accountType, a.placeholder)
         ? [{ label: 'Reconcile', icon: CircleCheck, href: resolve('/reconcile/[guid]', { guid }) }]
@@ -269,16 +272,18 @@
     {:else if res.data}
       <AccountDetailHeader account={res.data.account} summary={res.data.summary} {breadcrumbs}>
         {#if dbSession.value}
-          <Button variant="outline" onclick={() => (editOpen = true)}>
-            <Pencil aria-hidden="true" class="size-4" />
-            Edit
-          </Button>
+          {#if writable}
+            <Button variant="outline" onclick={() => (editOpen = true)}>
+              <Pencil aria-hidden="true" class="size-4" />
+              Edit
+            </Button>
+          {/if}
           {#if canAdd}
             <!-- eslint-disable svelte/no-navigation-without-resolve -- newTransactionHref resolves the path -->
-            <Button href={newTransactionHref({ accountGuid: res.data.account.guid })}>
+            <WriteButton href={newTransactionHref({ accountGuid: res.data.account.guid })}>
               <Plus aria-hidden="true" class="size-4" />
               Add transaction
-            </Button>
+            </WriteButton>
             <!-- eslint-enable svelte/no-navigation-without-resolve -->
           {/if}
           <OverflowMenu actions={moreActions} />
