@@ -6,11 +6,13 @@
   import {
     clampZero,
     EMPTY_DASH,
+    fmtPct,
     formatSessionCurrency,
     resultColor,
     withSign
   } from '$lib/utils/format.svelte';
   import type { Decimal } from '$lib/utils/units';
+  import type { KpiChange } from '$lib/utils/kpi-change';
   import type { Snippet } from 'svelte';
 
   /**
@@ -34,7 +36,8 @@
     settled = null,
     loading = false,
     href,
-    linkLabel
+    linkLabel,
+    change = null
   }: {
     icon?: Snippet;
     title?: string;
@@ -53,7 +56,15 @@
     href?: string;
     /** Accessible name for the card link; defaults to `title`. */
     linkLabel?: string;
+    /**
+     * A move against an earlier period, under the value: the percentage tinted
+     * like a result (`positiveGood` decides which way is good), then the signed
+     * difference through `format`. `null` hides it.
+     */
+    change?: KpiChange | null;
   } = $props();
+
+  let changeValue = $derived(change ? clampZero(change.difference) : null);
 
   let resultValue = $derived(
     tone === 'result' && result !== null && result !== undefined ? clampZero(result) : null
@@ -115,6 +126,24 @@
           </div>
         {:else}
           <p class={cn('text-2xl font-bold tracking-tight tabular-nums', toneClass)}>{shown}</p>
+        {/if}
+        {#if change && changeValue !== null}
+          <p class="mt-1 text-xs text-muted-foreground tabular-nums">
+            {#if changeValue === 0}
+              No change {change.label}
+            {:else if change.pct === null}
+              <span class={cn('font-medium', resultColor(changeValue, positiveGood))}
+                >{withSign(format(changeValue), changeValue)}</span
+              >
+              {change.label}
+            {:else}
+              <span class={cn('font-medium', resultColor(changeValue, positiveGood))}
+                >{fmtPct(change.pct)}</span
+              >
+              · {withSign(format(changeValue), changeValue)}
+              {change.label}
+            {/if}
+          </p>
         {/if}
       </Card.Content>
     {/if}
