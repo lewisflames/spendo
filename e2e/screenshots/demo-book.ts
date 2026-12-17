@@ -1,4 +1,10 @@
-import type { AccountNode, Command, CommandResults, TransactionRow } from '../../src/lib/tauri';
+import type {
+  AccountNode,
+  Command,
+  CommandResults,
+  Schedule,
+  TransactionRow
+} from '../../src/lib/tauri';
 import { fromUnits, toUnits, ZERO_UNITS, type Units } from '../../src/lib/utils/units';
 
 /**
@@ -820,8 +826,9 @@ function pnlThisMonth() {
   return {
     dateFrom: `${CURRENT_MONTH}-01`,
     dateTo: TODAY,
-    prevDateFrom: '2026-09-01',
-    prevDateTo: '2026-09-20',
+    // `computePrevRange` of October 1–20: the 20 days before it.
+    prevDateFrom: '2026-09-11',
+    prevDateTo: '2026-09-30',
     reportCurrency: CURRENCY,
     incomeRows: [row('inc-salary', 'Salary', SALARY, SALARY)],
     incomeRootGuid: 'acct-income',
@@ -854,7 +861,7 @@ const BUDGETS: Record<string, number> = {
   'exp-housing': 18600,
   'exp-groceries': 6600,
   'exp-dining': 2100,
-  'exp-transport': 2100,
+  'exp-transport': 1900,
   'exp-travel': 3500,
   'exp-shopping': 2400,
   'exp-health': 900,
@@ -890,6 +897,78 @@ function budgetRows() {
     };
   });
 }
+
+// ── Schedules ──
+
+/** A monthly schedule moving `amount` from `from` to `to` (an expense, or income when `from` is one). */
+function schedule(
+  fields: Partial<Schedule> & Pick<Schedule, 'guid' | 'name'>,
+  [from, to, amount]: [string, string, number] = ['acct-checking', 'exp-rent', 1350]
+): Schedule {
+  const split = (accountGuid: string, value: number) => ({
+    accountGuid,
+    accountName: ACCOUNT_NAMES[accountGuid],
+    amount: toUnits(value),
+    quantity: null,
+    memo: null
+  });
+  return {
+    frequency: 'monthly',
+    intervalMult: 1,
+    startDate: '2024-01-01',
+    endDate: null,
+    maxOccurrences: null,
+    occurrencesPosted: 33,
+    skippedCount: 0,
+    nextDueDate: '2026-11-01',
+    active: true,
+    description: fields.name,
+    num: null,
+    notes: null,
+    payee: null,
+    splits: [split(from, -amount), split(to, amount)],
+    previewAmount: toUnits(amount),
+    autoPost: false,
+    spreadTotal: false,
+    createdAt: '2024-01-01T09:00:00Z',
+    ...fields
+  };
+}
+
+/** Rent first (the detail page opens it); Electricity is the one due. */
+export const SCHEDULES: Schedule[] = [
+  schedule({ guid: 'sched-rent', name: 'Rent', payee: PAYEES.landlord }),
+  schedule({ guid: 'sched-power', name: 'Electricity', nextDueDate: '2026-10-05' }, [
+    'acct-checking',
+    'exp-utilities',
+    96.4
+  ]),
+  schedule({ guid: 'sched-salary', name: 'Salary', nextDueDate: '2026-10-25' }, [
+    'inc-salary',
+    'acct-checking',
+    SALARY
+  ]),
+  schedule(
+    { guid: 'sched-pass', name: 'Monthly pass', nextDueDate: '2026-10-27', autoPost: true },
+    ['acct-checking', 'exp-transit', 49]
+  ),
+  schedule({ guid: 'sched-gym', name: 'Gym', active: false, skippedCount: 2 }, [
+    'acct-card',
+    'exp-events',
+    39
+  ]),
+  schedule(
+    {
+      guid: 'sched-sofa',
+      name: 'Sofa instalments',
+      maxOccurrences: 6,
+      occurrencesPosted: 6,
+      nextDueDate: null,
+      spreadTotal: true
+    },
+    ['acct-card', 'exp-shopping', 215]
+  )
+];
 
 // ── Mocks ──
 
@@ -953,7 +1032,6 @@ type OffScreen =
   | 'fetch_reconcile_info'
   | 'fetch_reconcile_summaries'
   | 'fetch_schedule'
-  | 'fetch_schedules'
   | 'fetch_symbol_overrides'
   | 'fetch_tax_roles'
   | 'fetch_tax_summary'
@@ -1019,7 +1097,11 @@ export const DEMO_BOOK: DemoBook = {
       minWriterVersion: null
     }
   },
-  fetch_nav_badges: { dueSchedules: 1, unclearedTransactions: 0 },
+  fetch_nav_badges: {
+    dueSchedules: SCHEDULES.filter((s) => s.active && s.nextDueDate && s.nextDueDate <= TODAY)
+      .length,
+    unclearedTransactions: 0
+  },
   get_book_settings: {
     fiscalYearStartMonth: 1,
     defaultPnlPeriod: 'this_month',
@@ -1049,6 +1131,7 @@ export const DEMO_BOOK: DemoBook = {
   fetch_transaction_heatmap: heatmap(),
   fetch_spending_report: spendingReport(),
   fetch_budget_vs_actual: budgetRows(),
+  fetch_schedules: SCHEDULES,
   fetch_budget_date_range: { earliestDate: '2023-01-02', latestDate: TODAY },
   fetch_portfolio_data: {
     totalMarketValue: portfolioValue,
