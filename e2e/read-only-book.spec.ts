@@ -21,7 +21,7 @@ const BOOK: BackendMocks = {
   post_due_schedules: { posted: 0, failed: [] }
 };
 
-const BANNER = 'This book was saved by a newer Spendo.';
+const BANNER = 'A newer Spendo saved this book; update to edit it';
 
 test('a book from a newer Spendo shows the read-only banner', async ({ page }) => {
   await mockBackend(page, {
@@ -32,7 +32,7 @@ test('a book from a newer Spendo shows the read-only banner', async ({ page }) =
 
   await expect(
     page.getByRole('status').filter({
-      hasText: `${BANNER} Update to one that supports book format 7 to edit it`
+      hasText: `${BANNER} (book format 7)`
     })
   ).toBeVisible();
   await expect(page.getByRole('link', { name: 'Check for updates' })).toHaveAttribute(
@@ -60,6 +60,6 @@ test('a read-only book without a needed version says only to update', async ({ p
   await page.goto('/');
 
   const banner = page.getByRole('status').filter({ hasText: BANNER });
-  await expect(banner).toContainText(`${BANNER} Update to edit it`);
+  await expect(banner).toContainText(BANNER);
   await expect(banner).not.toContainText('book format');
 });

@@ -33,7 +33,7 @@ test('a book open on another device is read-only until taken over', async ({ pag
 
   const banner = page.getByRole('status').filter({ hasText: 'Open on Laptop since' });
   await expect(banner).toBeVisible();
-  await expect(page.getByText('This book was saved by a newer Spendo')).toHaveCount(0);
+  await expect(page.getByText('A newer Spendo saved this book')).toHaveCount(0);
 
   // Taking over reopens it writable, so the banner goes.
   await banner.getByRole('button', { name: 'Take over' }).click();
@@ -49,7 +49,7 @@ test('a book from a newer Spendo keeps its own banner', async ({ page }) => {
   await page.goto('/');
 
   await expect(
-    page.getByRole('status').filter({ hasText: 'This book was saved by a newer Spendo' })
+    page.getByRole('status').filter({ hasText: 'A newer Spendo saved this book' })
   ).toBeVisible();
   await expect(page.getByRole('button', { name: 'Take over' })).toHaveCount(0);
 });
