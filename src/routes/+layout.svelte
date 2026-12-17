@@ -7,13 +7,7 @@
   import { MediaQuery } from 'svelte/reactivity';
   import * as Sidebar from '$lib/components/ui/sidebar/index.js';
   import { AppSidebar } from '$lib/components/layout/app-sidebar';
-  import {
-    appSettings,
-    saveSettings,
-    applyAccent,
-    applyDensity,
-    toggleTheme
-  } from '$lib/stores/settings.svelte';
+  import { appSettings, applyAccent, applyDensity, toggleTheme } from '$lib/stores/settings.svelte';
   import { goBack, goForward, initNavHistory } from '$lib/stores/nav-history.svelte';
   import {
     dbSession,
@@ -26,6 +20,7 @@
   } from '$lib/stores/db.svelte';
   import { NAV_CHORD_TARGETS } from '$lib/features/nav/nav-items';
   import { refreshNav } from '$lib/stores/nav.svelte';
+  import { toggleSidebar } from '$lib/stores/sidebar.svelte';
   import { startAutoUpdateChecks } from '$lib/stores/updates.svelte';
   import { autoPostForBook } from '$lib/features/schedules/auto-post';
   import {
@@ -323,7 +318,7 @@
     }
     if (e.key.toLowerCase() === 'b') {
       e.preventDefault();
-      saveSettings({ sidebarCollapsed: !appSettings.value.sidebarCollapsed });
+      toggleSidebar();
     }
   }
 </script>

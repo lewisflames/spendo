@@ -1,5 +1,5 @@
 import { IsMobile } from '$lib/hooks/is-mobile.svelte.js';
-import { appSettings, saveSettings } from '$lib/stores/settings.svelte';
+import { sidebarCollapsed, toggleSidebar } from '$lib/stores/sidebar.svelte';
 import { getContext, setContext } from 'svelte';
 
 class SidebarState {
@@ -14,11 +14,11 @@ class SidebarState {
   }
 
   get collapsed() {
-    return appSettings.value.sidebarCollapsed;
+    return sidebarCollapsed();
   }
 
   toggle() {
-    saveSettings({ sidebarCollapsed: !appSettings.value.sidebarCollapsed });
+    toggleSidebar();
   }
 }
 

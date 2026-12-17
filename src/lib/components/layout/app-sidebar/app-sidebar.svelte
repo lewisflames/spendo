@@ -78,7 +78,7 @@
 
 <Sidebar.Root class="top-(--header-height) h-[calc(100svh-var(--header-height))]!">
   <Sidebar.Content class="group-data-[collapsible=icon]:gap-2">
-    <Sidebar.Group class="pr-0">
+    <Sidebar.Group class="pr-0 pb-1">
       <Sidebar.Menu>
         <Sidebar.MenuItem>
           <!-- A read-only book keeps the button in place, disabled, with the

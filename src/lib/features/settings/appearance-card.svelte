@@ -3,7 +3,6 @@
   import * as Card from '$lib/components/ui/card';
   import { Input } from '$lib/components/ui/input';
   import * as Select from '$lib/components/ui/select';
-  import { Switch } from '$lib/components/ui/switch';
   import { Select as SelectPrimitive } from 'bits-ui';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import {
@@ -17,6 +16,11 @@
   import { cn } from '$lib/utils';
   import { modKeyLabel } from '$lib/utils/platform';
   import SettingSelectRow from './setting-select-row.svelte';
+  import {
+    sidebarChoice,
+    storedSidebarCollapsed,
+    type SidebarChoice
+  } from '$lib/features/nav/sidebar-collapse';
 
   const DEFAULT_CUSTOM_PRIMARY = '#3b82f6';
   const modKey = modKeyLabel();
@@ -30,6 +34,12 @@
   const densities: { value: Density; label: string }[] = [
     { value: 'comfortable', label: 'Comfortable' },
     { value: 'compact', label: 'Compact' }
+  ];
+
+  const sidebarChoices: { value: SidebarChoice; label: string }[] = [
+    { value: 'auto', label: 'Automatic' },
+    { value: 'expanded', label: 'Expanded' },
+    { value: 'collapsed', label: 'Collapsed' }
   ];
 
   const accents: { value: AccentId; label: string; swatch: string }[] = [
@@ -186,13 +196,27 @@
     </SettingSelectRow>
     <SettingSelectRow
       label="Sidebar"
-      description={`Start with the navigation collapsed (${modKey}B toggles)`}
+      labelFor="setting-sidebar"
+      description={`Automatic shows icons only in narrow windows (${modKey}B toggles)`}
     >
-      <Switch
-        checked={appSettings.value.sidebarCollapsed}
-        onCheckedChange={(v) => saveSettings({ sidebarCollapsed: v })}
-        aria-label="Start with sidebar collapsed"
-      />
+      <Select.Root
+        type="single"
+        value={sidebarChoice(appSettings.value.sidebarCollapsed)}
+        onValueChange={(v) => {
+          const choice = sidebarChoices.find((c) => c.value === v);
+          if (choice) saveSettings({ sidebarCollapsed: storedSidebarCollapsed(choice.value) });
+        }}
+        items={sidebarChoices}
+      >
+        <Select.Trigger id="setting-sidebar" class="w-36">
+          <SelectPrimitive.Value placeholder="Select sidebar" />
+        </Select.Trigger>
+        <Select.Content>
+          {#each sidebarChoices as c (c.value)}
+            <Select.Item value={c.value}>{c.label}</Select.Item>
+          {/each}
+        </Select.Content>
+      </Select.Root>
     </SettingSelectRow>
   </Card.Content>
 </Card.Root>
