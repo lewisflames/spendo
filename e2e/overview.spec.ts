@@ -278,7 +278,7 @@ test('lists due and upcoming schedules and posts a due one', async ({ page }) =>
 
   await expect(page.getByRole('link', { name: 'Power' })).toHaveAttribute(
     'href',
-    '/scheduled/s-power'
+    '/scheduled/s-power/edit'
   );
   await expect(page.getByText(/Overdue since/)).toBeVisible();
   await expect(page.getByRole('link', { name: 'Insurance' })).toBeVisible();
@@ -299,7 +299,8 @@ test('offers no Post in a read-only book', async ({ page }) => {
   });
   await page.goto('/');
 
-  await expect(page.getByRole('link', { name: 'Power' })).toBeVisible();
+  await expect(page.getByText('Power', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Power' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Post Power' })).toHaveCount(0);
 });
 
