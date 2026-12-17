@@ -8,6 +8,7 @@
   import TableShell from '$lib/components/shared/table-shell.svelte';
   import EmptyValue from '$lib/components/shared/empty-value.svelte';
   import NavRow from '$lib/components/shared/nav-row.svelte';
+  import OverflowMenu, { type OverflowAction } from '$lib/components/shared/overflow-menu.svelte';
   import { openSchedule } from '$lib/utils/navigation';
   import { CalendarCheck, SkipForward, Pencil, Pause, Play } from '@lucide/svelte';
   import type { Schedule } from '$lib/tauri';
@@ -19,7 +20,8 @@
     isPostable,
     occurrenceLabel,
     SCHEDULE_STATUS_BADGE,
-    scheduleStatus
+    scheduleStatus,
+    type ScheduleStatus
   } from './schedule-utils';
 
   let {
@@ -45,6 +47,33 @@
   // the schedules without them.
   let writable = $derived(bookWritable());
 
+  /** Skip, pause or resume, and edit: everything but Post, which stays in the row. */
+  function rowActions(schedule: Schedule, status: ScheduleStatus): OverflowAction[] {
+    const actions: OverflowAction[] = [];
+    if (schedule.nextDueDate && schedule.active) {
+      actions.push({
+        label: 'Skip next occurrence',
+        icon: SkipForward,
+        onSelect: () => onSkip(schedule),
+        disabled: busy
+      });
+    }
+    if (status !== 'completed') {
+      actions.push({
+        label: schedule.active ? 'Pause' : 'Resume',
+        icon: schedule.active ? Pause : Play,
+        onSelect: () => onToggleActive(schedule),
+        disabled: busy
+      });
+    }
+    actions.push({
+      label: 'Edit',
+      icon: Pencil,
+      href: resolve('/scheduled/[guid]/edit', { guid: schedule.guid })
+    });
+    return actions;
+  }
+
   /** Days past due; only called for overdue schedules, so always at least 1. */
   function overdueLabel(nextDueDate: string): string {
     const days = Math.round(
@@ -59,12 +88,12 @@
     <Table.Row class="bg-muted/75">
       <Table.Head class="text-muted-foreground">Status</Table.Head>
       <Table.Head class="text-muted-foreground">Name</Table.Head>
-      <Table.Head class="text-muted-foreground">Repeats</Table.Head>
+      <Table.Head class="hidden text-muted-foreground @4xl:table-cell">Repeats</Table.Head>
       <Table.Head class="text-muted-foreground">Next due</Table.Head>
       <Table.Head class="text-right text-muted-foreground">Amount</Table.Head>
-      <Table.Head class="text-muted-foreground">Posted</Table.Head>
+      <Table.Head class="hidden text-muted-foreground @4xl:table-cell">Posted</Table.Head>
       {#if writable}
-        <Table.Head class="w-56 text-right text-muted-foreground">Action</Table.Head>
+        <Table.Head class="w-px text-right"><span class="sr-only">Actions</span></Table.Head>
       {/if}
     </Table.Row>
   </Table.Header>
@@ -101,7 +130,7 @@
             >
           {/if}
         </Table.Cell>
-        <Table.Cell class="py-2.5 whitespace-nowrap">
+        <Table.Cell class="hidden py-2.5 whitespace-nowrap @4xl:table-cell">
           {frequencyLabel(schedule.frequency, schedule.intervalMult)}
           {#if schedule.autoPost}
             <span class="block text-xs text-muted-foreground">Posts automatically</span>
@@ -118,66 +147,40 @@
           {:else}
             <EmptyValue />
           {/if}
+          <!-- Narrow windows drop the Repeats column: its text moves here. -->
+          <span class="block text-xs text-muted-foreground @4xl:hidden">
+            {frequencyLabel(schedule.frequency, schedule.intervalMult)}{schedule.autoPost
+              ? ' · posts automatically'
+              : ''}
+          </span>
         </Table.Cell>
         <Table.Cell class="py-2.5 text-right font-medium whitespace-nowrap tabular-nums">
           {formatCurrency(fromUnits(schedule.previewAmount), currency)}
         </Table.Cell>
-        <Table.Cell class="py-2.5 whitespace-nowrap tabular-nums">
+        <Table.Cell class="hidden py-2.5 whitespace-nowrap tabular-nums @4xl:table-cell">
           {occurrenceLabel(schedule)}
         </Table.Cell>
         {#if writable}
-          <Table.Cell class="py-2.5 text-right">
+          <!-- Post stays in sight when due; the rest waits in the row's menu. -->
+          <Table.Cell class="py-2 text-right">
             <div class="flex items-center justify-end gap-1">
-              {#if schedule.nextDueDate && schedule.active}
-                {#if isPostable(schedule.nextDueDate, today)}
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onclick={() => onPost(schedule)}
-                    disabled={busy}
-                    {@attach tooltip('Post this occurrence to the ledger')}
-                  >
-                    <CalendarCheck aria-hidden="true" class="size-3.5" />
-                    Post
-                  </Button>
-                {/if}
+              {#if schedule.nextDueDate && schedule.active && isPostable(schedule.nextDueDate, today)}
                 <Button
-                  variant="ghost"
+                  variant="outline"
                   size="sm"
-                  onclick={() => onSkip(schedule)}
+                  onclick={() => onPost(schedule)}
                   disabled={busy}
-                  {@attach tooltip('Skip this occurrence without posting')}
+                  {@attach tooltip('Post this occurrence to the ledger')}
                 >
-                  <SkipForward aria-hidden="true" class="size-3.5" />
-                  Skip
+                  <CalendarCheck aria-hidden="true" class="size-3.5" />
+                  Post
                 </Button>
               {/if}
-              {#if status !== 'completed'}
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onclick={() => onToggleActive(schedule)}
-                  disabled={busy}
-                  {@attach tooltip(schedule.active ? 'Pause reminders' : 'Resume reminders')}
-                >
-                  {#if schedule.active}
-                    <Pause aria-hidden="true" class="size-3.5" />
-                    Pause
-                  {:else}
-                    <Play aria-hidden="true" class="size-3.5" />
-                    Resume
-                  {/if}
-                </Button>
-              {/if}
-              <Button
+              <OverflowMenu
                 variant="ghost"
-                size="sm"
-                href={resolve('/scheduled/[guid]/edit', { guid: schedule.guid })}
-                {@attach tooltip('Edit schedule')}
-              >
-                <Pencil aria-hidden="true" class="size-3.5" />
-                Edit
-              </Button>
+                label={`Actions for ${schedule.name}`}
+                actions={rowActions(schedule, status)}
+              />
             </div>
           </Table.Cell>
         {/if}

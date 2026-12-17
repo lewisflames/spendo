@@ -86,6 +86,16 @@
     'buy'
   ];
 
+  // Narrower windows drop the default columns that matter least first
+  // (container widths: the 1280 px window with the sidebar, the 900 px one
+  // without), so Market value and Alloc never scroll out of sight. Columns
+  // someone turned on themselves always show.
+  const NARROW_HIDDEN: Partial<Record<ColumnId, string>> = {
+    realized: 'hidden @5xl:table-cell',
+    target: 'hidden @4xl:table-cell',
+    buy: 'hidden @4xl:table-cell'
+  };
+
   let {
     holdings = [] as PortfolioHolding[],
     currency,
@@ -331,6 +341,7 @@
           <Table.Row class="bg-muted/75">
             <SortHead
               label="Holding"
+              class="w-full max-w-0 min-w-32"
               active={sortBy === 'name'}
               dir={sortDir}
               onclick={() => sort.toggle('name')}
@@ -343,6 +354,7 @@
                   dir={sortDir}
                   onclick={() => sort.toggle(col.id)}
                   align="right"
+                  class={NARROW_HIDDEN[col.id]}
                 />
               {/if}
             {/each}
@@ -359,14 +371,14 @@
                 ? 'cursor-pointer text-muted-foreground hover:bg-muted/50'
                 : 'cursor-pointer hover:bg-muted/50'}
             >
-              <Table.Cell class="py-2.5">
+              <Table.Cell class="max-w-0 py-2.5">
                 <!-- Real link for keyboard/AT users; the row click stays as a
                  convenience target for pointer input. -->
                 <a
                   href={resolve('/portfolio/[holding]', { holding: h.commodityGuid })}
                   class="flex flex-col gap-0.5 focus-visible:outline-2 focus-visible:outline-ring"
                 >
-                  <span class="flex items-center gap-2 font-medium">
+                  <span class="flex min-w-0 items-center gap-2 font-medium">
                     <span
                       class="truncate"
                       {@attach tooltip(h.fullName ?? h.mnemonic, { truncated: true })}
@@ -441,7 +453,9 @@
               {/if}
               {#if cols.isVisible('realized')}
                 <Table.Cell
-                  class="py-2.5 text-right tabular-nums {resultColor(clampZero(h.realizedGain))}"
+                  class="py-2.5 text-right tabular-nums {resultColor(
+                    clampZero(h.realizedGain)
+                  )} {NARROW_HIDDEN.realized}"
                 >
                   {formatSignedCurrency(h.realizedGain, currency)}
                 </Table.Cell>
@@ -486,7 +500,7 @@
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('target')}
-                <Table.Cell class="py-2.5 text-right tabular-nums">
+                <Table.Cell class="py-2.5 text-right tabular-nums {NARROW_HIDDEN.target}">
                   {#if rebalance && rebalance.targetPct > 0}
                     {formatAllocPct(rebalance.targetPct)}
                   {:else}
@@ -495,7 +509,7 @@
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('buy')}
-                <Table.Cell class="py-2.5 text-right tabular-nums">
+                <Table.Cell class="py-2.5 text-right tabular-nums {NARROW_HIDDEN.buy}">
                   {#if rebalance && rebalance.buyAmount >= TRADE_DUST}
                     <span class="font-medium">{fmt(rebalance.buyAmount)}</span>
                     {#if rebalance.buyShares !== null}
@@ -518,7 +532,7 @@
             >
             {#each COLUMNS as col (col.id)}
               {#if cols.isVisible(col.id)}
-                <Table.Cell class="py-2.5 text-right tabular-nums">
+                <Table.Cell class="py-2.5 text-right tabular-nums {NARROW_HIDDEN[col.id] ?? ''}">
                   {#if col.id === 'marketValue'}
                     {fmt(totals.marketValue)}
                   {:else if col.id === 'costBasis'}
