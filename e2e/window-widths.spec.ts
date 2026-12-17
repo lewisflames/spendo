@@ -62,6 +62,39 @@ test.describe('at the minimum window size', () => {
   });
 });
 
+/** The pages named in the issue, with the sidebar someone kept open at 900 px. */
+test.describe('at the minimum window size with the sidebar kept open', () => {
+  test.use({ viewport: { width: 900, height: 600 } });
+
+  for (const key of ['/transactions', '/accounts/[guid]', '/scheduled', '/portfolio']) {
+    const visit = ROUTES[key][0];
+    test(`${visit.name} fits`, async ({ page }) => {
+      await expectFits(page, {
+        ...visit,
+        localStorage: { 'spendo-settings': { sidebarCollapsed: false } }
+      });
+    });
+  }
+});
+
+test.describe('at the default window size', () => {
+  test.use({ viewport: { width: 1200, height: 800 } });
+
+  for (const key of ['/scheduled', '/portfolio', '/budgets']) {
+    const visit = ROUTES[key][0];
+    test(`${visit.name} fits`, async ({ page }) => {
+      await expectFits(page, visit);
+    });
+  }
+
+  test('portfolio keeps its rebalancing columns', async ({ page }) => {
+    await openVisit(page, ROUTES['/portfolio'][0]);
+    for (const name of ['Alloc', 'Target', 'Buy']) {
+      await expect(page.getByRole('columnheader', { name })).toBeVisible();
+    }
+  });
+});
+
 test.describe('at 1280 px', () => {
   test.use({ viewport: { width: 1280, height: 720 } });
 

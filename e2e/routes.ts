@@ -313,7 +313,16 @@ export const ROUTES: Record<string, Visit[]> = {
     {
       name: 'schedules',
       url: '/scheduled',
-      ready: (page) => page.getByText('Sofa instalments')
+      ready: (page) => page.getByText('Sofa instalments'),
+      views: [
+        {
+          name: 'row menu',
+          open: async (page) => {
+            await page.getByRole('button', { name: 'Actions for Rent' }).click();
+            return page.getByRole('menu');
+          }
+        }
+      ]
     }
   ],
   '/scheduled/new': [
