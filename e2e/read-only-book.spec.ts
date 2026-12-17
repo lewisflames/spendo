@@ -168,10 +168,9 @@ test('planning pages disable or hide their write buttons', async ({ page }) => {
   await page.goto('/scheduled');
   await disabled('New schedule');
   await expect(page.getByRole('table')).toBeVisible();
-  for (const name of ['Post', 'Skip', 'Pause', 'Edit']) {
-    await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
-    await expect(page.getByRole('link', { name, exact: true })).toHaveCount(0);
-  }
+  // Neither Post nor the row menu that holds Skip, Pause and Edit.
+  await expect(page.getByRole('button', { name: /^Post / })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Actions for / })).toHaveCount(0);
   // Rows don't lead to the edit form either.
   await expect(page.locator('main a[href*="/edit"]')).toHaveCount(0);
 
