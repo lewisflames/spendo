@@ -27,7 +27,7 @@
   <Table.Header>
     <Table.Row class="bg-muted/75">
       <Table.Head class="text-muted-foreground">Sold</Table.Head>
-      <Table.Head class="text-muted-foreground">Holding</Table.Head>
+      <Table.Head class="w-full max-w-0 min-w-32 text-muted-foreground">Holding</Table.Head>
       <Table.Head class="text-muted-foreground">Acquired</Table.Head>
       <Table.Head class="text-right text-muted-foreground">Shares</Table.Head>
       <Table.Head class="text-right text-muted-foreground">Proceeds</Table.Head>
@@ -41,7 +41,7 @@
         <Table.Cell class="py-2.5 whitespace-nowrap text-muted-foreground tabular-nums">
           {formatDate(r.date)}
         </Table.Cell>
-        <Table.Cell class="max-w-xs py-2.5">
+        <Table.Cell class="max-w-0 py-2.5">
           <a
             href={resolve('/portfolio/[holding]', { holding: r.commodityGuid })}
             class="flex flex-col gap-0.5 focus-visible:outline-2 focus-visible:outline-ring"

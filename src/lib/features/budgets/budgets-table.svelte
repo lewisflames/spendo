@@ -112,7 +112,10 @@
           <Table.Head class="text-right text-muted-foreground">Annual</Table.Head>
         {/if}
         {#if cols.isVisible('monthly')}
-          <Table.Head class="text-right text-muted-foreground">Monthly</Table.Head>
+          <!-- Annual divided by twelve: the first to go in a narrow window. -->
+          <Table.Head class="hidden text-right text-muted-foreground @4xl:table-cell"
+            >Monthly</Table.Head
+          >
         {/if}
         {#if cols.isVisible('carryIn')}
           <Table.Head class="text-right text-muted-foreground">Carry-in</Table.Head>
@@ -159,7 +162,7 @@
             </Table.Cell>
           {/if}
           {#if cols.isVisible('monthly')}
-            <Table.Cell class="py-2.5 text-right tabular-nums">
+            <Table.Cell class="hidden py-2.5 text-right tabular-nums @4xl:table-cell">
               {fmt(monthlyBudget(item.budgetAmount))}
             </Table.Cell>
           {/if}
@@ -230,7 +233,7 @@
           </Table.Cell>
         {/if}
         {#if cols.isVisible('monthly')}
-          <Table.Cell class="py-2.5 text-right tabular-nums">
+          <Table.Cell class="hidden py-2.5 text-right tabular-nums @4xl:table-cell">
             {fmt(totals.monthlyAmount)}
           </Table.Cell>
         {/if}

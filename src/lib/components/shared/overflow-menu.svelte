@@ -19,16 +19,26 @@
 
   /**
    * "More actions" button for page headers: one primary action stays visible,
-   * the secondary ones live here so headers don’t grow a row of buttons.
+   * the secondary ones live here so headers (and table rows) don’t grow a row
+   * of buttons.
    */
-  let { actions, label = 'More actions' }: { actions: OverflowAction[]; label?: string } = $props();
+  let {
+    actions,
+    label = 'More actions',
+    variant = 'outline'
+  }: {
+    actions: OverflowAction[];
+    label?: string;
+    /** `ghost` inside table rows, where an outlined button per row is too loud. */
+    variant?: 'outline' | 'ghost';
+  } = $props();
 </script>
 
 {#if actions.length > 0}
   <DropdownMenu.Root>
     <DropdownMenu.Trigger>
       {#snippet child({ props })}
-        <Button {...props} variant="outline" size="icon" aria-label={label}>
+        <Button {...props} {variant} size="icon" aria-label={label}>
           <Ellipsis aria-hidden="true" class="size-4" />
         </Button>
       {/snippet}
