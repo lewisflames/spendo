@@ -19,7 +19,7 @@ import {
   Settings,
   SunMoon
 } from '@lucide/svelte';
-import { NAV_GROUPS } from '$lib/features/nav/nav-items';
+import { NAV_GROUPS, navHref } from '$lib/features/nav/nav-items';
 import { appSettings, resolveTheme, saveSettings } from '$lib/stores/settings.svelte';
 import { keyboardShortcutsDialog } from '$lib/stores/ui.svelte';
 import { activeBookPath, dbSession } from '$lib/stores/db.svelte';
@@ -59,7 +59,8 @@ const goToCommands: PaletteCommand[] = NAV_GROUPS.flatMap((group) =>
     icon: item.icon,
     keywords: item.keywords,
     when: () => dbSession.value !== null,
-    run: () => goto(resolve(item.href))
+    // eslint-disable-next-line svelte/no-navigation-without-resolve -- navHref resolves the path
+    run: () => goto(navHref(item.href))
   }))
 );
 

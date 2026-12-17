@@ -1,4 +1,5 @@
-import type { Pathname } from '$app/types';
+import { resolve } from '$app/paths';
+import type { Pathname, ResolvedPathname } from '$app/types';
 import type { Component } from 'svelte';
 import {
   ArrowLeftRight,
@@ -10,10 +11,13 @@ import {
   HandCoins,
   Landmark,
   LayoutDashboard,
+  ListFilter,
   PiggyBank,
   Receipt,
   Scale,
-  ScrollText
+  ScrollText,
+  Store,
+  Tags
 } from '@lucide/svelte';
 import { PAGE_META } from './page-meta';
 
@@ -52,6 +56,15 @@ export interface NavItem {
 export interface NavGroup {
   label: string;
   items: NavItem[];
+}
+
+/**
+ * `resolve()` for a nav entry. Its arguments are typed per route, and once the
+ * app has more than 25 pathnames TypeScript can no longer match a `Pathname`
+ * union against them, so this names one member: every `Pathname` takes no params.
+ */
+export function navHref(href: Pathname): ResolvedPathname {
+  return resolve(href as '/');
 }
 
 export const NAV_GROUPS: NavGroup[] = [
@@ -195,6 +208,35 @@ export const NAV_GROUPS: NavGroup[] = [
         keywords: ['realized', 'gains', 'capital gains', 'sales', 'dividends', 'tax'],
         href: '/portfolio/gains',
         match: (pathname) => pathname === '/portfolio/gains'
+      }
+    ]
+  },
+  {
+    label: 'Manage',
+    items: [
+      {
+        id: 'payees',
+        label: PAGE_META.payees.title,
+        icon: Store,
+        keywords: ['payees', 'merchants', 'shops', 'rename', 'merge'],
+        href: '/payees',
+        match: (pathname) => pathname === '/payees'
+      },
+      {
+        id: 'tags',
+        label: PAGE_META.tags.title,
+        icon: Tags,
+        keywords: ['tags', 'labels', 'rename', 'merge'],
+        href: '/tags',
+        match: (pathname) => pathname === '/tags'
+      },
+      {
+        id: 'import-rules',
+        label: PAGE_META.importRules.title,
+        icon: ListFilter,
+        keywords: ['import rules', 'rules', 'csv', 'categorize', 'auto category'],
+        href: '/import-rules',
+        match: (pathname) => pathname === '/import-rules'
       }
     ]
   }

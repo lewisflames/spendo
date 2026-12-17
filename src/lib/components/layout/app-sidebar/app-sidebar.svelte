@@ -32,7 +32,7 @@
     exportTransactionsCsvViaDialog,
     openCsvImport
   } from '$lib/features/book/import-export-actions';
-  import { NAV_GROUPS, UPDATE_NAV_ITEM } from '$lib/features/nav/nav-items';
+  import { NAV_GROUPS, navHref, UPDATE_NAV_ITEM } from '$lib/features/nav/nav-items';
   import { activeBookPath, dbSession } from '$lib/stores/db.svelte';
   import { navBadges, updateNavEntry } from '$lib/stores/nav.svelte';
   import { keyboardShortcutsDialog } from '$lib/stores/ui.svelte';
@@ -112,7 +112,7 @@
                     .join(' · ')}
                 >
                   {#snippet child({ props })}
-                    <a href={resolve(href)} {...props} aria-current={active ? 'page' : undefined}>
+                    <a href={navHref(href)} {...props} aria-current={active ? 'page' : undefined}>
                       <item.icon aria-hidden="true" />
                       <span class="group-data-[collapsible=icon]:sr-only">{item.label}</span>
                     </a>
