@@ -1,34 +1,31 @@
 <script lang="ts">
   import { resolve } from '$app/paths';
-  import {
-    ArrowRight,
-    CalendarClock,
-    Scale,
-    TrendingDown,
-    TrendingUp,
-    Wallet
-  } from '@lucide/svelte';
+  import { ArrowRight, Scale, TrendingDown, TrendingUp, Wallet } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import KpiCard from '$lib/components/shared/kpi-card.svelte';
   import TableSkeleton from '$lib/components/shared/table-skeleton.svelte';
   import EmptyBookPrompt from '$lib/components/shared/empty-book-prompt.svelte';
-  import PnlTrend from '$lib/features/pnl/pnl-trend.svelte';
+  import AccountsCard from '$lib/features/overview/accounts-card.svelte';
+  import BudgetsAtRiskCard from '$lib/features/overview/budgets-at-risk-card.svelte';
   import NetWorthChart from '$lib/features/overview/net-worth-chart.svelte';
+  import UpcomingCard from '$lib/features/overview/upcoming-card.svelte';
   import TransactionTable from '$lib/features/transactions/transaction-table.svelte';
   import { PAGE_META } from '$lib/features/nav/page-meta';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { dbSession } from '$lib/stores/db.svelte';
   import { navBadges } from '$lib/stores/nav.svelte';
   import { bookWritable } from '$lib/features/book/read-only';
-  import { fetchNetWorthTrend, fetchPnlReport, fetchPnlTrend, fetchTransactions } from '$lib/tauri';
+  import { fetchNetWorthTrend, fetchPnlReport, fetchTransactions } from '$lib/tauri';
   import { computePrevRange, todayStr } from '$lib/utils/date-utils.svelte';
   import { modKeyLabel } from '$lib/utils/platform';
+  import { kpiChange } from '$lib/utils/kpi-change';
   import { fromUnits } from '$lib/utils/units';
   import { tooltip } from '$lib/attachments/tooltip';
   import {
     clampZero,
+    formatDate,
     formatNumber,
     formatSessionCurrency as fmt,
     plural,
@@ -43,12 +40,7 @@
 
   let today = todayStr();
   let monthStart = `${today.slice(0, 7)}-01`;
-  // Twelve whole months up to and including the current one.
-  let trendStart = $derived.by(() => {
-    const [y, m] = today.split('-').map(Number);
-    const d = new Date(y, m - 12, 1);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
-  });
+  let year = Number(today.slice(0, 4));
 
   // The month cards open their report for the same stretch (query-only suffix).
   const monthQuery = `?from=${monthStart}&to=${today}`;
@@ -67,12 +59,6 @@
     label: 'We couldn’t load this month’s totals'
   });
 
-  const trend = useAsyncData({
-    enabled: () => !!dbSession.value,
-    fetch: () => fetchPnlTrend(trendStart, today),
-    label: 'We couldn’t load that chart'
-  });
-
   const netWorth = useAsyncData({
     enabled: () => !!dbSession.value,
     fetch: fetchNetWorthTrend,
@@ -85,12 +71,31 @@
     label: 'We couldn’t load recent transactions'
   });
 
-  // Reconciling and posting are writes: a read-only book shows neither pill.
+  // Reconciling is a write: a read-only book shows no pill. Due schedules
+  // show in the Upcoming card, which leaves out Post there.
   let writable = $derived(bookWritable());
   let uncleared = $derived(writable ? navBadges.value.unclearedTransactions : 0);
-  let dueCount = $derived(writable ? navBadges.value.dueSchedules : 0);
 
   let monthLoading = $derived(month.loading && !month.data);
+
+  // Month-over-month deltas: the month cards against the same-length stretch
+  // before it (what their linked reports compare with), net worth against
+  // the end of last month.
+  const VS_PREVIOUS = 'vs previous';
+  let monthChanges = $derived.by(() => {
+    const m = month.data;
+    if (!m) return null;
+    return {
+      income: kpiChange(fromUnits(m.totalIncome), fromUnits(m.totalIncomePrev), VS_PREVIOUS),
+      spending: kpiChange(fromUnits(m.totalExpenses), fromUnits(m.totalExpensesPrev), VS_PREVIOUS),
+      net: kpiChange(fromUnits(m.netIncome), fromUnits(m.netIncomePrev), VS_PREVIOUS)
+    };
+  });
+  let netWorthChange = $derived.by(() => {
+    const before = netWorth.data?.findLast((point) => point.date < monthStart);
+    if (!summary || !before) return null;
+    return kpiChange(summary.netWorth, before.netWorth, `since ${formatDate(before.date)}`);
+  });
 </script>
 
 {#snippet pillContent(Icon: typeof Scale, label: string)}
@@ -102,17 +107,11 @@
 <div class="page-stack">
   <!-- Needs-attention pills sit in the header's action slot and only appear
        when there is something to do. -->
-  <PageHeader title={meta.title} description={meta.description}>
+  <PageHeader title={meta.title}>
     {#if uncleared > 0}
       {@const hint = `Reconcile ${plural(uncleared, 'uncleared transaction')}`}
       <a href={resolve('/reconcile')} class={PILL_CLASS} aria-label={hint} {@attach tooltip(hint)}>
         {@render pillContent(Scale, `${formatNumber(uncleared)} uncleared`)}
-      </a>
-    {/if}
-    {#if dueCount > 0}
-      {@const hint = `Review ${plural(dueCount, 'due schedule')}`}
-      <a href={resolve('/scheduled')} class={PILL_CLASS} aria-label={hint} {@attach tooltip(hint)}>
-        {@render pillContent(CalendarClock, `${formatNumber(dueCount)} due`)}
       </a>
     {/if}
   </PageHeader>
@@ -131,6 +130,7 @@
         loading={!summary}
         href={resolve('/reports/balance-sheet')}
         linkLabel="Net worth, open the balance sheet"
+        change={netWorthChange}
       >
         {#snippet icon()}
           <Wallet aria-hidden="true" class="size-4 text-muted-foreground" />
@@ -142,6 +142,7 @@
         loading={monthLoading}
         href={pnlMonthHref}
         linkLabel="Income this month, open cash flow"
+        change={monthChanges?.income}
       >
         {#snippet icon()}
           <TrendingUp aria-hidden="true" class="size-4 text-muted-foreground" />
@@ -153,6 +154,8 @@
         loading={monthLoading}
         href={spendingMonthHref}
         linkLabel="Spending this month, open the spending report"
+        change={monthChanges?.spending}
+        positiveGood={false}
       >
         {#snippet icon()}
           <TrendingDown aria-hidden="true" class="size-4 text-muted-foreground" />
@@ -165,6 +168,7 @@
         loading={monthLoading}
         href={pnlMonthHref}
         linkLabel="Net this month, open cash flow"
+        change={monthChanges?.net}
       >
         {#snippet icon()}
           <Scale aria-hidden="true" class="size-4 text-muted-foreground" />
@@ -172,21 +176,21 @@
       </KpiCard>
     </div>
 
-    {#if netWorth.error && !netWorth.data}
-      <ErrorCard message={netWorth.error} onRetry={() => netWorth.reload()} />
-    {:else}
-      <NetWorthChart data={netWorth.data ?? []} loading={netWorth.loading && !netWorth.data} />
-    {/if}
+    <div class="grid grid-cols-1 items-start gap-6 @4xl:grid-cols-3">
+      <div class="min-w-0 @4xl:col-span-2">
+        {#if netWorth.error && !netWorth.data}
+          <ErrorCard message={netWorth.error} onRetry={() => netWorth.reload()} />
+        {:else}
+          <NetWorthChart data={netWorth.data ?? []} loading={netWorth.loading && !netWorth.data} />
+        {/if}
+      </div>
+      <AccountsCard />
+    </div>
 
-    {#if trend.error && !trend.data}
-      <ErrorCard message={trend.error} onRetry={() => trend.reload()} />
-    {:else}
-      <PnlTrend
-        data={trend.data ?? []}
-        loading={trend.loading && !trend.data}
-        description="The last 12 months"
-      />
-    {/if}
+    <div class="grid grid-cols-1 items-start gap-6 @3xl:grid-cols-2">
+      <BudgetsAtRiskCard {year} />
+      <UpcomingCard {today} />
+    </div>
 
     <section class="flex flex-col gap-3" aria-labelledby="recent-heading">
       <div class="flex items-center justify-between gap-2">
