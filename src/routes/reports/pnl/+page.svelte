@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { KPI_GRID } from '$lib/components/shared/kpi-grid';
   import { PAGE_META } from '$lib/features/nav/page-meta';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { fetchPnlReport, fetchPnlTrend } from '$lib/tauri';
@@ -93,10 +94,7 @@
       <PageSkeleton variant="pnl" />
     {:else}
       <!-- Net income KPI summary cards -->
-      <DimWrapper
-        active={res.loading}
-        class="grid grid-cols-1 gap-6 @xl:grid-cols-2 @4xl:grid-cols-4"
-      >
+      <DimWrapper active={res.loading} class={KPI_GRID[4]}>
         <KpiCard
           title="Net income"
           tone="result"

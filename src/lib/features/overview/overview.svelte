@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { KPI_GRID } from '$lib/components/shared/kpi-grid';
   import { resolve } from '$app/paths';
   import { ArrowRight, Scale, TrendingDown, TrendingUp, Wallet } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
@@ -122,7 +123,7 @@
       <ErrorCard message={month.error} onRetry={() => month.reload()} />
     {/if}
 
-    <div class="grid grid-cols-1 gap-6 @xl:grid-cols-2 @4xl:grid-cols-4">
+    <div class={KPI_GRID[4]}>
       <KpiCard
         title="Net worth"
         value={summary ? fmt(clampZero(summary.netWorth)) : undefined}

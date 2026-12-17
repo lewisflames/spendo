@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { KPI_GRID } from '$lib/components/shared/kpi-grid';
   import { resolve } from '$app/paths';
   import { tooltip } from '$lib/attachments/tooltip';
   import { PAGE_META } from '$lib/features/nav/page-meta';
@@ -215,7 +216,7 @@
       <DimWrapper active={res.loading} class="flex flex-col gap-6">
         {#if d.holdings.length > 0}
           <!-- KPI summary cards -->
-          <div class="grid grid-cols-1 gap-6 @xl:grid-cols-2 @4xl:grid-cols-4">
+          <div class={KPI_GRID[4]}>
             <KpiCard title="Market value" value={fmt(d.totalMarketValue)}>
               {#snippet icon()}
                 <TrendingUp aria-hidden="true" class="size-4 text-muted-foreground" />

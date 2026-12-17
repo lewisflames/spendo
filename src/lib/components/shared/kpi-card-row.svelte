@@ -1,24 +1,11 @@
 <script lang="ts">
   import KpiCard from './kpi-card.svelte';
+  import { KPI_GRID, type KpiGridCount } from './kpi-grid';
 
-  let {
-    count = 3,
-    gridClass = ''
-  }: {
-    count?: number;
-    /** Overrides the responsive grid classes (must match the loaded KPI grid). */
-    gridClass?: string;
-  } = $props();
-
-  const GRID_COLS: Record<number, string> = {
-    2: '@xl:grid-cols-2',
-    3: '@xl:grid-cols-2 @3xl:grid-cols-3',
-    4: '@xl:grid-cols-2 @4xl:grid-cols-4',
-    6: '@xl:grid-cols-2 @3xl:grid-cols-3'
-  };
+  let { count = 3 }: { count?: KpiGridCount } = $props();
 </script>
 
-<div class="grid grid-cols-1 gap-6 {(gridClass || GRID_COLS[count]) ?? GRID_COLS[3]}">
+<div class={KPI_GRID[count]}>
   {#each Array(count) as _, i (i)}
     <KpiCard loading />
   {/each}

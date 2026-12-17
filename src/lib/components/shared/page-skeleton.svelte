@@ -86,7 +86,7 @@
   <Skeleton class="h-16 w-full rounded-lg" />
   <TableSkeleton cols={5} rows={3} />
 {:else if variant === 'budgets'}
-  <KpiCardRow count={3} gridClass="@xl:grid-cols-2 @3xl:grid-cols-3" />
+  <KpiCardRow count={3} />
   <ToolbarSkeleton />
   <TableSkeleton cols={7} rows={4} />
 {:else if variant === 'budget-detail'}

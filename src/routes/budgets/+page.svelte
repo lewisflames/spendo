@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { KPI_GRID } from '$lib/components/shared/kpi-grid';
   import { PAGE_META } from '$lib/features/nav/page-meta';
   import { SearchInput } from '$lib/components/shared/search-input';
   import FilterBar from '$lib/components/shared/filter-bar.svelte';
@@ -170,10 +171,7 @@
     {#if rows === null && !res.error}
       <PageSkeleton variant="budgets" />
     {:else if rows !== null}
-      <DimWrapper
-        active={yearLoading}
-        class="grid grid-cols-1 gap-6 @xl:grid-cols-2 @3xl:grid-cols-3"
-      >
+      <DimWrapper active={yearLoading} class={KPI_GRID[3]}>
         <KpiCard title="Effective budget" value={fmt(clampZero(totalEffective))}>
           {#snippet icon()}
             <Wallet aria-hidden="true" class="size-4 text-muted-foreground" />
