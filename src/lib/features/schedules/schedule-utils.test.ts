@@ -6,7 +6,8 @@ import {
   isPostable,
   occurrenceLabel,
   SCHEDULE_STATUS_BADGE,
-  scheduleStatus
+  scheduleStatus,
+  upcomingSchedules
 } from './schedule-utils';
 
 function schedule(partial: Partial<Schedule> = {}): Schedule {
@@ -100,5 +101,41 @@ describe('occurrenceLabel', () => {
       '3 posted · 1 skipped'
     );
     expect(occurrenceLabel(schedule())).toBe('—');
+  });
+});
+
+describe('upcomingSchedules', () => {
+  const today = '2024-03-10';
+  const names = (r: { items: Schedule[] }) => r.items.map((s) => s.name);
+
+  it('lists active schedules by next due date and counts the rest', () => {
+    const r = upcomingSchedules(
+      [
+        schedule({ guid: 'c', name: 'Gym', nextDueDate: '2024-03-20' }),
+        schedule({ guid: 'a', name: 'Rent', nextDueDate: '2024-04-01' }),
+        schedule({ guid: 'b', name: 'Power', nextDueDate: '2024-03-12' }),
+        schedule({ guid: 'p', name: 'Paused', active: false, nextDueDate: '2024-03-11' }),
+        schedule({ guid: 'd', name: 'Done', nextDueDate: null })
+      ],
+      today,
+      2
+    );
+    expect(names(r)).toEqual(['Power', 'Gym']);
+    expect(r.more).toBe(1);
+  });
+
+  it('never cuts a schedule that is already due', () => {
+    const r = upcomingSchedules(
+      [
+        schedule({ guid: 'a', name: 'B', nextDueDate: '2024-03-01' }),
+        schedule({ guid: 'b', name: 'A', nextDueDate: '2024-03-01' }),
+        schedule({ guid: 'c', name: 'Today', nextDueDate: today }),
+        schedule({ guid: 'd', name: 'Later', nextDueDate: '2024-03-11' })
+      ],
+      today,
+      2
+    );
+    expect(names(r)).toEqual(['A', 'B', 'Today']);
+    expect(r.more).toBe(1);
   });
 });

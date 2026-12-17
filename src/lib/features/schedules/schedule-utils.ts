@@ -89,3 +89,24 @@ export function occurrenceLabel(schedule: Schedule): string {
   if (schedule.skippedCount > 0) parts.push(`${schedule.skippedCount} skipped`);
   return parts.length > 0 ? parts.join(' · ') : '—';
 }
+
+/** A schedule with an occurrence still to come. */
+export type DueSchedule = Schedule & { nextDueDate: string };
+
+/**
+ * Active schedules by next due date: every one that can be posted now, then
+ * the next ones until `limit` rows (due ones are never cut). `more` counts the
+ * active schedules left out.
+ */
+export function upcomingSchedules(
+  schedules: Schedule[],
+  today: string,
+  limit: number
+): { items: DueSchedule[]; more: number } {
+  const active = schedules
+    .filter((s): s is DueSchedule => s.active && s.nextDueDate !== null)
+    .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate) || a.name.localeCompare(b.name));
+  const due = active.filter((s) => isPostable(s.nextDueDate, today)).length;
+  const items = active.slice(0, Math.max(limit, due));
+  return { items, more: active.length - items.length };
+}

@@ -142,3 +142,14 @@ export function budgetTotals(rows: BudgetActualRow[]): BudgetTotals {
 export function paceColor(delta: number): string {
   return delta < 0 ? 'text-warning-text' : '';
 }
+
+/**
+ * Budgets spending ahead of their prorated pace (`delta` below zero, the
+ * warning `paceColor` shows), furthest ahead first, at most `limit`.
+ */
+export function budgetsAtRisk(rows: BudgetActualRow[], limit: number): BudgetActualRow[] {
+  return rows
+    .filter((row) => row.delta < 0)
+    .sort((a, b) => b.pacingPercentage - a.pacingPercentage || a.delta - b.delta)
+    .slice(0, limit);
+}

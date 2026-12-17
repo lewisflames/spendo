@@ -10,12 +10,12 @@
 
 <svelte:head>
   <title>{dbSession.value ? PAGE_META.overview.title : 'Welcome'} · Spendo</title>
-  <meta
-    name="description"
-    content={dbSession.value
-      ? PAGE_META.overview.description
-      : 'Spendo keeps your finances on this machine. Open or create a book to get started.'}
-  />
+  {#if !dbSession.value}
+    <meta
+      name="description"
+      content="Spendo keeps your finances on this machine. Open or create a book to get started."
+    />
+  {/if}
 </svelte:head>
 
 {#if dbSession.value}

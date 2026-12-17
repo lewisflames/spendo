@@ -6,6 +6,7 @@ import {
   accountNameMap,
   budgetAmountError,
   accountPathMap,
+  budgetsAtRisk,
   budgetTotals,
   budgetYearBounds,
   clampYear,
@@ -213,5 +214,19 @@ describe('paceColor', () => {
     expect(paceColor(u(-10))).toBe('text-warning-text');
     expect(paceColor(ZERO_UNITS)).toBe('');
     expect(paceColor(u(10))).toBe('');
+  });
+});
+
+describe('budgetsAtRisk', () => {
+  it('keeps budgets ahead of pace, furthest ahead first, up to the limit', () => {
+    const rows = [
+      budgetRow({ guid: 'on', pacingPercentage: 100, delta: u(0) }),
+      budgetRow({ guid: 'under', pacingPercentage: 80, delta: u(20) }),
+      budgetRow({ guid: 'bit', pacingPercentage: 104, delta: u(-4) }),
+      budgetRow({ guid: 'far', pacingPercentage: 150, delta: u(-50) }),
+      budgetRow({ guid: 'mid', pacingPercentage: 120, delta: u(-20) })
+    ];
+    expect(budgetsAtRisk(rows, 2).map((r) => r.guid)).toEqual(['far', 'mid']);
+    expect(budgetsAtRisk(rows, 5).map((r) => r.guid)).toEqual(['far', 'mid', 'bit']);
   });
 });

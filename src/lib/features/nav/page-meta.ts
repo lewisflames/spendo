@@ -4,7 +4,7 @@
  * they can never drift. Descriptions are plain and carry no trailing period.
  */
 export const PAGE_META = {
-  overview: { title: 'Overview', description: 'Your finances at a glance' },
+  overview: { title: 'Overview' },
   transactions: { title: 'Transactions', description: 'Everything recorded in this book' },
   accounts: { title: 'Accounts', description: 'Your account tree and balances' },
   reconcile: { title: 'Reconcile', description: 'Match your accounts to bank statements' },
@@ -26,6 +26,6 @@ export const PAGE_META = {
     title: 'Conflicting copy',
     description: 'Transactions that differ between this book and a sync conflict copy'
   }
-} as const satisfies Record<string, { title: string; description: string }>;
+} as const satisfies Record<string, { title: string; description?: string }>;
 
 export type PageId = keyof typeof PAGE_META;
