@@ -336,13 +336,13 @@ const ROUTES: Record<string, Visit[]> = {
   ],
   '/settings': [{ name: 'settings, appearance', url: '/settings', ready: cardTitle('Appearance') }],
   '/settings/[section=settingsSection]': [
-    { name: 'settings, display', url: '/settings/display', ready: cardTitle('Display & lists') },
+    { name: 'settings, display', url: '/settings/display', ready: cardTitle('Display') },
     { name: 'settings, book', url: '/settings/book', ready: cardTitle('Book') },
     { name: 'settings, reporting', url: '/settings/reporting', ready: cardTitle('Reporting') },
     {
       name: 'settings, import and export',
       url: '/settings/import-export',
-      ready: cardTitle('Import & export')
+      ready: cardTitle('Import and export')
     },
     {
       name: 'settings, backups',

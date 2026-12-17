@@ -48,3 +48,23 @@ test('the palette goes to the Manage pages', async ({ page }) => {
   await expect(page).toHaveURL(/\/import-rules$/);
   await expect(page.getByRole('heading', { name: 'Import rules', level: 1 })).toBeVisible();
 });
+
+test('a payee renames in place, and Escape cancels', async ({ page }) => {
+  await mockBackend(page, { ...DEMO_PAGES, rename_payee: 'payee-bakery' });
+  await page.goto('/payees');
+  await page.getByRole('button', { name: 'Rename payee Corner Bakery' }).click();
+  const name = page.getByRole('textbox', { name: 'Payee name' });
+  await expect(name).toBeFocused();
+  await name.press('Escape');
+  await expect(name).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Rename payee Corner Bakery' }).click();
+  await name.fill('Corner Bakehouse');
+  await page.getByRole('button', { name: 'Save payee name' }).click();
+  await expect(page.getByText('Payee renamed')).toBeVisible();
+  await expect(name).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Rename payee Corner Bakery' }).click();
+  await name.fill('daily greens market');
+  await expect(page.getByText('Saving merges this payee into Daily Greens Market.')).toBeVisible();
+});

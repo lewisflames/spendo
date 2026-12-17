@@ -25,7 +25,7 @@
 </script>
 
 <Card.Root>
-  <IconCardHeader title="Display & lists">
+  <IconCardHeader title="Display">
     {#snippet icon()}
       <ListOrdered aria-hidden="true" class="size-4 text-muted-foreground" />
     {/snippet}
