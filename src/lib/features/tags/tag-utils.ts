@@ -1,3 +1,5 @@
+import { resolve } from '$app/paths';
+
 /** Mirrored from `tags.rs` (`MAX_TAG_LEN`, `MAX_TAGS_PER_TX`). */
 export const MAX_TAG_LEN = 40;
 export const MAX_TAGS_PER_TX = 20;
@@ -59,4 +61,9 @@ export function sameTags(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
   const set = new Set(a);
   return b.every((t) => set.has(t));
+}
+
+/** The transactions list filtered to one tag. Query strings can't go through `resolve()`. */
+export function tagListHref(guid: string): string {
+  return `${resolve('/transactions')}?tag=${encodeURIComponent(guid)}`;
 }
