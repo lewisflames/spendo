@@ -31,7 +31,7 @@
   <TableShell>
     <Table.Header>
       <Table.Row class="bg-muted/75">
-        <Table.Head class="text-muted-foreground">Account</Table.Head>
+        <Table.Head class="w-full max-w-0 min-w-28 text-muted-foreground">Account</Table.Head>
         <Table.Head class="text-right text-muted-foreground">Shares</Table.Head>
         <Table.Head class="text-right text-muted-foreground">Avg cost</Table.Head>
         <Table.Head class="text-right text-muted-foreground">Cost basis</Table.Head>
@@ -45,10 +45,10 @@
         {@const gainPerShare = h.shares > 0 ? h.gainLoss / h.shares : 0}
         {@const acctGain = acct.shares * gainPerShare}
         <NavRow onNavigate={() => openAccount(acct.accountGuid)}>
-          <Table.Cell class="py-2.5">
+          <Table.Cell class="max-w-0 py-2.5">
             <a
               href={resolve('/accounts/[guid]', { guid: acct.accountGuid })}
-              class="focus-visible:outline-2 focus-visible:outline-ring"
+              class="block min-w-0 focus-visible:outline-2 focus-visible:outline-ring"
             >
               <AccountLabel
                 name={acct.accountName}
