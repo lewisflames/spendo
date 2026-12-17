@@ -1,6 +1,5 @@
 <script lang="ts">
   import { PAGE_META } from '$lib/features/nav/page-meta';
-  import { Button } from '$lib/components/ui/button';
   import { SearchInput } from '$lib/components/shared/search-input';
   import FilterBar from '$lib/components/shared/filter-bar.svelte';
   import FilterClearButton from '$lib/components/shared/filter-clear-button.svelte';
@@ -20,6 +19,7 @@
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { Plus, PiggyBank, Wallet, TrendingDown } from '@lucide/svelte';
   import { toast } from '$lib/components/ui/sonner';
+  import WriteButton from '$lib/components/shared/write-button.svelte';
   import BookGate from '$lib/components/shared/book-gate.svelte';
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import KpiCard from '$lib/components/shared/kpi-card.svelte';
@@ -148,14 +148,14 @@
         onNext={() => by.shiftYear(1)}
       />
       {#if dbSession.value}
-        <Button
+        <WriteButton
           onclick={() => {
             showAddDialog = true;
           }}
         >
           <Plus aria-hidden="true" class="size-4" />
           New budget
-        </Button>
+        </WriteButton>
       {/if}
     </PageHeader>
 

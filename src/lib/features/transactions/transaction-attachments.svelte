@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { bookWritable } from '$lib/features/book/read-only';
   import { tooltip } from '$lib/attachments/tooltip';
   import * as Card from '$lib/components/ui/card';
   import { Button } from '$lib/components/ui/button';
@@ -61,7 +62,11 @@
 
   // Webview-level OS drop; anywhere on the page attaches to this transaction.
   // In create mode files wait in `pendingPaths` until the form saves.
-  const drop = useFileDrop((paths) => handlePicked(paths));
+  // A read-only book only lists, opens and saves what is attached.
+  let writable = $derived(bookWritable());
+  const drop = useFileDrop((paths) => {
+    if (writable) handlePicked(paths);
+  });
 
   let files = $derived(res.data ?? []);
 
@@ -194,15 +199,17 @@
       <Paperclip aria-hidden="true" class="size-4 text-muted-foreground" />
     {/snippet}
     {#snippet action()}
-      <Button variant="outline" size="sm" onclick={pickFiles} disabled={adding}>
-        {#if adding}
-          <LoaderCircle aria-hidden="true" class="size-4 animate-spin" />
-          Adding…
-        {:else}
-          <Plus aria-hidden="true" class="size-4" />
-          Add files
-        {/if}
-      </Button>
+      {#if writable}
+        <Button variant="outline" size="sm" onclick={pickFiles} disabled={adding}>
+          {#if adding}
+            <LoaderCircle aria-hidden="true" class="size-4 animate-spin" />
+            Adding…
+          {:else}
+            <Plus aria-hidden="true" class="size-4" />
+            Add files
+          {/if}
+        </Button>
+      {/if}
     {/snippet}
   </IconCardHeader>
   <Card.Content class="flex flex-col gap-3">
@@ -303,20 +310,24 @@
               >
                 <Download aria-hidden="true" class="size-4" />
               </Button>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Delete attachment"
-                {@attach tooltip('Delete attachment')}
-                onclick={() => handleDelete(item)}
-                disabled={openBusy || saveBusy || deleting}
-              >
-                <Trash2 aria-hidden="true" class="size-4" />
-              </Button>
+              {#if writable}
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Delete attachment"
+                  {@attach tooltip('Delete attachment')}
+                  onclick={() => handleDelete(item)}
+                  disabled={openBusy || saveBusy || deleting}
+                >
+                  <Trash2 aria-hidden="true" class="size-4" />
+                </Button>
+              {/if}
             {/if}
           </li>
         {/each}
       </ul>
+    {:else if !writable}
+      <p class="py-2 text-sm text-muted-foreground">No attachments.</p>
     {:else}
       <div class="rounded-lg border border-dashed px-4 py-6 text-center">
         <p class="text-sm text-muted-foreground">
@@ -326,7 +337,7 @@
     {/if}
   </Card.Content>
 
-  {#if drop.dragging && !adding}
+  {#if drop.dragging && !adding && writable}
     <div
       class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-xl border-2 border-dashed border-primary bg-background/85"
     >

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { Copy, TriangleAlert, X } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
@@ -10,7 +11,11 @@
   // Syncthing's `.stignore` doesn't ignore the book's rollback journal: a
   // journal synced without its book can roll another version's pages onto
   // it. The line goes into the file by hand; nothing here edits it.
-  let { warning, ondismiss }: { warning: JournalIgnoreWarning; ondismiss: () => void } = $props();
+  let {
+    warning,
+    ondismiss,
+    extra
+  }: { warning: JournalIgnoreWarning; ondismiss: () => void; extra?: Snippet } = $props();
 
   const README_URL = 'https://github.com/lewisflames/spendo#keeping-a-book-in-a-synced-folder';
 
@@ -31,7 +36,7 @@
 
 <div
   role="status"
-  class="mb-(--page-gap) flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-sm"
+  class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-2 text-sm"
 >
   <TriangleAlert aria-hidden="true" class="size-4 shrink-0 text-warning" />
   <p class="min-w-0 flex-1">
@@ -47,6 +52,7 @@
       Copy line
     </Button>
     <Button variant="ghost" size="sm" onclick={learnMore}>Learn more</Button>
+    {@render extra?.()}
     <Button variant="ghost" size="icon-sm" aria-label="Dismiss" onclick={ondismiss}>
       <X aria-hidden="true" class="size-4" />
     </Button>

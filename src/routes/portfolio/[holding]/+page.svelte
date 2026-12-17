@@ -24,6 +24,7 @@
   import { ColumnsMenu } from '$lib/components/shared/columns-menu';
   import { useColumnVisibility } from '$lib/hooks/use-column-visibility.svelte';
   import PageSkeleton from '$lib/components/shared/page-skeleton.svelte';
+  import { bookWritable } from '$lib/features/book/read-only';
   import BookGate from '$lib/components/shared/book-gate.svelte';
   import DimWrapper from '$lib/components/shared/dim-wrapper.svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
@@ -103,7 +104,7 @@
   /** The manual price being edited; null while adding one. */
   let editingPrice = $state<PriceHistoryEntry | null>(null);
 
-  let writable = $derived(!!dbSession.value && !dbSession.value.summary.readOnly);
+  let writable = $derived(bookWritable());
 
   function openPriceDialog(entry: PriceHistoryEntry | null) {
     editingPrice = entry;

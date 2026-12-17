@@ -11,11 +11,11 @@
   } from '$lib/tauri';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import ScheduleTable from '$lib/features/schedules/schedule-table.svelte';
-  import { Button } from '$lib/components/ui/button';
   import { Plus, CalendarClock } from '@lucide/svelte';
   import { resolve } from '$app/paths';
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import PageSkeleton from '$lib/components/shared/page-skeleton.svelte';
+  import WriteButton from '$lib/components/shared/write-button.svelte';
   import BookGate from '$lib/components/shared/book-gate.svelte';
   import EmptyState from '$lib/components/shared/empty-state.svelte';
   import { toast } from '$lib/components/ui/sonner';
@@ -102,10 +102,10 @@
         : meta.description}
     >
       {#if dbSession.value}
-        <Button href={resolve('/scheduled/new')}>
+        <WriteButton href={resolve('/scheduled/new')}>
           <Plus aria-hidden="true" class="size-4" />
           New schedule
-        </Button>
+        </WriteButton>
       {/if}
     </PageHeader>
 
@@ -125,10 +125,10 @@
             <CalendarClock aria-hidden="true" class="text-muted-foreground" />
           {/snippet}
           {#snippet action()}
-            <Button href={resolve('/scheduled/new')}>
+            <WriteButton href={resolve('/scheduled/new')}>
               <Plus aria-hidden="true" class="size-4" />
               New schedule
-            </Button>
+            </WriteButton>
           {/snippet}
         </EmptyState>
       {:else}

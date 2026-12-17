@@ -23,6 +23,7 @@ import { NAV_GROUPS, navHref } from '$lib/features/nav/nav-items';
 import { appSettings, resolveTheme, saveSettings } from '$lib/stores/settings.svelte';
 import { keyboardShortcutsDialog } from '$lib/stores/ui.svelte';
 import { activeBookPath, dbSession } from '$lib/stores/db.svelte';
+import { bookWritable } from '$lib/features/book/read-only';
 import {
   closeActiveBook,
   createBookViaDialog,
@@ -89,7 +90,7 @@ export const PALETTE_COMMANDS: PaletteCommand[] = [
     group: 'Actions',
     icon: Plus,
     keywords: ['new', 'add', 'transaction', 'expense', 'income', 'spend'],
-    when: () => dbSession.value !== null,
+    when: bookWritable,
     run: () => goto(resolve('/transactions/new'))
   },
   {
@@ -98,7 +99,7 @@ export const PALETTE_COMMANDS: PaletteCommand[] = [
     group: 'Actions',
     icon: Landmark,
     keywords: ['new', 'add', 'account', 'bank', 'cash', 'asset', 'liability'],
-    when: () => dbSession.value !== null,
+    when: bookWritable,
     run: () => {
       openAccountDialog();
     }
@@ -109,7 +110,7 @@ export const PALETTE_COMMANDS: PaletteCommand[] = [
     group: 'Actions',
     icon: CalendarPlus,
     keywords: ['new', 'add', 'schedule', 'recurring', 'bill', 'subscription'],
-    when: () => dbSession.value !== null,
+    when: bookWritable,
     run: () => goto(resolve('/scheduled/new'))
   },
   {
@@ -169,7 +170,7 @@ export const PALETTE_COMMANDS: PaletteCommand[] = [
     group: 'Actions',
     icon: FileSpreadsheet,
     keywords: ['import', 'csv', 'bank statement', 'mapping', 'merge'],
-    when: () => dbSession.value !== null,
+    when: bookWritable,
     run: () => openCsvImport()
   },
   {

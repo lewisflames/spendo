@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { bookWritable } from '$lib/features/book/read-only';
   import { tooltip } from '$lib/attachments/tooltip';
   import * as Card from '$lib/components/ui/card';
   import { Button } from '$lib/components/ui/button';
@@ -104,7 +105,7 @@
           value={dbSession.value.summary.currency}
           onValueChange={requestCurrencyChange}
           items={BOOK_CURRENCIES.map((c) => ({ value: c, label: c }))}
-          disabled={savingCurrency}
+          disabled={savingCurrency || !bookWritable()}
         >
           <Select.Trigger class="w-36">
             <SelectPrimitive.Value placeholder="Select currency" />
@@ -128,7 +129,7 @@
       <Switch
         checked={bookSettings.value.devicePresence === 'on'}
         onCheckedChange={(v) => void handlePresence(v)}
-        disabled={!dbSession.value || dbSession.value.summary.readOnly || savingPresence}
+        disabled={!bookWritable() || savingPresence}
         aria-label="Open on one device at a time"
       />
     </SettingSelectRow>

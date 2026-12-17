@@ -37,6 +37,7 @@
   import { formatDate, formatNumber, plural } from '$lib/utils/format.svelte';
   import { Check, Pencil, Trash2, X } from '@lucide/svelte';
   import { foldForSearch } from '$lib/utils/search';
+  import { bookWritable } from '$lib/features/book/read-only';
 
   let {
     meta,
@@ -74,6 +75,8 @@
     intro?: Snippet;
   } = $props();
 
+  // Renaming and deleting write: a read-only book lists the items only.
+  const writable = $derived(bookWritable());
   const Noun = $derived(noun.charAt(0).toUpperCase() + noun.slice(1));
 
   let searchInput = $state('');
@@ -240,7 +243,9 @@
                   <Table.Head>{Noun}</Table.Head>
                   <Table.Head class="text-right">Transactions</Table.Head>
                   <Table.Head>Last used</Table.Head>
-                  <Table.Head><span class="sr-only">Actions</span></Table.Head>
+                  {#if writable}
+                    <Table.Head><span class="sr-only">Actions</span></Table.Head>
+                  {/if}
                 </Table.Row>
               </Table.Header>
               <Table.Body>
@@ -317,50 +322,52 @@
                       <Table.Cell class="whitespace-nowrap text-muted-foreground">
                         {item.lastUsed ? formatDate(item.lastUsed) : 'Never'}
                       </Table.Cell>
-                      <Table.Cell class="w-0">
-                        <div class="flex items-center justify-end gap-0.5">
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label="Rename {noun} {item.name}"
-                            {@attach tooltip('Rename')}
-                            disabled={busyGuid !== null}
-                            onclick={() => startEdit(item)}
-                          >
-                            <Pencil aria-hidden="true" class="size-4" />
-                          </Button>
-                          {#if confirmDeleteGuid === item.guid}
-                            <Button
-                              variant="destructive"
-                              size="sm"
-                              onclick={() => void handleDelete(item)}
-                              disabled={busyGuid !== null}
-                            >
-                              {busyGuid === item.guid ? 'Deleting…' : 'Confirm delete'}
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onclick={() => (confirmDeleteGuid = null)}
-                              disabled={busyGuid !== null}
-                            >
-                              Cancel
-                            </Button>
-                          {:else}
+                      {#if writable}
+                        <Table.Cell class="w-0">
+                          <div class="flex items-center justify-end gap-0.5">
                             <Button
                               variant="ghost"
                               size="icon-sm"
-                              class="text-destructive hover:text-destructive"
-                              aria-label="Delete {noun} {item.name}"
-                              {@attach tooltip(deleteHint)}
+                              aria-label="Rename {noun} {item.name}"
+                              {@attach tooltip('Rename')}
                               disabled={busyGuid !== null}
-                              onclick={() => void handleDelete(item)}
+                              onclick={() => startEdit(item)}
                             >
-                              <Trash2 aria-hidden="true" class="size-4" />
+                              <Pencil aria-hidden="true" class="size-4" />
                             </Button>
-                          {/if}
-                        </div>
-                      </Table.Cell>
+                            {#if confirmDeleteGuid === item.guid}
+                              <Button
+                                variant="destructive"
+                                size="sm"
+                                onclick={() => void handleDelete(item)}
+                                disabled={busyGuid !== null}
+                              >
+                                {busyGuid === item.guid ? 'Deleting…' : 'Confirm delete'}
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onclick={() => (confirmDeleteGuid = null)}
+                                disabled={busyGuid !== null}
+                              >
+                                Cancel
+                              </Button>
+                            {:else}
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                class="text-destructive hover:text-destructive"
+                                aria-label="Delete {noun} {item.name}"
+                                {@attach tooltip(deleteHint)}
+                                disabled={busyGuid !== null}
+                                onclick={() => void handleDelete(item)}
+                              >
+                                <Trash2 aria-hidden="true" class="size-4" />
+                              </Button>
+                            {/if}
+                          </div>
+                        </Table.Cell>
+                      {/if}
                     {/if}
                   </Table.Row>
                 {/each}

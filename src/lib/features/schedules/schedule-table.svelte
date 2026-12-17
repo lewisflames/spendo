@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { bookWritable } from '$lib/features/book/read-only';
   import { tooltip } from '$lib/attachments/tooltip';
   import * as Table from '$lib/components/ui/table';
   import { Badge } from '$lib/components/ui/badge';
@@ -40,6 +41,10 @@
     onToggleActive: (schedule: Schedule) => void;
   } = $props();
 
+  // Posting, skipping, pausing and editing all write: a read-only book shows
+  // the schedules without them.
+  let writable = $derived(bookWritable());
+
   /** Days past due; only called for overdue schedules, so always at least 1. */
   function overdueLabel(nextDueDate: string): string {
     const days = Math.round(
@@ -58,25 +63,36 @@
       <Table.Head class="text-muted-foreground">Next due</Table.Head>
       <Table.Head class="text-right text-muted-foreground">Amount</Table.Head>
       <Table.Head class="text-muted-foreground">Posted</Table.Head>
-      <Table.Head class="w-56 text-right text-muted-foreground">Action</Table.Head>
+      {#if writable}
+        <Table.Head class="w-56 text-right text-muted-foreground">Action</Table.Head>
+      {/if}
     </Table.Row>
   </Table.Header>
   <Table.Body>
     {#each schedules as schedule (schedule.guid)}
       {@const status = scheduleStatus(schedule, today)}
       {@const badge = SCHEDULE_STATUS_BADGE[status]}
-      <NavRow onNavigate={() => openSchedule(schedule.guid)}>
+      <NavRow
+        onNavigate={writable ? () => openSchedule(schedule.guid) : null}
+        class={writable ? undefined : ''}
+      >
         <Table.Cell class="py-2.5 whitespace-nowrap">
           <Badge variant={STATUS_VARIANT[badge.tone]}>{badge.label}</Badge>
         </Table.Cell>
         <Table.Cell class="max-w-48 truncate py-2.5">
-          <a
-            href={resolve('/scheduled/[guid]/edit', { guid: schedule.guid })}
-            class="font-medium focus-visible:outline-2 focus-visible:outline-ring"
-            {@attach tooltip(schedule.name)}
-          >
-            {schedule.name}
-          </a>
+          {#if writable}
+            <a
+              href={resolve('/scheduled/[guid]/edit', { guid: schedule.guid })}
+              class="font-medium focus-visible:outline-2 focus-visible:outline-ring"
+              {@attach tooltip(schedule.name)}
+            >
+              {schedule.name}
+            </a>
+          {:else}
+            <span class="font-medium" {@attach tooltip(schedule.name, { truncated: true })}>
+              {schedule.name}
+            </span>
+          {/if}
           {#if schedule.description && schedule.description !== schedule.name}
             <span
               class="block truncate text-xs text-muted-foreground"
@@ -109,60 +125,62 @@
         <Table.Cell class="py-2.5 whitespace-nowrap tabular-nums">
           {occurrenceLabel(schedule)}
         </Table.Cell>
-        <Table.Cell class="py-2.5 text-right">
-          <div class="flex items-center justify-end gap-1">
-            {#if schedule.nextDueDate && schedule.active}
-              {#if isPostable(schedule.nextDueDate, today)}
+        {#if writable}
+          <Table.Cell class="py-2.5 text-right">
+            <div class="flex items-center justify-end gap-1">
+              {#if schedule.nextDueDate && schedule.active}
+                {#if isPostable(schedule.nextDueDate, today)}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onclick={() => onPost(schedule)}
+                    disabled={busy}
+                    {@attach tooltip('Post this occurrence to the ledger')}
+                  >
+                    <CalendarCheck aria-hidden="true" class="size-3.5" />
+                    Post
+                  </Button>
+                {/if}
                 <Button
-                  variant="outline"
+                  variant="ghost"
                   size="sm"
-                  onclick={() => onPost(schedule)}
+                  onclick={() => onSkip(schedule)}
                   disabled={busy}
-                  {@attach tooltip('Post this occurrence to the ledger')}
+                  {@attach tooltip('Skip this occurrence without posting')}
                 >
-                  <CalendarCheck aria-hidden="true" class="size-3.5" />
-                  Post
+                  <SkipForward aria-hidden="true" class="size-3.5" />
+                  Skip
+                </Button>
+              {/if}
+              {#if status !== 'completed'}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onclick={() => onToggleActive(schedule)}
+                  disabled={busy}
+                  {@attach tooltip(schedule.active ? 'Pause reminders' : 'Resume reminders')}
+                >
+                  {#if schedule.active}
+                    <Pause aria-hidden="true" class="size-3.5" />
+                    Pause
+                  {:else}
+                    <Play aria-hidden="true" class="size-3.5" />
+                    Resume
+                  {/if}
                 </Button>
               {/if}
               <Button
                 variant="ghost"
                 size="sm"
-                onclick={() => onSkip(schedule)}
-                disabled={busy}
-                {@attach tooltip('Skip this occurrence without posting')}
+                href={resolve('/scheduled/[guid]/edit', { guid: schedule.guid })}
+                {@attach tooltip('Edit schedule')}
               >
-                <SkipForward aria-hidden="true" class="size-3.5" />
-                Skip
+                <Pencil aria-hidden="true" class="size-3.5" />
+                Edit
               </Button>
-            {/if}
-            {#if status !== 'completed'}
-              <Button
-                variant="ghost"
-                size="sm"
-                onclick={() => onToggleActive(schedule)}
-                disabled={busy}
-                {@attach tooltip(schedule.active ? 'Pause reminders' : 'Resume reminders')}
-              >
-                {#if schedule.active}
-                  <Pause aria-hidden="true" class="size-3.5" />
-                  Pause
-                {:else}
-                  <Play aria-hidden="true" class="size-3.5" />
-                  Resume
-                {/if}
-              </Button>
-            {/if}
-            <Button
-              variant="ghost"
-              size="sm"
-              href={resolve('/scheduled/[guid]/edit', { guid: schedule.guid })}
-              {@attach tooltip('Edit schedule')}
-            >
-              <Pencil aria-hidden="true" class="size-3.5" />
-              Edit
-            </Button>
-          </div>
-        </Table.Cell>
+            </div>
+          </Table.Cell>
+        {/if}
       </NavRow>
     {/each}
   </Table.Body>

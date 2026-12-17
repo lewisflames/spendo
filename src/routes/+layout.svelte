@@ -2,7 +2,7 @@
   import { goto, afterNavigate, onNavigate } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
-  import { untrack } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { isTauri } from '@tauri-apps/api/core';
   import { MediaQuery } from 'svelte/reactivity';
   import * as Sidebar from '$lib/components/ui/sidebar/index.js';
@@ -37,6 +37,7 @@
   import { undoLastChange } from '$lib/features/undo/undo-actions';
   import { onBookChanged } from '$lib/tauri';
   import { TitleBar } from '$lib/components/layout/title-bar';
+  import LayoutNotices, { type LayoutNotice } from '$lib/components/layout/layout-notices.svelte';
   import ReadOnlyBanner from '$lib/components/layout/read-only-banner.svelte';
   import BookHolderBanner from '$lib/components/layout/book-holder-banner.svelte';
   import { bookHolder, refreshBookHolder } from '$lib/stores/book-holder.svelte';
@@ -186,6 +187,19 @@
     untrack(() => void refreshBookHolder(readOnly));
   });
 
+  // One notice area above every page, most severe first: a read-only book
+  // limits everything, a conflict copy may hold missing changes, the journal
+  // warning only guards future syncs.
+  let notices = $derived.by(() => {
+    const list: LayoutNotice[] = [];
+    if (dbSession.value?.summary.readOnly) list.push({ id: 'read-only', render: readOnlyNotice });
+    if (shownConflicts.length > 0 && page.url.pathname !== '/sync-conflict') {
+      list.push({ id: 'sync-conflict', render: conflictNotice });
+    }
+    if (shownJournalWarning) list.push({ id: 'journal-ignore', render: journalNotice });
+    return list;
+  });
+
   function onWindowFocus() {
     void reloadBookIfChanged().then(() => refreshBookHolder(!!dbSession.value?.summary.readOnly));
     void refreshSyncConflicts(conflictBookPath);
@@ -314,6 +328,29 @@
   }
 </script>
 
+{#snippet readOnlyNotice(extra?: Snippet)}
+  {#if bookHolder.value}
+    <BookHolderBanner holder={bookHolder.value} {extra} />
+  {:else}
+    <ReadOnlyBanner minWriterVersion={dbSession.value?.summary.minWriterVersion ?? null} {extra} />
+  {/if}
+{/snippet}
+
+{#snippet conflictNotice(extra?: Snippet)}
+  <SyncConflictBanner copies={shownConflicts} {extra} />
+{/snippet}
+
+{#snippet journalNotice(extra?: Snippet)}
+  {#if shownJournalWarning && conflictBookPath}
+    {@const bookPath = conflictBookPath}
+    <JournalIgnoreBanner
+      warning={shownJournalWarning}
+      ondismiss={() => dismissJournalWarning(bookPath)}
+      {extra}
+    />
+  {/if}
+{/snippet}
+
 <svelte:document onkeydown={handleKeydown} />
 
 <svelte:window onfocus={onWindowFocus} />
@@ -330,23 +367,7 @@
           <!-- `@container`: page grids respond to the content width, not the
                window, so the sidebar never leaves them cramped. -->
           <div class="@container mx-auto flex w-full max-w-7xl flex-1 flex-col">
-            {#if dbSession.value?.summary.readOnly}
-              {#if bookHolder.value}
-                <BookHolderBanner holder={bookHolder.value} />
-              {:else}
-                <ReadOnlyBanner minWriterVersion={dbSession.value.summary.minWriterVersion} />
-              {/if}
-            {/if}
-            {#if shownConflicts.length > 0 && page.url.pathname !== '/sync-conflict'}
-              <SyncConflictBanner copies={shownConflicts} />
-            {/if}
-            {#if shownJournalWarning && conflictBookPath}
-              {@const bookPath = conflictBookPath}
-              <JournalIgnoreBanner
-                warning={shownJournalWarning}
-                ondismiss={() => dismissJournalWarning(bookPath)}
-              />
-            {/if}
+            <LayoutNotices {notices} />
             {@render children()}
           </div>
         </main>

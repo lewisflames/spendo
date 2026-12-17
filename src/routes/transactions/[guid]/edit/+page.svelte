@@ -72,7 +72,7 @@
   <meta name="description" content="Edit transaction details and splits." />
 </svelte:head>
 
-<BookGate title="Edit transaction" description="Change its details, amount or accounts">
+<BookGate writes title="Edit transaction" description="Change its details, amount or accounts">
   <div class="page-form page-stack">
     {#if (res.loading || dbBootstrapping.value) && !res.data}
       <PageSkeleton variant="form" />

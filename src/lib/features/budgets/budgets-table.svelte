@@ -31,6 +31,7 @@
 </script>
 
 <script lang="ts">
+  import WriteButton from '$lib/components/shared/write-button.svelte';
   import { resolve } from '$app/paths';
   import * as Table from '$lib/components/ui/table';
   import { cn } from '$lib/utils';
@@ -44,7 +45,6 @@
   import NavRow from '$lib/components/shared/nav-row.svelte';
   import { openBudget } from '$lib/utils/navigation';
   import { PiggyBank, Plus } from '@lucide/svelte';
-  import { Button } from '$lib/components/ui/button';
   import type { BudgetActualRow } from '$lib/tauri';
   import type { ColumnVisibility } from '$lib/hooks/use-column-visibility.svelte';
   import PacingBar from './pacing-bar.svelte';
@@ -93,10 +93,10 @@
     {/snippet}
     {#snippet action()}
       {#if onAddClick}
-        <Button onclick={onAddClick}>
+        <WriteButton onclick={onAddClick}>
           <Plus aria-hidden="true" class="size-4" />
           New budget
-        </Button>
+        </WriteButton>
       {/if}
     {/snippet}
   </EmptyState>

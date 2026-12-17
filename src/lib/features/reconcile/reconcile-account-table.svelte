@@ -14,7 +14,8 @@
   import TableShell from '$lib/components/shared/table-shell.svelte';
   import NavRow from '$lib/components/shared/nav-row.svelte';
   import EmptyValue from '$lib/components/shared/empty-value.svelte';
-  import { openReconcile } from '$lib/utils/navigation';
+  import { openAccount, openReconcile } from '$lib/utils/navigation';
+  import { bookWritable } from '$lib/features/book/read-only';
   import { dbSession } from '$lib/stores/db.svelte';
   import CommodityBadge from '$lib/features/accounts/commodity-badge.svelte';
   import AccountLabel from '$lib/features/accounts/account-label.svelte';
@@ -27,6 +28,8 @@
   let { rows = [] }: { rows?: ReconcilableAccount[] } = $props();
 
   const reportCurrency = $derived(dbSession.value?.summary.currency ?? '');
+  // Reconciling writes: a read-only book opens the account's register instead.
+  const writable = $derived(bookWritable());
 </script>
 
 <TableShell>
@@ -43,14 +46,16 @@
   </Table.Header>
   <Table.Body>
     {#each rows as row (row.guid)}
-      <NavRow onNavigate={() => openReconcile(row.guid)}>
+      <NavRow onNavigate={() => (writable ? openReconcile(row.guid) : openAccount(row.guid))}>
         <Table.Cell class="py-2.5">
           <!-- Accessible link target for keyboard/middle-click; the row click
                is a convenience shortcut. Cell padding comes from TableShell
                (px-4) so all tables share the same horizontal rhythm. -->
           <a
             class="block min-w-0 focus-visible:outline-2 focus-visible:outline-ring"
-            href={resolve('/reconcile/[guid]', { guid: row.guid })}
+            href={writable
+              ? resolve('/reconcile/[guid]', { guid: row.guid })
+              : resolve('/accounts/[guid]', { guid: row.guid })}
           >
             <span class="flex min-w-0 items-center gap-1">
               <AccountLabel name={row.name} description={row.description} code={row.code} />

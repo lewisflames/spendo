@@ -3,6 +3,8 @@
   import * as Table from '$lib/components/ui/table';
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
+  import WriteButton from '$lib/components/shared/write-button.svelte';
+  import { bookWritable } from '$lib/features/book/read-only';
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import BookGate from '$lib/components/shared/book-gate.svelte';
   import DimWrapper from '$lib/components/shared/dim-wrapper.svelte';
@@ -111,6 +113,9 @@
     search.set('');
   }
 
+  // Rules live in the book: a read-only one lists them without the edits.
+  const writable = $derived(bookWritable());
+
   function openCreate() {
     editingRule = null;
     dialogOpen = true;
@@ -177,10 +182,10 @@
         : meta.description}
     >
       {#if dbSession.value}
-        <Button onclick={openCreate}>
+        <WriteButton onclick={openCreate}>
           <Plus aria-hidden="true" class="size-4" />
           Add rule
-        </Button>
+        </WriteButton>
       {/if}
     </PageHeader>
 
@@ -210,10 +215,10 @@
             <ListFilter aria-hidden="true" class="text-muted-foreground" />
           {/snippet}
           {#snippet action()}
-            <Button onclick={openCreate}>
+            <WriteButton onclick={openCreate}>
               <Plus aria-hidden="true" class="size-4" />
               Add rule
-            </Button>
+            </WriteButton>
           {/snippet}
         </EmptyState>
       {:else}
@@ -241,7 +246,9 @@
                   <Table.Head>Pattern</Table.Head>
                   <Table.Head>Match</Table.Head>
                   <Table.Head>Category</Table.Head>
-                  <Table.Head><span class="sr-only">Actions</span></Table.Head>
+                  {#if writable}
+                    <Table.Head><span class="sr-only">Actions</span></Table.Head>
+                  {/if}
                 </Table.Row>
               </Table.Header>
               <Table.Body>
@@ -279,70 +286,74 @@
                       </a>
                       <!-- eslint-enable svelte/no-navigation-without-resolve -->
                     </Table.Cell>
-                    <Table.Cell class="w-0">
-                      <div class="flex items-center justify-end gap-0.5">
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label="Move rule up"
-                          {@attach tooltip(searching ? 'Clear the search to reorder' : 'Move up')}
-                          disabled={searching || index === 0 || busy}
-                          onclick={() => void moveRule(rule, -1)}
-                        >
-                          <ArrowUp aria-hidden="true" class="size-4" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label="Move rule down"
-                          {@attach tooltip(searching ? 'Clear the search to reorder' : 'Move down')}
-                          disabled={searching || index === rules.length - 1 || busy}
-                          onclick={() => void moveRule(rule, 1)}
-                        >
-                          <ArrowDown aria-hidden="true" class="size-4" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label="Edit import rule"
-                          {@attach tooltip('Edit')}
-                          disabled={deletingId !== null}
-                          onclick={() => openEdit(rule)}
-                        >
-                          <Pencil aria-hidden="true" class="size-4" />
-                        </Button>
-                        {#if confirmDeleteId === rule.id}
-                          <Button
-                            variant="destructive"
-                            size="sm"
-                            onclick={() => void handleDelete(rule)}
-                            disabled={deletingId !== null}
-                          >
-                            {deletingId === rule.id ? 'Deleting…' : 'Confirm delete'}
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onclick={() => (confirmDeleteId = null)}
-                            disabled={deletingId !== null}
-                          >
-                            Cancel
-                          </Button>
-                        {:else}
+                    {#if writable}
+                      <Table.Cell class="w-0">
+                        <div class="flex items-center justify-end gap-0.5">
                           <Button
                             variant="ghost"
                             size="icon-sm"
-                            class="text-destructive hover:text-destructive"
-                            aria-label="Delete import rule"
-                            {@attach tooltip('Delete')}
-                            disabled={deletingId !== null}
-                            onclick={() => void handleDelete(rule)}
+                            aria-label="Move rule up"
+                            {@attach tooltip(searching ? 'Clear the search to reorder' : 'Move up')}
+                            disabled={searching || index === 0 || busy}
+                            onclick={() => void moveRule(rule, -1)}
                           >
-                            <Trash2 aria-hidden="true" class="size-4" />
+                            <ArrowUp aria-hidden="true" class="size-4" />
                           </Button>
-                        {/if}
-                      </div>
-                    </Table.Cell>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label="Move rule down"
+                            {@attach tooltip(
+                              searching ? 'Clear the search to reorder' : 'Move down'
+                            )}
+                            disabled={searching || index === rules.length - 1 || busy}
+                            onclick={() => void moveRule(rule, 1)}
+                          >
+                            <ArrowDown aria-hidden="true" class="size-4" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label="Edit import rule"
+                            {@attach tooltip('Edit')}
+                            disabled={deletingId !== null}
+                            onclick={() => openEdit(rule)}
+                          >
+                            <Pencil aria-hidden="true" class="size-4" />
+                          </Button>
+                          {#if confirmDeleteId === rule.id}
+                            <Button
+                              variant="destructive"
+                              size="sm"
+                              onclick={() => void handleDelete(rule)}
+                              disabled={deletingId !== null}
+                            >
+                              {deletingId === rule.id ? 'Deleting…' : 'Confirm delete'}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onclick={() => (confirmDeleteId = null)}
+                              disabled={deletingId !== null}
+                            >
+                              Cancel
+                            </Button>
+                          {:else}
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              class="text-destructive hover:text-destructive"
+                              aria-label="Delete import rule"
+                              {@attach tooltip('Delete')}
+                              disabled={deletingId !== null}
+                              onclick={() => void handleDelete(rule)}
+                            >
+                              <Trash2 aria-hidden="true" class="size-4" />
+                            </Button>
+                          {/if}
+                        </div>
+                      </Table.Cell>
+                    {/if}
                   </Table.Row>
                 {/each}
               </Table.Body>

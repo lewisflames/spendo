@@ -3,7 +3,6 @@
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
-  import { Button } from '$lib/components/ui/button';
   import { dbSession, dbBootstrapping } from '$lib/stores/db.svelte';
   import { sessionCurrency } from '$lib/utils/format.svelte';
   import { fetchBudgetDetail, fetchBudgetDateRange, fetchAccounts } from '$lib/tauri';
@@ -23,6 +22,7 @@
   import BudgetYearStepper from '$lib/features/budgets/budget-year-stepper.svelte';
   import { accountNameMap } from '$lib/features/budgets/budget-utils';
   import { useBudgetYear } from '$lib/hooks/use-budget-year.svelte';
+  import WriteButton from '$lib/components/shared/write-button.svelte';
   import BookGate from '$lib/components/shared/book-gate.svelte';
 
   let accountGuid = $derived(page.params.accountGuid);
@@ -122,10 +122,13 @@
         onPrev={() => by.shiftYear(-1)}
         onNext={() => by.shiftYear(1)}
       />
-      <Button onclick={() => (showEditDialog = true)} disabled={detail === null && res.loading}>
+      <WriteButton
+        onclick={() => (showEditDialog = true)}
+        disabled={detail === null && res.loading}
+      >
         <Pencil aria-hidden="true" class="size-4" />
         {detail ? 'Edit budget' : 'Set budget'}
-      </Button>
+      </WriteButton>
     </PageHeader>
 
     {#if formError}
@@ -155,10 +158,10 @@
           <PiggyBank aria-hidden="true" class="text-muted-foreground" />
         {/snippet}
         {#snippet action()}
-          <Button onclick={() => (showEditDialog = true)}>
+          <WriteButton onclick={() => (showEditDialog = true)}>
             <Plus aria-hidden="true" class="size-4" />
             Set budget
-          </Button>
+          </WriteButton>
         {/snippet}
       </EmptyState>
     {:else if res.error}

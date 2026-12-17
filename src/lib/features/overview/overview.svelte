@@ -21,6 +21,7 @@
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { dbSession } from '$lib/stores/db.svelte';
   import { navBadges } from '$lib/stores/nav.svelte';
+  import { bookWritable } from '$lib/features/book/read-only';
   import { fetchNetWorthTrend, fetchPnlReport, fetchPnlTrend, fetchTransactions } from '$lib/tauri';
   import { computePrevRange, todayStr } from '$lib/utils/date-utils.svelte';
   import { modKeyLabel } from '$lib/utils/platform';
@@ -84,8 +85,10 @@
     label: 'We couldn’t load recent transactions'
   });
 
-  let uncleared = $derived(navBadges.value.unclearedTransactions);
-  let dueCount = $derived(navBadges.value.dueSchedules);
+  // Reconciling and posting are writes: a read-only book shows neither pill.
+  let writable = $derived(bookWritable());
+  let uncleared = $derived(writable ? navBadges.value.unclearedTransactions : 0);
+  let dueCount = $derived(writable ? navBadges.value.dueSchedules : 0);
 
   let monthLoading = $derived(month.loading && !month.data);
 </script>
@@ -211,7 +214,11 @@
         </p>
       {:else if recent.data}
         <p class="text-sm text-muted-foreground">
-          No transactions yet. Add one with New transaction in the sidebar, or press {modKey}+K.
+          {#if writable}
+            No transactions yet. Add one with New transaction in the sidebar, or press {modKey}+K.
+          {:else}
+            No transactions yet.
+          {/if}
         </p>
       {/if}
     </section>

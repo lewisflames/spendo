@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { bookWritable } from '$lib/features/book/read-only';
   import * as Card from '$lib/components/ui/card';
   import * as Select from '$lib/components/ui/select';
   import { Select as SelectPrimitive } from 'bits-ui';
@@ -61,7 +62,7 @@
           if (v === ',' || v === ';') void handleExportPref('exportCsvDelimiter', v);
         }}
         items={delimiters}
-        disabled={!dbSession.value || savingPref}
+        disabled={!bookWritable() || savingPref}
       >
         <Select.Trigger id="setting-csv-delimiter" class="w-44">
           <SelectPrimitive.Value placeholder="Select delimiter" />
@@ -85,7 +86,7 @@
           if (v === 'iso' || v === 'locale') void handleExportPref('exportDateFormat', v);
         }}
         items={dateFormats}
-        disabled={!dbSession.value || savingPref}
+        disabled={!bookWritable() || savingPref}
       >
         <Select.Trigger id="setting-csv-date-format" class="w-44">
           <SelectPrimitive.Value placeholder="Select format" />

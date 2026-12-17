@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { FileWarning, X } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { tooltip } from '$lib/attachments/tooltip';
@@ -11,7 +12,7 @@
   // A sync tool (Syncthing) kept another device's version of this book as a
   // conflict copy next to it. Nothing is merged or deleted: the user reviews,
   // opens it, or dismisses the hint for that file.
-  let { copies }: { copies: SyncConflictCopy[] } = $props();
+  let { copies, extra }: { copies: SyncConflictCopy[]; extra?: Snippet } = $props();
 
   let copy = $derived(copies[0]);
   let more = $derived(copies.length - 1);
@@ -20,7 +21,7 @@
 {#if copy}
   <div
     role="status"
-    class="mb-(--page-gap) flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-sm"
+    class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-2 text-sm"
   >
     <FileWarning aria-hidden="true" class="size-4 shrink-0 text-warning" />
     <p class="min-w-0 flex-1">
@@ -43,6 +44,7 @@
       <Button variant="ghost" size="sm" onclick={() => void openBookAt(copy.path)}>
         Open that copy
       </Button>
+      {@render extra?.()}
       <Button
         variant="ghost"
         size="icon-sm"

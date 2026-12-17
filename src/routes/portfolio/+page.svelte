@@ -17,6 +17,8 @@
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import KpiCard from '$lib/components/shared/kpi-card.svelte';
   import PageSkeleton from '$lib/components/shared/page-skeleton.svelte';
+  import WriteButton from '$lib/components/shared/write-button.svelte';
+  import { bookWritable } from '$lib/features/book/read-only';
   import BookGate from '$lib/components/shared/book-gate.svelte';
   import DimWrapper from '$lib/components/shared/dim-wrapper.svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
@@ -79,9 +81,12 @@
   // When enabled, fetch if cached prices are missing or older than a day (and
   // there is something to price). Manual refresh stays in the header button.
   let autoRefreshBook = $state<string | null>(null);
+  // Refreshing writes prices, so a read-only book neither refreshes on its
+  // own nor offers the button.
+  let writable = $derived(bookWritable());
 
   $effect(() => {
-    if (!dbSession.value || res.loading || !res.data) return;
+    if (!dbSession.value || !writable || res.loading || !res.data) return;
     const book = activeBookPath.value;
     if (autoRefreshBook === book) return;
     autoRefreshBook = book;
@@ -152,7 +157,7 @@
 <BookGate title={meta.title} description={meta.description}>
   <div class="page-stack">
     <PageHeader title={meta.title} description={headerDescription}>
-      {#if dbSession.value}
+      {#if writable}
         <Button
           variant="outline"
           onclick={() => (targetsOpen = true)}
@@ -164,7 +169,9 @@
           <Pencil aria-hidden="true" class="size-4" />
           Edit targets
         </Button>
-        <Button
+      {/if}
+      {#if dbSession.value}
+        <WriteButton
           variant="outline"
           onclick={() => void priceRefresh.refresh()}
           disabled={res.loading || priceRefresh.refreshing}
@@ -174,7 +181,7 @@
             class="size-4 {priceRefresh.refreshing ? 'animate-spin' : ''}"
           />
           {priceRefresh.refreshing ? 'Refreshing…' : 'Refresh prices'}
-        </Button>
+        </WriteButton>
       {/if}
     </PageHeader>
 
