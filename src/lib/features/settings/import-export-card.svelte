@@ -41,7 +41,7 @@
 
 <Card.Root>
   <IconCardHeader
-    title="Import &amp; export"
+    title="Import and export"
     description="How your CSVs look on the way out. Find import and export in the book menu or command palette. For a full backup, use Save as… instead."
   >
     {#snippet icon()}
