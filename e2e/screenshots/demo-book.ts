@@ -826,9 +826,9 @@ function pnlThisMonth() {
   return {
     dateFrom: `${CURRENT_MONTH}-01`,
     dateTo: TODAY,
-    // `computePrevRange` of October 1–20: the 20 days before it.
-    prevDateFrom: '2026-09-11',
-    prevDateTo: '2026-09-30',
+    // The Overview compares the month to date with the same days of September.
+    prevDateFrom: '2026-09-01',
+    prevDateTo: '2026-09-20',
     reportCurrency: CURRENCY,
     incomeRows: [row('inc-salary', 'Salary', SALARY, SALARY)],
     incomeRootGuid: 'acct-income',
@@ -935,7 +935,7 @@ function schedule(
   };
 }
 
-/** Rent first (the detail page opens it); Electricity is the one due. */
+/** Rent first (the detail page opens it); Electricity is overdue, Monthly pass due today. */
 export const SCHEDULES: Schedule[] = [
   schedule({ guid: 'sched-rent', name: 'Rent', payee: PAYEES.landlord }),
   schedule({ guid: 'sched-power', name: 'Electricity', nextDueDate: '2026-10-05' }, [
@@ -943,15 +943,16 @@ export const SCHEDULES: Schedule[] = [
     'exp-utilities',
     96.4
   ]),
-  schedule({ guid: 'sched-salary', name: 'Salary', nextDueDate: '2026-10-25' }, [
+  schedule({ guid: 'sched-salary', name: 'Salary', nextDueDate: '2026-10-25', autoPost: true }, [
     'inc-salary',
     'acct-checking',
     SALARY
   ]),
-  schedule(
-    { guid: 'sched-pass', name: 'Monthly pass', nextDueDate: '2026-10-27', autoPost: true },
-    ['acct-checking', 'exp-transit', 49]
-  ),
+  schedule({ guid: 'sched-pass', name: 'Monthly pass', nextDueDate: TODAY }, [
+    'acct-checking',
+    'exp-transit',
+    49
+  ]),
   schedule({ guid: 'sched-gym', name: 'Gym', active: false, skippedCount: 2 }, [
     'acct-card',
     'exp-events',

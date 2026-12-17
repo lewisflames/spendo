@@ -35,7 +35,6 @@ const OVERVIEW: BackendMocks = {
   },
   fetch_nav_badges: { dueSchedules: 0, unclearedTransactions: 0 },
   fetch_pnl_report: pnlReport(),
-  fetch_pnl_trend: [],
   fetch_transactions: { transactions: [], total: 0, page: 1, pageSize: 8, totalPages: 1 },
   fetch_accounts: accountsResult({}),
   fetch_budget_vs_actual: [],
@@ -185,7 +184,7 @@ test('shows each month card against the previous period', async ({ page }) => {
     .getByRole('link', { name: 'Income this month, open cash flow' })
     .locator('..');
   await expect(income.getByText('+20.0%')).toHaveClass(/text-success/);
-  await expect(income).toContainText('+20.0% · +€200.00 vs previous');
+  await expect(income).toContainText('+20.0% · +€200.00 vs last month');
   // More spending is the bad direction.
   const spending = page
     .getByRole('link', { name: 'Spending this month, open the spending report' })

@@ -18,9 +18,9 @@
   import { navBadges } from '$lib/stores/nav.svelte';
   import { bookWritable } from '$lib/features/book/read-only';
   import { fetchNetWorthTrend, fetchPnlReport, fetchTransactions } from '$lib/tauri';
-  import { computePrevRange, todayStr } from '$lib/utils/date-utils.svelte';
+  import { todayStr } from '$lib/utils/date-utils.svelte';
   import { modKeyLabel } from '$lib/utils/platform';
-  import { kpiChange } from '$lib/utils/kpi-change';
+  import { kpiChange, previousMonthToDate } from '$lib/utils/kpi-change';
   import { fromUnits } from '$lib/utils/units';
   import { tooltip } from '$lib/attachments/tooltip';
   import {
@@ -53,8 +53,8 @@
   const month = useAsyncData({
     enabled: () => !!dbSession.value,
     fetch: () => {
-      const { prevFrom, prevTo } = computePrevRange(monthStart, today);
-      return fetchPnlReport(monthStart, today, prevFrom, prevTo);
+      const prev = previousMonthToDate(today);
+      return fetchPnlReport(monthStart, today, prev.from, prev.to);
     },
     label: 'We couldn’t load this month’s totals'
   });
@@ -78,10 +78,9 @@
 
   let monthLoading = $derived(month.loading && !month.data);
 
-  // Month-over-month deltas: the month cards against the same-length stretch
-  // before it (what their linked reports compare with), net worth against
-  // the end of last month.
-  const VS_PREVIOUS = 'vs previous';
+  // Month-over-month deltas: the month cards against the same days of last
+  // month, net worth against the end of last month.
+  const VS_PREVIOUS = 'vs last month';
   let monthChanges = $derived.by(() => {
     const m = month.data;
     if (!m) return null;
