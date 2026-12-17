@@ -66,6 +66,10 @@ const menuItem = (name: string) => async (page: Page) => {
   await page.getByRole('menuitem', { name }).click();
 };
 
+/** A settings section's card, by its title. */
+const cardTitle = (title: string) => (page: Page) =>
+  page.locator('[data-slot="card-title"]', { hasText: title }).first();
+
 const openPalette = async (page: Page) => {
   await page.keyboard.press('ControlOrMeta+k');
   await page.getByPlaceholder('Search or jump to…').fill('groceries');
@@ -173,6 +177,14 @@ const ROUTES: Record<string, Visit[]> = {
       views: [dialog('Edit budget', button('Edit budget'))]
     }
   ],
+  '/import-rules': [
+    {
+      name: 'import rules',
+      url: '/import-rules',
+      ready: (page) => page.getByText('GREENS'),
+      views: [dialog('New import rule', button('Add rule'))]
+    }
+  ],
   '/import/csv': [
     {
       name: 'CSV import',
@@ -202,6 +214,13 @@ const ROUTES: Record<string, Visit[]> = {
           close: false
         }
       ]
+    }
+  ],
+  '/payees': [
+    {
+      name: 'payees',
+      url: '/payees',
+      ready: (page) => page.getByRole('link', { name: 'Northwind Studio' })
     }
   ],
   '/portfolio': [
@@ -326,14 +345,27 @@ const ROUTES: Record<string, Visit[]> = {
       views: [dialog('Delete this schedule?', menuItem('Delete'))]
     }
   ],
-  '/settings': [
+  '/settings': [{ name: 'settings, appearance', url: '/settings', ready: cardTitle('Appearance') }],
+  '/settings/[section=settingsSection]': [
+    { name: 'settings, display', url: '/settings/display', ready: cardTitle('Display') },
+    { name: 'settings, book', url: '/settings/book', ready: cardTitle('Book') },
+    { name: 'settings, reporting', url: '/settings/reporting', ready: cardTitle('Reporting') },
     {
-      name: 'settings',
-      url: '/settings',
+      name: 'settings, import and export',
+      url: '/settings/import-export',
+      ready: cardTitle('Import and export')
+    },
+    {
+      name: 'settings, backups',
+      url: '/settings/backups',
       ready: (page) => page.getByRole('button', { name: 'Restore' }).first(),
+      views: [dialog('Restore this backup?', button('Restore'))]
+    },
+    {
+      name: 'settings, danger zone',
+      url: '/settings/danger-zone',
+      ready: cardTitle('Danger zone'),
       views: [
-        dialog('Restore this backup?', button('Restore')),
-        dialog('New import rule', button('Add rule')),
         dialog('Clear all data?', button('Clear all data')),
         dialog('Reset preferences?', button('Reset to defaults'))
       ]
@@ -344,6 +376,13 @@ const ROUTES: Record<string, Visit[]> = {
       name: 'sync conflict',
       url: `/sync-conflict?file=${DEMO.conflictCopy}`,
       ready: (page) => page.getByText('Farmers market')
+    }
+  ],
+  '/tags': [
+    {
+      name: 'tags',
+      url: '/tags',
+      ready: (page) => page.getByRole('link', { name: 'household' })
     }
   ],
   '/transactions': [

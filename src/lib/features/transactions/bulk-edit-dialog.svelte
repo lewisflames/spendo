@@ -204,7 +204,7 @@
         {:else}
           Give {plural(count, 'transaction')} the same description.
         {/if}
-        A backup is taken first, so you can restore it from Settings.
+        A backup is taken first, so you can restore it from Settings → Backups.
       </Dialog.Description>
     </Dialog.Header>
 

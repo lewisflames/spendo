@@ -37,7 +37,11 @@
     {#if summary.costBasisMethod === 'average'}
       <p class="text-xs text-muted-foreground">
         Lots use average cost. Many tax authorities, Spain’s among them, require first in, first
-        out: switch it under Settings → Reporting.
+        out: switch it under
+        <a
+          href={resolve('/settings/[section=settingsSection]', { section: 'reporting' })}
+          class="font-medium underline underline-offset-2">Settings → Reporting</a
+        >.
       </p>
     {/if}
     <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->

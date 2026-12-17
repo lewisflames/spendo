@@ -173,6 +173,17 @@ test('list and detail pages disable or hide their write buttons', async ({ page 
   await page.goto('/budgets');
   await disabled('New budget');
 
+  await page.goto('/import-rules');
+  await expect(page.getByText('GREENS')).toBeVisible();
+  await disabled('Add rule');
+  await expect(
+    page.getByRole('button', { name: /^(Edit|Delete) import rule|^Move rule/ })
+  ).toHaveCount(0);
+
+  await page.goto('/payees');
+  await expect(page.getByRole('link', { name: 'Northwind Studio' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^(Rename|Delete) payee/ })).toHaveCount(0);
+
   await page.goto('/portfolio');
   await disabled('Refresh prices');
   await expect(page.getByRole('button', { name: 'Edit targets' })).toHaveCount(0);
