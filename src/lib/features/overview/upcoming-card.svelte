@@ -13,6 +13,7 @@
     scheduleStatus,
     upcomingSchedules
   } from '$lib/features/schedules/schedule-utils';
+  import { bookWritable } from '$lib/features/book/read-only';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { dbSession } from '$lib/stores/db.svelte';
   import { fetchSchedules, postScheduleOccurrence, type Schedule } from '$lib/tauri';
@@ -32,7 +33,9 @@
     label: 'We couldn’t load your schedules'
   });
 
-  let readOnly = $derived(dbSession.value?.summary.readOnly ?? false);
+  // Posting and editing are writes: a read-only book lists the schedules
+  // without them, like the Scheduled page.
+  let writable = $derived(bookWritable());
   let upcoming = $derived(res.data ? upcomingSchedules(res.data, today, ROWS) : null);
   let busyGuid = $state<string | null>(null);
 
@@ -90,11 +93,15 @@
             {@const status = scheduleStatus(schedule, today)}
             <li class="flex items-center justify-between gap-3">
               <div class="flex min-w-0 flex-col">
-                <a
-                  href={resolve('/scheduled/[guid]', { guid: schedule.guid })}
-                  class="truncate font-medium underline-offset-2 hover:underline focus-visible:underline"
-                  >{schedule.name}</a
-                >
+                {#if writable}
+                  <a
+                    href={resolve('/scheduled/[guid]/edit', { guid: schedule.guid })}
+                    class="truncate font-medium underline-offset-2 hover:underline focus-visible:underline"
+                    >{schedule.name}</a
+                  >
+                {:else}
+                  <span class="truncate font-medium">{schedule.name}</span>
+                {/if}
                 <span
                   class={cn(
                     'text-xs',
@@ -104,7 +111,7 @@
               </div>
               <div class="flex shrink-0 items-center gap-2">
                 <Amount units={schedule.previewAmount} />
-                {#if !readOnly && isPostable(schedule.nextDueDate, today)}
+                {#if writable && isPostable(schedule.nextDueDate, today)}
                   <Button
                     variant="outline"
                     size="sm"

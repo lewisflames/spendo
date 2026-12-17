@@ -97,8 +97,9 @@ test('the sidebar, the Overview and the palette offer no writes', async ({ page 
   await add.click({ force: true });
   await expect(page).toHaveURL(/\/$/);
 
-  // The demo book has a schedule due: posting it would write.
-  await expect(page.getByRole('link', { name: /due schedule/ })).toHaveCount(0);
+  // The demo book has a schedule due: Upcoming lists it, but posting it would write.
+  await expect(page.getByText('Electricity', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Post Electricity' })).toHaveCount(0);
 
   await page.keyboard.press('ControlOrMeta+k');
   await page.getByPlaceholder('Search or jump to…').fill('new');
@@ -115,7 +116,7 @@ test('a writable demo book offers the same entry points', async ({ page }) => {
   await page.goto('/');
 
   await expect(page.getByRole('link', { name: 'New transaction' })).toBeVisible();
-  await expect(page.getByRole('link', { name: /due schedule/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Post Electricity' })).toBeVisible();
   await page.goto('/accounts');
   await expect(page.getByRole('button', { name: 'New account' })).not.toHaveAttribute(
     'aria-disabled'
