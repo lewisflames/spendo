@@ -161,6 +161,14 @@ test('list and detail pages disable or hide their write buttons', async ({ page 
     await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
     await expect(page.getByRole('link', { name, exact: true })).toHaveCount(0);
   }
+  // Rows don't lead to the edit form either.
+  await expect(page.locator('main a[href*="/edit"]')).toHaveCount(0);
+
+  // Reconcile rows open the account's register instead of a reconciliation.
+  await page.goto('/reconcile');
+  await expect(page.getByRole('table')).toBeVisible();
+  await expect(page.locator('main a[href^="/reconcile/"]')).toHaveCount(0);
+  await expect(page.locator(`main a[href="/accounts/${DEMO.account}"]`)).toBeVisible();
 
   await page.goto('/budgets');
   await disabled('New budget');
@@ -178,7 +186,8 @@ test('form pages say the book is read-only instead of offering a save', async ({
     [`/transactions/${DEMO.transaction}/edit`, 'Edit transaction'],
     ['/scheduled/new', 'New schedule'],
     [`/scheduled/${DEMO.schedule}/edit`, 'Edit schedule'],
-    ['/import/csv', 'Import CSV']
+    ['/import/csv', 'Import CSV'],
+    [`/reconcile/${DEMO.account}`, 'Reconcile']
   ]) {
     await page.goto(path);
     await expect(page.getByRole('heading', { name: title, level: 1 })).toBeVisible();

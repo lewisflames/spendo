@@ -72,18 +72,27 @@
     {#each schedules as schedule (schedule.guid)}
       {@const status = scheduleStatus(schedule, today)}
       {@const badge = SCHEDULE_STATUS_BADGE[status]}
-      <NavRow onNavigate={() => openSchedule(schedule.guid)}>
+      <NavRow
+        onNavigate={writable ? () => openSchedule(schedule.guid) : null}
+        class={writable ? undefined : ''}
+      >
         <Table.Cell class="py-2.5 whitespace-nowrap">
           <Badge variant={STATUS_VARIANT[badge.tone]}>{badge.label}</Badge>
         </Table.Cell>
         <Table.Cell class="max-w-48 truncate py-2.5">
-          <a
-            href={resolve('/scheduled/[guid]/edit', { guid: schedule.guid })}
-            class="font-medium focus-visible:outline-2 focus-visible:outline-ring"
-            {@attach tooltip(schedule.name)}
-          >
-            {schedule.name}
-          </a>
+          {#if writable}
+            <a
+              href={resolve('/scheduled/[guid]/edit', { guid: schedule.guid })}
+              class="font-medium focus-visible:outline-2 focus-visible:outline-ring"
+              {@attach tooltip(schedule.name)}
+            >
+              {schedule.name}
+            </a>
+          {:else}
+            <span class="font-medium" {@attach tooltip(schedule.name, { truncated: true })}>
+              {schedule.name}
+            </span>
+          {/if}
           {#if schedule.description && schedule.description !== schedule.name}
             <span
               class="block truncate text-xs text-muted-foreground"

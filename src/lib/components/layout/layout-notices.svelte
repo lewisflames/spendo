@@ -26,6 +26,10 @@
   let expanded = $state(false);
   let more = $derived(notices.length - 1);
   let open = $derived(expanded && more > 0);
+  // Down to one notice: a later second one starts collapsed again.
+  $effect(() => {
+    if (more <= 0) expanded = false;
+  });
   let shown = $derived(open ? notices : notices.slice(0, 1));
 </script>
 
