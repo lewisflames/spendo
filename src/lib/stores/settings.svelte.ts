@@ -13,7 +13,8 @@ interface AppSettings {
   accent: AccentId;
   customPrimary: string | null;
   pageSize: number;
-  sidebarCollapsed: boolean;
+  /** `null` collapses it in narrow windows only (`sidebar.svelte.ts`). */
+  sidebarCollapsed: boolean | null;
   density: Density;
   /** New transactions take a picked payee's last splits. */
   fillFromPayee: boolean;
@@ -31,7 +32,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   accent: 'blue',
   customPrimary: null,
   pageSize: 25,
-  sidebarCollapsed: false,
+  sidebarCollapsed: null,
   density: 'comfortable',
   fillFromPayee: true,
   autoUpdateCheck: true
@@ -124,7 +125,7 @@ function loadSettings(): AppSettings {
       customPrimary: pick(raw.customPrimary, DEFAULT_SETTINGS.customPrimary, isHexColorOrNull),
       pageSize: pick(raw.pageSize, DEFAULT_SETTINGS.pageSize, isPageSize),
       sidebarCollapsed:
-        typeof raw.sidebarCollapsed === 'boolean'
+        typeof raw.sidebarCollapsed === 'boolean' || raw.sidebarCollapsed === null
           ? raw.sidebarCollapsed
           : DEFAULT_SETTINGS.sidebarCollapsed,
       density: pick(raw.density, DEFAULT_SETTINGS.density, isDensity),

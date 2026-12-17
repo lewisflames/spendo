@@ -22,6 +22,7 @@ import {
 import { NAV_GROUPS, navHref } from '$lib/features/nav/nav-items';
 import { appSettings, resolveTheme, saveSettings } from '$lib/stores/settings.svelte';
 import { keyboardShortcutsDialog } from '$lib/stores/ui.svelte';
+import { toggleSidebar } from '$lib/stores/sidebar.svelte';
 import { activeBookPath, dbSession } from '$lib/stores/db.svelte';
 import { bookWritable } from '$lib/features/book/read-only';
 import {
@@ -130,7 +131,7 @@ export const PALETTE_COMMANDS: PaletteCommand[] = [
     icon: PanelLeft,
     keywords: ['sidebar', 'navigation', 'collapse'],
     run: () => {
-      saveSettings({ sidebarCollapsed: !appSettings.value.sidebarCollapsed });
+      toggleSidebar();
     }
   },
   {
