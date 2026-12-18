@@ -7,12 +7,15 @@
     open = $bindable(),
     lastReconciledCount,
     lastReconciledDate,
+    fileCount = 0,
     undoing,
     onConfirm
   }: {
     open: boolean;
     lastReconciledCount: number;
     lastReconciledDate: string;
+    /** Files kept with that statement: they wait for the next Finish. */
+    fileCount?: number;
     undoing: boolean;
     onConfirm: () => void;
   } = $props();
@@ -25,7 +28,8 @@
       <Dialog.Description>
         This returns {plural(lastReconciledCount, 'split')} from your last statement (through
         {formatDate(lastReconciledDate)}) to Cleared, so you can tick them off and finish again.
-        Earlier reconciled statements are untouched.
+        Earlier reconciled statements are untouched.{#if fileCount > 0}
+          Its {plural(fileCount, 'file')} wait for your next Finish of this account.{/if}
       </Dialog.Description>
     </Dialog.Header>
     <Dialog.Footer>

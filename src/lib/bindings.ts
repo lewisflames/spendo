@@ -149,6 +149,14 @@ export const commands = {
 	finishReconciliation: (input: FinishReconcileInput, options?: InvokeOptions) => __TAURI_INVOKE<FinishReconcileResult>("finish_reconciliation", { input }, options),
 	reopenLastReconciliation: (accountGuid: string, options?: InvokeOptions) => __TAURI_INVOKE<ReopenReconcileResult>("reopen_last_reconciliation", { accountGuid }, options),
 	fetchReconcileSummaries: (options?: InvokeOptions) => __TAURI_INVOKE<ReconcileAccountSummary[]>("fetch_reconcile_summaries", undefined, options),
+	fetchReconcileStatements: (accountGuid: string, options?: InvokeOptions) => __TAURI_INVOKE<ReconcileStatements>("fetch_reconcile_statements", { accountGuid }, options),
+	addReconcileStatementFiles: (input: StatementFilesAddInput, options?: InvokeOptions) => __TAURI_INVOKE<AttachmentInfo[]>("add_reconcile_statement_files", { input }, options),
+	deleteReconcileStatementFile: (guid: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_reconcile_statement_file", { guid }, options),
+	/**
+	 *  Open a statement file with the OS default application, through the same
+	 *  preview folder as attachments (`attachments::open_preview`).
+	 */
+	openReconcileStatementFile: (guid: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_reconcile_statement_file", { guid }, options),
 	/**
 	 *  Full-book transactions CSV written straight to the user's chosen path: rows
 	 *  are read under the DB lock, the file write happens on `run_io` without it.
@@ -903,12 +911,33 @@ export type FinishReconcileInput = {
 	 *  balance check and promotion so Finish is atomic.
 	 */
 	updates?: SplitStateUpdate[],
+	/**
+	 *  Statement files to keep with the finished batch
+	 *  (`statement_files.rs`), read before the DB lock is taken.
+	 */
+	statementPaths?: string[],
 };
 
 export type FinishReconcileResult = {
 	reconciledCount: number,
 	startingBalance: number & { readonly __brand: "Units" },
 	endingBalance: number & { readonly __brand: "Units" },
+	/**
+	 *  Statement files the batch keeps: the new ones plus any a reopened
+	 *  statement left waiting on the account.
+	 */
+	statementFileCount: number,
+};
+
+/**  One finished reconciliation of an account and the files kept with it. */
+export type FinishedStatement = {
+	guid: string,
+	finishedAt: string,
+	/**  The statement date it was reconciled through. */
+	throughDate: string,
+	/**  Splits it promoted that are still reconciled. */
+	splitCount: number,
+	files: AttachmentInfo[],
 };
 
 export type GlobalSearchResult = {
@@ -1442,6 +1471,13 @@ export type ReconcileInfo = {
 	lastReconciledCount: number,
 };
 
+export type ReconcileStatements = {
+	/**  Files of reopened statements, waiting for the account's next Finish. */
+	pending: AttachmentInfo[],
+	/**  Finished statements, newest first. */
+	finished: FinishedStatement[],
+};
+
 export type RenamePayeeInput = {
 	guid: string,
 	name: string,
@@ -1704,6 +1740,11 @@ export type StatementCsvRow = {
 	 */
 	balance: number & { readonly __brand: "Units" } | null,
 	error: string | null,
+};
+
+export type StatementFilesAddInput = {
+	batchGuid: string,
+	paths: string[],
 };
 
 export type SymbolOverride = {

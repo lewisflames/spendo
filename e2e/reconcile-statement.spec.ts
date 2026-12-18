@@ -139,9 +139,19 @@ const BOOK: BackendMocks = {
   finish_reconciliation: {
     reconciledCount: 3,
     startingBalance: toUnits(2000),
-    endingBalance: toUnits(3174.7)
-  }
+    endingBalance: toUnits(3174.7),
+    statementFileCount: 2
+  },
+  fetch_reconcile_statements: { pending: [], finished: [] }
 };
+
+const statementFile = (guid: string, filename: string, mimeType = 'application/pdf') => ({
+  guid,
+  filename,
+  mimeType,
+  byteSize: 2048,
+  createdAt: '2026-02-03T10:00:00Z'
+});
 
 type Call = { cmd: string; args: Record<string, unknown> };
 
@@ -263,15 +273,72 @@ test('a dropped statement ticks matches, creates the missing row and finishes', 
   await expect(page.getByRole('checkbox', { name: 'Mark Rent cleared' })).toBeChecked();
   await expect(missing.getByRole('row')).toHaveCount(0);
 
-  // Finish sends exactly the three matched splits.
+  // Finish keeps the matched CSV by default; a PDF dropped on the dialog
+  // joins it, anything else is skipped.
   await page.getByRole('button', { name: 'Finish reconciliation' }).click();
-  await page
-    .getByRole('dialog', { name: 'Finish reconciliation?' })
-    .getByRole('button', { name: 'Finish reconciliation' })
-    .click();
+  const confirm = page.getByRole('dialog', { name: 'Finish reconciliation?' });
+  await expect(confirm.getByText('march.csv')).toBeVisible();
+  await dropFiles(page, ['/home/me/Downloads/march.pdf', '/home/me/Downloads/notes.docx']);
+  await expect(confirm.getByText('march.pdf')).toBeVisible();
+  await expect(confirm.getByText('notes.docx')).toHaveCount(0);
+  await expect(confirm.getByText('2 files will be kept')).toBeVisible();
+
+  // Finish sends exactly the three matched splits and both files.
+  await confirm.getByRole('button', { name: 'Finish reconciliation' }).click();
   await expect.poll(async () => (await callsTo(page, 'finish_reconciliation')).length).toBe(1);
   const finish = (await callsTo(page, 'finish_reconciliation'))[0];
-  const input = finish.args.input as { endingBalance: number; updates: { splitGuid: string }[] };
+  const input = finish.args.input as {
+    endingBalance: number;
+    updates: { splitGuid: string }[];
+    statementPaths: string[];
+  };
   expect(input.endingBalance).toBe(toUnits(3174.7));
   expect(input.updates.map((u) => u.splitGuid).sort()).toEqual(['s-grocer', 's-rent', 's-salary']);
+  expect(input.statementPaths).toEqual([
+    '/home/me/Downloads/march.csv',
+    '/home/me/Downloads/march.pdf'
+  ]);
+  await expect(page.getByText('Reconciled 3 splits and kept 2 statement files')).toBeVisible();
+});
+
+test('finished statements list their files, open and delete them', async ({ page }) => {
+  await mockBackend(page, {
+    ...BOOK,
+    fetch_reconcile_statements: {
+      pending: [statementFile('f-waiting', 'february.csv', 'text/csv')],
+      finished: [
+        {
+          guid: 'batch-jan',
+          finishedAt: '2026-02-03T10:00:00Z',
+          throughDate: '2026-01-31',
+          splitCount: 9,
+          files: [statementFile('f-jan', 'january.pdf')]
+        }
+      ]
+    },
+    open_reconcile_statement_file: null,
+    delete_reconcile_statement_file: null
+  });
+  await desktopShell(page, INFO_AFTER_CREATE);
+  await page.goto('/reconcile/bank');
+
+  const history = page.getByRole('region', { name: 'Finished statements' });
+  await expect(history.getByText('Through')).toBeVisible();
+  await expect(history.getByText('9 splits')).toBeVisible();
+  await expect(history.getByText('Waiting for Finish')).toBeVisible();
+
+  await history.getByRole('button', { name: 'january.pdf', exact: true }).click();
+  await expect
+    .poll(async () => (await callsTo(page, 'open_reconcile_statement_file')).length)
+    .toBe(1);
+  expect((await callsTo(page, 'open_reconcile_statement_file'))[0].args).toEqual({ guid: 'f-jan' });
+
+  await history.getByRole('button', { name: 'Delete january.pdf' }).click();
+  await history.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect
+    .poll(async () => (await callsTo(page, 'delete_reconcile_statement_file')).length)
+    .toBe(1);
+  expect((await callsTo(page, 'delete_reconcile_statement_file'))[0].args).toEqual({
+    guid: 'f-jan'
+  });
 });

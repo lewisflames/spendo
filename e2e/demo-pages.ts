@@ -336,6 +336,33 @@ export const DEMO_PAGES = {
     lastReconciledDate: '2026-09-30',
     lastReconciledCount: 12
   },
+  fetch_reconcile_statements: {
+    pending: [],
+    finished: [
+      {
+        guid: 'batch-sep',
+        finishedAt: '2026-10-03T09:12:00Z',
+        throughDate: '2026-09-30',
+        splitCount: 12,
+        files: [
+          {
+            guid: 'statement-sep-pdf',
+            filename: 'checking-2026-09.pdf',
+            mimeType: 'application/pdf',
+            byteSize: 184_320,
+            createdAt: '2026-10-03T09:12:00Z'
+          }
+        ]
+      },
+      {
+        guid: 'batch-aug',
+        finishedAt: '2026-09-02T18:40:00Z',
+        throughDate: '2026-08-31',
+        splitCount: 15,
+        files: []
+      }
+    ]
+  },
 
   fetch_schedule: SCHEDULES[0],
 

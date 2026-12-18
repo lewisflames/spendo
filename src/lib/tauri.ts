@@ -116,6 +116,10 @@ export const {
   fetchReconcileInfo,
   reopenLastReconciliation,
   fetchReconcileSummaries,
+  fetchReconcileStatements,
+  addReconcileStatementFiles,
+  deleteReconcileStatementFile,
+  openReconcileStatementFile,
   exportTransactionsCsv,
   exportAccountsCsv,
   refreshPrices,
@@ -195,8 +199,10 @@ export const finishReconciliation = (
   accountGuid: string,
   statementDate: string,
   endingBalance: Units,
-  updates: SplitStateUpdate[]
-) => api.finishReconciliation({ accountGuid, statementDate, endingBalance, updates });
+  updates: SplitStateUpdate[],
+  statementPaths: string[] = []
+) =>
+  api.finishReconciliation({ accountGuid, statementDate, endingBalance, updates, statementPaths });
 
 export const fetchAccountDetail = (
   guid: string,

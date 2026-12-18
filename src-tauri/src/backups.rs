@@ -224,14 +224,16 @@ fn folder_bytes(dir: &Path) -> Result<u64, AppError> {
     Ok(total)
 }
 
-/// Bytes of attachment content in the book behind `conn`.
+/// Bytes of attachment content in the book behind `conn`: transaction
+/// attachments plus statement files kept with finished reconciliations.
 pub(crate) fn attachment_bytes(conn: &Connection) -> Result<u64, AppError> {
     let total: i64 = conn.query_row(
         "SELECT COALESCE(SUM(length(data)), 0) FROM attachments",
         [],
         |r| r.get(0),
     )?;
-    Ok(u64::try_from(total).unwrap_or(0))
+    let statements = crate::statement_files::statement_file_bytes(conn)?;
+    Ok(u64::try_from(total).unwrap_or(0) + statements)
 }
 
 /// Drop daily and safety snapshots beyond their retention; manual ones stay
@@ -654,10 +656,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(attachment_bytes(&conn).unwrap(), 4200);
+        // Statement files kept with a reconciliation count too.
+        conn.execute(
+            "INSERT INTO accounts (guid, name, account_type) VALUES ('bank', 'Bank', 'BANK')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO reconcile_statement_files
+               (guid, account_guid, filename, mime_type, byte_size, data, created_at)
+             VALUES ('sf1', 'bank', 's.pdf', 'application/pdf', 800, zeroblob(800), '2026-01-02')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(attachment_bytes(&conn).unwrap(), 5000);
 
         let entry = snapshot_into(&conn, &dir, BackupReason::Manual, None).unwrap();
         assert!(
-            entry.byte_size > 4200,
+            entry.byte_size > 5000,
             "the snapshot carries the attachments"
         );
         std::fs::write(dir.join("notes.txt"), b"12345").unwrap();

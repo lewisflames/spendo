@@ -17,7 +17,7 @@ pub const MAX_ATTACHMENTS_PER_TX: usize = 10;
 
 /// Extension → MIME allowlist. The frontend file-dialog filter mirrors this,
 /// but the backend is the source of truth — never trust the caller.
-const ALLOWED_TYPES: [(&str, &str); 6] = [
+pub(crate) const ALLOWED_TYPES: [(&str, &str); 6] = [
     ("pdf", "application/pdf"),
     ("png", "image/png"),
     ("jpg", "image/jpeg"),
@@ -53,19 +53,22 @@ pub struct AttachmentAddInput {
 
 /// A file read from disk and validated, ready to insert.
 #[derive(Debug)]
-struct PreparedAttachment {
-    filename: String,
-    mime_type: &'static str,
-    data: Vec<u8>,
+pub(crate) struct PreparedAttachment {
+    pub(crate) filename: String,
+    pub(crate) mime_type: &'static str,
+    pub(crate) data: Vec<u8>,
 }
 
-fn mime_for_path(path: &Path) -> Result<&'static str, AppError> {
+fn mime_for_path(
+    path: &Path,
+    allowed: &[(&'static str, &'static str)],
+) -> Result<&'static str, AppError> {
     let extension = path
         .extension()
         .and_then(|ext| ext.to_str())
         .map(|ext| ext.to_ascii_lowercase())
         .unwrap_or_default();
-    ALLOWED_TYPES
+    allowed
         .iter()
         .find(|(candidate, _)| *candidate == extension)
         .map(|(_, mime)| *mime)
@@ -78,9 +81,18 @@ fn mime_for_path(path: &Path) -> Result<&'static str, AppError> {
         })
 }
 
-/// Read + validate one picked/dropped file. Runs before the DB lock is taken
-/// (disk I/O never happens while holding the connection).
+/// Read + validate one picked/dropped transaction attachment.
 fn prepare_attachment(path: &str) -> Result<PreparedAttachment, AppError> {
+    prepare_file(path, &ALLOWED_TYPES)
+}
+
+/// Read + validate one picked/dropped file whose extension is in `allowed`
+/// (extension → MIME). Runs before the DB lock is taken (disk I/O never
+/// happens while holding the connection).
+pub(crate) fn prepare_file(
+    path: &str,
+    allowed: &[(&'static str, &'static str)],
+) -> Result<PreparedAttachment, AppError> {
     let source = Path::new(path);
     let filename = source
         .file_name()
@@ -90,7 +102,7 @@ fn prepare_attachment(path: &str) -> Result<PreparedAttachment, AppError> {
         .ok_or_else(|| {
             AppError::Validation(format!("Unreadable file name: {}", source.display()))
         })?;
-    let mime_type = mime_for_path(source)?;
+    let mime_type = mime_for_path(source, allowed)?;
     let metadata = std::fs::metadata(source)
         .map_err(|e| AppError::Io(format!("Failed to read {}: {e}", source.display())))?;
     if !metadata.is_file() {
@@ -128,7 +140,7 @@ fn prepare_attachment(path: &str) -> Result<PreparedAttachment, AppError> {
 /// Safe basename for the cache file `open_attachment` writes before handing it
 /// to the OS. Strips path separators and dot runs so a crafted attachment name
 /// can never escape the preview folder.
-fn sanitize_file_name(name: &str) -> String {
+pub(crate) fn sanitize_file_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| {
@@ -188,7 +200,7 @@ pub(crate) fn clear_preview_dir(dir: &Path) {
 
 /// Delete the preview copies of one attachment (`<guid>-*`), all of them
 /// whatever their age: the attachment is gone.
-fn remove_previews_for(dir: &Path, guid: &str) {
+pub(crate) fn remove_previews_for(dir: &Path, guid: &str) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -446,14 +458,22 @@ pub async fn open_attachment(state: State<'_, AppState>, guid: String) -> Result
     let (filename, _, data) =
         run_blocking(state.db.clone(), move |conn| fetch_blob(conn, &blob_guid)).await?;
     let dir = state.preview_dir.clone();
-    let path = run_io(move || {
-        write_preview(
-            &dir,
-            &format!("{guid}-{}", sanitize_file_name(&filename)),
-            &data,
-        )
-    })
-    .await?;
+    run_io(move || open_preview(&dir, &guid, &filename, &data)).await
+}
+
+/// Write a preview copy of `data` as `<guid>-<file name>` in `dir` and hand
+/// it to the OS default application. Runs inside `run_io`.
+pub(crate) fn open_preview(
+    dir: &Path,
+    guid: &str,
+    filename: &str,
+    data: &[u8],
+) -> Result<(), AppError> {
+    let path = write_preview(
+        dir,
+        &format!("{guid}-{}", sanitize_file_name(filename)),
+        data,
+    )?;
     tauri_plugin_opener::open_path(path.to_string_lossy().to_string(), None::<&str>)
         .map_err(|e| AppError::Io(format!("Failed to open file: {e}")))
 }

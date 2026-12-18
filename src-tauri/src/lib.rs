@@ -35,6 +35,7 @@ mod settings;
 mod smoke;
 mod spending;
 mod sql;
+mod statement_files;
 mod sync_conflicts;
 mod sync_ignore;
 mod tags;
@@ -318,6 +319,10 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             reconcile::finish_reconciliation,
             reconcile::reopen_last_reconciliation,
             reconcile::fetch_reconcile_summaries,
+            statement_files::fetch_reconcile_statements,
+            statement_files::add_reconcile_statement_files,
+            statement_files::delete_reconcile_statement_file,
+            statement_files::open_reconcile_statement_file,
             export::export_transactions_csv,
             export::export_accounts_csv,
             prices::refresh_prices,
