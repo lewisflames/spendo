@@ -7,8 +7,11 @@ export {
   isBalanced,
   makeSplitDraft,
   parseAmount,
+  sameSplitDrafts,
   splitBalance,
+  splitErrorField,
   splitErrors,
+  splitQuantityInvalid,
   splitToInput,
   type SplitDraft
 } from './split-draft';

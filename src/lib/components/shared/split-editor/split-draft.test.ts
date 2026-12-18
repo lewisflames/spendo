@@ -9,8 +9,11 @@ import {
   parseAmount,
   parseQuantity,
   remainderFor,
+  sameSplitDrafts,
   splitBalance,
+  splitErrorField,
   splitErrors,
+  splitQuantityInvalid,
   splitToInput
 } from './split-draft';
 import { toUnits, type Units } from '$lib/utils/units';
@@ -315,5 +318,33 @@ describe('splitToInput', () => {
       quantity: null,
       memo: null
     });
+  });
+});
+
+describe('sameSplitDrafts', () => {
+  it('compares editable fields while ignoring row keys', () => {
+    const a = [{ ...makeSplitDraft(1), accountGuid: 'a', amount: '10', memo: 'm' }];
+    const b = [{ ...makeSplitDraft(99), accountGuid: 'a', amount: '10', memo: 'm' }];
+    expect(sameSplitDrafts(a, b)).toBe(true);
+    expect(sameSplitDrafts(a, [{ ...b[0], memo: 'other' }])).toBe(false);
+    expect(sameSplitDrafts(a, [...b, makeSplitDraft(2)])).toBe(false);
+  });
+});
+
+describe('splitErrorField / splitQuantityInvalid', () => {
+  it('identifies account, amount, and qty errors in priority order', () => {
+    expect(splitErrorField(makeSplitDraft(1))).toBe('account');
+    expect(splitErrorField({ ...makeSplitDraft(1), accountGuid: 'a' })).toBe('amount');
+    const badQty = {
+      ...makeSplitDraft(1),
+      accountGuid: 'a',
+      amount: '10',
+      showQuantity: true,
+      quantity: 'abc'
+    };
+    expect(splitQuantityInvalid(badQty)).toBe(true);
+    expect(splitErrorField(badQty)).toBe('qty');
+    expect(splitErrorField({ ...badQty, quantity: '2.5' })).toBeNull();
+    expect(splitQuantityInvalid({ ...badQty, showQuantity: false })).toBe(false);
   });
 });

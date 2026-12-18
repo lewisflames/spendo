@@ -126,7 +126,6 @@
     adding = true;
     try {
       const added = await addAttachments({ txGuid, paths });
-      res.reload();
       toast.success(
         added.length === 1 ? 'Attached' : `${added.length} files tucked into your book`
       );
@@ -180,7 +179,6 @@
     try {
       await deleteAttachment(item.guid);
       confirmDeleteGuid = null;
-      res.reload();
       toast.success('Attachment deleted');
     } catch (e: unknown) {
       toast.error(errMsg(e, 'We couldn’t delete that file'));

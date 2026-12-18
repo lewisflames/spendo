@@ -62,7 +62,6 @@
           ? `Skipped “${schedule.name}”. Next due ${formatDate(next)}`
           : `Skipped “${schedule.name}”`
       );
-      res.reload();
     } catch (e: unknown) {
       toast.error(errMsg(e, 'We couldn’t skip that occurrence'));
     } finally {
@@ -76,7 +75,6 @@
     try {
       await setScheduleActive(schedule.guid, !schedule.active);
       toast.success(schedule.active ? `Paused “${schedule.name}”` : `Resumed “${schedule.name}”`);
-      res.reload();
     } catch (e: unknown) {
       toast.error(errMsg(e, 'We couldn’t update that schedule'));
     } finally {

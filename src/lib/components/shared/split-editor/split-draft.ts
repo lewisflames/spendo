@@ -369,6 +369,35 @@ export function isBalanced(balance: Units | null): boolean {
   return balance === 0;
 }
 
+export function splitQuantityInvalid(s: SplitDraft): boolean {
+  if (!s.showQuantity || !s.quantity.trim()) return false;
+  const quantity = parseQuantity(s.quantity);
+  return quantity === null || Math.abs(quantity) > QUANTITY_MAX_ABS * QUANTITY_SCALE;
+}
+
+/** First failing field in a split draft, matching SplitEditor input ID suffixes. */
+export function splitErrorField(s: SplitDraft): 'account' | 'amount' | 'qty' | null {
+  if (!s.accountGuid) return 'account';
+  if (parseAmount(s.amount) === null) return 'amount';
+  if (splitQuantityInvalid(s)) return 'qty';
+  return null;
+}
+
+/** Whether two split lists carry the exact same editable fields (ignoring row keys). */
+export function sameSplitDrafts(a: readonly SplitDraft[], b: readonly SplitDraft[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (s, i) =>
+        s.accountGuid === b[i].accountGuid &&
+        s.amount === b[i].amount &&
+        s.quantity === b[i].quantity &&
+        s.showQuantity === b[i].showQuantity &&
+        s.memo === b[i].memo
+    )
+  );
+}
+
 export function splitErrors(splits: SplitDraft[]): string[] {
   return splits.map((s, i) => {
     if (!s.accountGuid) return `Split ${i + 1}: choose an account`;

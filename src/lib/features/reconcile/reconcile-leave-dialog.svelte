@@ -20,7 +20,12 @@
   } = $props();
 </script>
 
-<Dialog.Root bind:open>
+<Dialog.Root
+  bind:open
+  onOpenChange={(next) => {
+    if (!next) onStay();
+  }}
+>
   <Dialog.Content class="sm:max-w-lg">
     <Dialog.Header>
       <Dialog.Title>{closeRequested ? 'Save before closing?' : 'Save before you go?'}</Dialog.Title>

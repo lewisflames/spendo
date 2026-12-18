@@ -3,6 +3,7 @@
   import { Input } from '$lib/components/ui/input';
   import DatePicker from '$lib/components/shared/date-picker/date-picker.svelte';
   import { formatDate, plural } from '$lib/utils/format.svelte';
+  import { modKeyLabel } from '$lib/utils/platform';
   import type { Snippet } from 'svelte';
 
   let {
@@ -30,6 +31,8 @@
     /** Reads a statement CSV (the page owns the file handling). */
     statementAction?: Snippet;
   } = $props();
+
+  const modKey = modKeyLabel();
 </script>
 
 <Card.Root>
@@ -74,7 +77,7 @@
     </div>
     {#if dirty}
       <p class="text-sm text-muted-foreground">
-        You’ve got unsaved changes. Save now, or we’ll save them when you finish. Ctrl+S saves.
+        You’ve got unsaved changes. Save now, or we’ll save them when you finish. {modKey}+S saves.
       </p>
     {:else if balanceIssue === 'empty'}
       <p class="text-sm text-muted-foreground">

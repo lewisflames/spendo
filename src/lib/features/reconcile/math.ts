@@ -1,4 +1,9 @@
 /** Pure statement math for the reconcile page (tested, no Svelte state). */
+import {
+  rangeSlice,
+  selectionState as genericSelectionState,
+  type SelectionState
+} from '$lib/utils/selection';
 import { addUnits, decimalToUnits, subUnits, sumUnits, type Units } from '$lib/utils/units';
 
 /** Cached locale group/decimal separators for the amount parser. */
@@ -112,12 +117,8 @@ export function parseStatementAmount(raw: string, locale = 'en'): Units | null {
 export function selectionState(
   checked: Pick<Set<string>, 'has'>,
   rows: readonly { splitGuid: string }[]
-): 'all' | 'some' | 'none' {
-  if (rows.length === 0) return 'none';
-  let count = 0;
-  for (const r of rows) if (checked.has(r.splitGuid)) count += 1;
-  if (count === 0) return 'none';
-  return count === rows.length ? 'all' : 'some';
+): SelectionState {
+  return genericSelectionState(checked, rows, (r) => r.splitGuid);
 }
 
 /** Split guids from `fromGuid` to `toGuid` inclusive, in current row order.
@@ -127,12 +128,7 @@ export function rangeSplitGuids(
   fromGuid: string | null,
   toGuid: string
 ): string[] {
-  const to = rows.findIndex((r) => r.splitGuid === toGuid);
-  if (to === -1) return [];
-  const from = fromGuid === null ? -1 : rows.findIndex((r) => r.splitGuid === fromGuid);
-  if (from === -1) return [toGuid];
-  const [start, end] = from <= to ? [from, to] : [to, from];
-  return rows.slice(start, end + 1).map((r) => r.splitGuid);
+  return rangeSlice(rows, fromGuid, toGuid, (r) => r.splitGuid).map((r) => r.splitGuid);
 }
 
 /**

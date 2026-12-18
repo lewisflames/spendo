@@ -4,6 +4,7 @@ import type { ReconcileCandidate } from '$lib/tauri';
 import {
   carryMarks,
   filterAndSortCandidates,
+  hasPendingReconcileUpdates,
   pendingReconcileUpdates,
   type CandidateFilter
 } from './candidates';
@@ -100,6 +101,9 @@ describe('pendingReconcileUpdates', () => {
       { splitGuid: 'z', state: 'n' }
     ]);
     expect(pendingReconcileUpdates(stored, new Set(['x', 'z']))).toEqual([]);
+    expect(hasPendingReconcileUpdates(stored, new Set(['x', 'y']))).toBe(true);
+    expect(hasPendingReconcileUpdates(stored, new Set(['x', 'z']))).toBe(false);
+    expect(hasPendingReconcileUpdates([], new Set())).toBe(false);
   });
 });
 

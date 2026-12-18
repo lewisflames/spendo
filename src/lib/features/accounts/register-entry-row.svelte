@@ -24,6 +24,7 @@
     type RegisterAccount
   } from './register-entry';
   import { createTransaction, fetchAccounts, fetchPayees } from '$lib/tauri';
+  import { dbSession } from '$lib/stores/db.svelte';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { errMsg } from '$lib/utils/error';
   import { plural } from '$lib/utils/format.svelte';
@@ -37,11 +38,11 @@
    */
   let {
     account,
-    onAdded
+    onAdded = undefined
   }: {
     account: RegisterAccount;
-    /** After each save, so the page refetches the register and its balances. */
-    onAdded: () => void;
+    /** Optional hook after each save (`book-mutated` handles refetching). */
+    onAdded?: () => void;
   } = $props();
 
   const ID = 'register-entry';
@@ -56,12 +57,12 @@
   let added = $state(0);
 
   const accountsRes = useAsyncData({
-    enabled: () => true,
+    enabled: () => !!dbSession.value,
     fetch: fetchAccounts,
     label: 'We couldn’t load your accounts'
   });
   const payeesRes = useAsyncData({
-    enabled: () => true,
+    enabled: () => !!dbSession.value,
     fetch: fetchPayees,
     label: 'We couldn’t load your payees'
   });
@@ -136,7 +137,6 @@
       return;
     }
     saving = true;
-    const newPayee = !!payeeName && !payeeSuggestions.some((p) => p.description === payeeName);
     try {
       await createTransaction({
         postDate: date,
@@ -153,8 +153,7 @@
     }
     saving = false;
     added += 1;
-    if (newPayee) payeesRes.reload();
-    onAdded();
+    onAdded?.();
     clear();
   }
 

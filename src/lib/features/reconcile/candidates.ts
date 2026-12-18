@@ -43,6 +43,14 @@ export function filterAndSortCandidates(
   return sorted;
 }
 
+/** Whether any candidate's checked state differs from its stored reconcile state. */
+export function hasPendingReconcileUpdates(
+  candidates: readonly ReconcileCandidate[],
+  checked: Pick<Set<string>, 'has'>
+): boolean {
+  return candidates.some((c) => (checked.has(c.splitGuid) ? 'c' : 'n') !== c.reconcileState);
+}
+
 /** Reconcile-state changes needed to make the stored states match `checked`. */
 export function pendingReconcileUpdates(
   candidates: readonly ReconcileCandidate[],

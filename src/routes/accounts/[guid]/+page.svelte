@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
@@ -55,6 +56,15 @@
   let pageSize = $derived(appSettings.value.pageSize);
   // `pg`, not `page`: the $app/state `page` import above owns that name.
   let pg = $state(1);
+  // Explicit page changes bump `pageSeq`; clamping `pg` to `result.page` updates
+  // pagination and the URL without triggering a redundant refetch.
+  let pageSeq = $state(0);
+
+  function setPage(next: number) {
+    if (next === pg) return;
+    pg = next;
+    pageSeq += 1;
+  }
   const sort = useTableSort<'date' | 'description' | 'amount'>(
     { sortBy: 'date', sortDir: 'desc' },
     ['date', 'amount']
@@ -72,12 +82,15 @@
 
   let search = useDebouncedSearch(() => searchInput);
 
+  function clearFilters() {
+    searchInput = '';
+    search.set('');
+    dateFrom = '';
+    dateTo = '';
+  }
+
   useUrlParams([
-    pageParam(
-      'page',
-      () => pg,
-      (p) => (pg = p)
-    ),
+    pageParam('page', () => pg, setPage),
     debouncedSearchParam(
       'q',
       () => search.value || null,
@@ -98,21 +111,17 @@
     )
   ]);
 
-  // Reset query state on account switch and page 1 on sort change. Runs
-  // before the fetch effect in the same flush, so the fetch sees the reset
-  // page immediately.
+  // Reset query state on account switch and page 1 on filter or sort change.
+  // Runs before the fetch effect in the same flush, so the fetch sees page 1 immediately.
   useResetPageOnChange(
     () => guid ?? '',
     () => {
       pg = 1;
-      searchInput = '';
-      search.set('');
-      dateFrom = '';
-      dateTo = '';
+      clearFilters();
     }
   );
   useResetPageOnChange(
-    () => `${sortBy}|${sortDir}`,
+    () => JSON.stringify({ sortBy, sortDir, search: search.value, dateFrom, dateTo }),
     () => {
       pg = 1;
     }
@@ -123,9 +132,11 @@
     fetch: () => {
       const g = guid;
       if (!g) return Promise.reject(new Error('No account selected'));
+      void pageSeq;
+      const requestedPage = untrack(() => pg);
       return fetchAccountDetail(
         g,
-        pg,
+        requestedPage,
         pageSize,
         dateFrom || undefined,
         dateTo || undefined,
@@ -242,7 +253,7 @@
 {#snippet entryRow()}
   {#if inlineAccount}
     {#key inlineAccount.guid}
-      <RegisterEntryRow account={inlineAccount} onAdded={() => res.reload()} />
+      <RegisterEntryRow account={inlineAccount} />
     {/key}
   {/if}
 {/snippet}
@@ -297,7 +308,6 @@
             guid={res.data.account.guid}
             initial={editInitial}
             onSaved={() => {
-              res.reload();
               toast.success('Account updated');
             }}
             onDeleted={() => {
@@ -312,7 +322,6 @@
             mode="create"
             parentPreset={res.data.account.guid}
             onSaved={() => {
-              res.reload();
               toast.success('Account created');
             }}
             onError={(msg) => toast.error(msg)}
@@ -393,9 +402,10 @@
       {sortDir}
       onSort={(key) => sort.toggle(key)}
       {currency}
-      bind:page={pg}
-      onPageSizeChange={(size) => applyPageSize(size, (v) => (pg = v))}
+      bind:page={() => pg, setPage}
+      onPageSizeChange={(size) => applyPageSize(size, setPage)}
       onRetry={() => res.reload()}
+      onClear={clearFilters}
       entry={inlineAccount ? entryRow : undefined}
     />
   </div>

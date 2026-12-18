@@ -8,6 +8,7 @@
   import * as Card from '$lib/components/ui/card';
   import * as Dialog from '$lib/components/ui/dialog';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
+  import DiscardChangesDialog from '$lib/components/shared/discard-changes-dialog.svelte';
   import { Info, Repeat, Trash2 } from '@lucide/svelte';
   import { DatePicker } from '$lib/components/shared/date-picker';
   import PageHeader, { type Breadcrumb } from '$lib/components/layout/page-header.svelte';
@@ -17,6 +18,7 @@
     draftFromSplit,
     isBalanced,
     makeSplitDraft,
+    sameSplitDrafts,
     splitBalance,
     splitErrors,
     splitToInput,
@@ -32,18 +34,24 @@
     type ScheduleFrequency,
     type ScheduleInput
   } from '$lib/tauri';
+  import { dbSession } from '$lib/stores/db.svelte';
   import { errMsg } from '$lib/utils/error';
   import { tooltip } from '$lib/attachments/tooltip';
   import { modKeyLabel } from '$lib/utils/platform';
-  import { isIsoDate, todayStr } from '$lib/utils/date-utils.svelte';
+  import { todayStr } from '$lib/utils/date-utils.svelte';
   import { flattenAccountsForPicker } from '$lib/features/accounts/account-picker-utils';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
+  import { useUnsavedGuard } from '$lib/hooks/use-unsaved-guard.svelte';
   import { FREQUENCY_OPTIONS } from './schedule-utils';
+  import {
+    scheduleIntervalUnit,
+    scheduleOccurrenceUnit,
+    validateScheduleForm
+  } from './schedule-validation';
   import DescriptionCombobox from '$lib/features/transactions/description-combobox.svelte';
   import {
     MAX_PAYEE_LEN,
     normalizePayeeName,
-    payeeNameError,
     payeeOptions
   } from '$lib/features/payees/payee-utils';
 
@@ -69,7 +77,7 @@
     onCancel: () => void;
   } = $props();
 
-  let keySeq = $state(0);
+  let keySeq = 0;
 
   function nextKey(): number {
     keySeq += 1;
@@ -118,38 +126,20 @@
   let saving = $state(false);
   let deleting = $state(false);
   let deleteDialogOpen = $state(false);
-  let discardDialogOpen = $state(false);
   let formError = $state('');
   let showErrors = $state(false);
+  let busy = $derived(saving || deleting);
 
   const modKey = modKeyLabel();
   let saveLabel = $derived(mode === 'edit' ? 'Save changes' : 'Create schedule');
 
-  let intervalUnit = $derived.by(() => {
-    const one = Math.abs(Number(intervalMult)) === 1;
-    switch (frequency) {
-      case 'daily':
-        return one ? 'day' : 'days';
-      case 'weekly':
-        return one ? 'week' : 'weeks';
-      case 'biweekly':
-        return '× 2 weeks';
-      case 'monthly':
-        return one ? 'month' : 'months';
-      case 'quarterly':
-        return one ? 'quarter' : 'quarters';
-      default:
-        return one ? 'year' : 'years';
-    }
-  });
-  let occurrenceUnit = $derived(
-    Math.abs(Number(maxOccurrences)) === 1 ? 'occurrence' : 'occurrences'
-  );
+  let intervalUnit = $derived(scheduleIntervalUnit(frequency, intervalMult));
+  let occurrenceUnit = $derived(scheduleOccurrenceUnit(maxOccurrences));
   // Dirty baseline is the initial snapshot; {#key} remounts on schedule change.
   let baseline = $state(snapshot);
 
   const accountsRes = useAsyncData({
-    enabled: () => true,
+    enabled: () => !!dbSession.value,
     fetch: fetchAccounts,
     label: 'We couldn’t load your accounts'
   });
@@ -159,75 +149,35 @@
   );
 
   const payeesRes = useAsyncData({
-    enabled: () => true,
+    enabled: () => !!dbSession.value,
     fetch: fetchPayees,
     label: 'We couldn’t load your payees'
   });
   let payeeSuggestions = $derived(payeeOptions(payeesRes.data ?? []));
-  let payeeError = $derived(payeeNameError(normalizePayeeName(payee)));
 
-  let nameError = $derived.by(() => {
-    if (!name.trim()) return 'Give this schedule a name';
-    if (name.trim().length > 200) return 'Keep the name under 200 characters';
-    return '';
-  });
-
-  let multError = $derived.by(() => {
-    const n = Number(intervalMult);
-    if (!Number.isInteger(n) || n < 1 || n > 100) return 'Use a whole number between 1 and 100';
-    return '';
-  });
-
-  let startError = $derived.by(() => {
-    if (!startDate) return 'Pick a start date';
-    if (!isIsoDate(startDate)) return 'Pick a valid date';
-    return '';
-  });
-
-  let endError = $derived.by(() => {
-    if (!endDate) return '';
-    if (!isIsoDate(endDate)) return 'Pick a valid date';
-    if (!startError && endDate < startDate) return 'The end date is before the start date';
-    return '';
-  });
-
-  let countError = $derived.by(() => {
-    if (!maxOccurrences.trim()) return '';
-    const n = Number(maxOccurrences);
-    if (!Number.isInteger(n) || n < 1 || n > 1200) return 'Use a whole number between 1 and 1200';
-    return '';
-  });
-
-  let spreadError = $derived.by(() => {
-    if (!spreadTotal) return '';
-    if (!maxOccurrences.trim()) return 'Set how many times it repeats to spread the total';
-    if (splits.some((s) => s.showQuantity && s.quantity.trim()))
-      return 'A spread total can’t carry share quantities';
-    return '';
-  });
+  let validation = $derived(
+    validateScheduleForm({
+      name,
+      intervalMult,
+      startDate,
+      endDate,
+      maxOccurrences,
+      payee,
+      spreadTotal,
+      splits
+    })
+  );
 
   let errors = $derived(splitErrors(splits));
   let balance = $derived(splitBalance(splits));
   let balanced = $derived(isBalanced(balance));
 
   let canSave = $derived(
-    !saving &&
-      !deleting &&
-      !nameError &&
-      !payeeError &&
-      !multError &&
-      !startError &&
-      !endError &&
-      !countError &&
-      !spreadError &&
-      splits.length >= 2 &&
-      errors.every((e) => !e) &&
-      balanced
+    !busy && validation.valid && splits.length >= 2 && errors.every((e) => !e) && balanced
   );
 
-  let dirty = $derived.by(() => {
-    if (
-      name !== baseline.name ||
+  let dirty = $derived(
+    name !== baseline.name ||
       frequency !== baseline.frequency ||
       intervalMult !== baseline.intervalMult ||
       startDate !== baseline.startDate ||
@@ -238,20 +188,13 @@
       payee !== baseline.payee ||
       autoPost !== baseline.autoPost ||
       spreadTotal !== baseline.spreadTotal ||
-      splits.length !== baseline.splits.length
-    ) {
-      return true;
-    }
-    return splits.some((s, i) => {
-      const b = baseline.splits[i];
-      return (
-        s.accountGuid !== b.accountGuid ||
-        s.amount !== b.amount ||
-        s.quantity !== b.quantity ||
-        s.showQuantity !== b.showQuantity ||
-        s.memo !== b.memo
-      );
-    });
+      !sameSplitDrafts(splits, baseline.splits)
+  );
+
+  const guard = useUnsavedGuard({
+    mode: 'discard',
+    dirty: () => dirty,
+    busy: () => busy
   });
 
   // Show inline split errors live once the user has touched the form; the save
@@ -283,7 +226,7 @@
   }
 
   async function handleSave() {
-    if (saving || deleting) return;
+    if (busy) return;
     if (!canSave) {
       showErrors = true;
       return;
@@ -292,11 +235,10 @@
     formError = '';
     try {
       const input = buildInput();
-      if (mode === 'edit' && guid) {
-        onSaved?.(await updateSchedule(guid, input));
-      } else {
-        onSaved?.(await createSchedule(input));
-      }
+      const saved =
+        mode === 'edit' && guid ? await updateSchedule(guid, input) : await createSchedule(input);
+      guard.bypass();
+      onSaved?.(saved);
     } catch (e: unknown) {
       formError = errMsg(e, 'We couldn’t save this schedule');
       focusFormError();
@@ -308,19 +250,26 @@
   function handleKeydown(e: KeyboardEvent) {
     const mod = e.ctrlKey || e.metaKey;
     if (!mod || e.key.toLowerCase() !== 's') return;
-    // Never save behind the delete/discard confirmations.
-    if (e.defaultPrevented || deleteDialogOpen || discardDialogOpen) return;
+    // Never save behind the delete/discard confirmations or any open dialog.
+    if (
+      e.defaultPrevented ||
+      deleteDialogOpen ||
+      guard.open ||
+      document.querySelector('[role="dialog"]')
+    ) {
+      return;
+    }
     e.preventDefault();
     void handleSave();
   }
 
   function requestCancel() {
-    if (saving || deleting) return;
-    if (!dirty) {
+    if (busy) return;
+    void guard.confirmLeave().then((leave) => {
+      if (!leave) return;
+      guard.bypass();
       onCancel();
-      return;
-    }
-    discardDialogOpen = true;
+    });
   }
 
   async function handleDeleteConfirm() {
@@ -330,6 +279,7 @@
     try {
       await deleteSchedule(guid);
       deleteDialogOpen = false;
+      guard.bypass();
       onDeleted?.();
     } catch (e: unknown) {
       formError = errMsg(e, 'We couldn’t delete this schedule');
@@ -345,13 +295,11 @@
 
 <div class="page-stack w-full">
   <PageHeader {title} description={headerDescription} {breadcrumbs}>
-    <Button type="button" variant="outline" onclick={requestCancel} disabled={saving || deleting}>
-      Cancel
-    </Button>
+    <Button type="button" variant="outline" onclick={requestCancel} disabled={busy}>Cancel</Button>
     <Button
       type="button"
       onclick={() => void handleSave()}
-      disabled={saving || deleting || !canSave}
+      disabled={busy || !canSave}
       {@attach tooltip(`${saveLabel} (${modKey}+S)`)}
     >
       {saving ? 'Saving…' : saveLabel}
@@ -363,7 +311,7 @@
             label: 'Delete',
             icon: Trash2,
             destructive: true,
-            disabled: saving || deleting,
+            disabled: busy,
             onSelect: () => (deleteDialogOpen = true)
           }
         ]}
@@ -389,10 +337,10 @@
           placeholder="e.g. Monthly rent"
           maxlength={200}
           autofocus
-          aria-invalid={effectiveShowErrors && !!nameError}
+          aria-invalid={effectiveShowErrors && !!validation.nameError}
         />
-        {#if effectiveShowErrors && nameError}
-          <p role="alert" class="text-xs text-destructive">{nameError}</p>
+        {#if effectiveShowErrors && validation.nameError}
+          <p role="alert" class="text-xs text-destructive">{validation.nameError}</p>
         {/if}
       </div>
       <div class="grid grid-cols-1 gap-4 @xl:grid-cols-2">
@@ -419,8 +367,8 @@
           placeholder="e.g. your landlord"
           maxlength={MAX_PAYEE_LEN + 20}
         />
-        {#if payeeError}
-          <p role="alert" class="text-xs text-destructive">{payeeError}</p>
+        {#if validation.payeeError}
+          <p role="alert" class="text-xs text-destructive">{validation.payeeError}</p>
         {/if}
       </div>
     </Card.Content>
@@ -471,8 +419,8 @@
             />
             <span class="text-sm text-muted-foreground">{intervalUnit}</span>
           </div>
-          {#if multError}
-            <p role="alert" class="text-xs text-destructive">{multError}</p>
+          {#if validation.multError}
+            <p role="alert" class="text-xs text-destructive">{validation.multError}</p>
           {/if}
         </div>
         <div class="flex flex-col gap-1.5">
@@ -481,12 +429,12 @@
             id="sched-start"
             bind:value={startDate}
             placeholder="Pick a date"
-            invalid={!!startError}
-            describedBy={startError ? 'sched-start-error' : undefined}
+            invalid={!!validation.startError}
+            describedBy={validation.startError ? 'sched-start-error' : undefined}
           />
-          {#if startError}
+          {#if validation.startError}
             <p id="sched-start-error" role="alert" class="text-xs text-destructive">
-              {startError}
+              {validation.startError}
             </p>
           {/if}
         </div>
@@ -496,12 +444,14 @@
             id="sched-end"
             bind:value={endDate}
             placeholder="No end date"
-            invalid={!!endError}
-            describedBy={endError ? 'sched-end-error' : undefined}
+            invalid={!!validation.endError}
+            describedBy={validation.endError ? 'sched-end-error' : undefined}
             clearable
           />
-          {#if endError}
-            <p id="sched-end-error" role="alert" class="text-xs text-destructive">{endError}</p>
+          {#if validation.endError}
+            <p id="sched-end-error" role="alert" class="text-xs text-destructive">
+              {validation.endError}
+            </p>
           {/if}
         </div>
         <div class="flex flex-col gap-1.5">
@@ -517,8 +467,8 @@
             />
             <span class="text-sm text-muted-foreground">{occurrenceUnit}</span>
           </div>
-          {#if countError}
-            <p role="alert" class="text-xs text-destructive">{countError}</p>
+          {#if validation.countError}
+            <p role="alert" class="text-xs text-destructive">{validation.countError}</p>
           {/if}
         </div>
       </div>
@@ -542,8 +492,8 @@
           </div>
           <Switch id="sched-spread" bind:checked={spreadTotal} />
         </div>
-        {#if spreadError}
-          <p role="alert" class="text-xs text-destructive">{spreadError}</p>
+        {#if validation.spreadError}
+          <p role="alert" class="text-xs text-destructive">{validation.spreadError}</p>
         {/if}
       </div>
       {#if mode === 'edit' && initial && initial.occurrencesPosted + initial.skippedCount > 0}
@@ -602,26 +552,9 @@
     </Dialog.Content>
   </Dialog.Root>
 
-  <Dialog.Root bind:open={discardDialogOpen}>
-    <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-lg">
-      <Dialog.Header>
-        <Dialog.Title>Lose your changes?</Dialog.Title>
-        <Dialog.Description>
-          You’ve got unsaved edits here. Leaving now means starting over.
-        </Dialog.Description>
-      </Dialog.Header>
-      <Dialog.Footer>
-        <Button variant="outline" onclick={() => (discardDialogOpen = false)}>Keep editing</Button>
-        <Button
-          variant="destructive"
-          onclick={() => {
-            discardDialogOpen = false;
-            onCancel();
-          }}
-        >
-          Discard changes
-        </Button>
-      </Dialog.Footer>
-    </Dialog.Content>
-  </Dialog.Root>
+  <DiscardChangesDialog
+    bind:open={guard.open}
+    closeRequested={guard.closeRequested}
+    onResolve={guard.resolve}
+  />
 </div>

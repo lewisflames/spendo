@@ -10,16 +10,21 @@
     csvPreview,
     deleteCsvPreset,
     fetchAccounts,
-    type AccountsResult,
     type CsvCommitResult,
     type CsvDetectResult,
     type CsvPreviewResult
   } from '$lib/tauri';
   import { dbSession } from '$lib/stores/db.svelte';
+  import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { errMsg } from '$lib/utils/error';
   import { plural } from '$lib/utils/format.svelte';
   import { flattenAccountsForPicker } from '$lib/features/accounts/account-picker-utils';
-  import { guessMapping } from '$lib/features/csv-import/guess';
+  import {
+    createDefaultMappingState,
+    mappingStateFromDetect,
+    toCsvMapping,
+    type CsvMappingState
+  } from '$lib/features/csv-import/mapping-state';
   import FileStep from '$lib/features/csv-import/steps/file-step.svelte';
   import MappingStep from '$lib/features/csv-import/steps/mapping-step.svelte';
   import PreviewStep from '$lib/features/csv-import/steps/preview-step.svelte';
@@ -51,32 +56,14 @@
   });
   let path = $state('');
   let filename = $state('');
-  let detect = $state<CsvDetectResult | null>(null);
-
-  let delimiter = $state(',');
-  let hasHeader = $state(true);
-  let datePreference = $state<'dmy' | 'mdy'>('dmy');
-
-  let usePair = $state(false);
-  let dateCol = $state(0);
-  let descCol = $state(1);
-  let amountCol = $state<number | null>(2);
-  let debitCol = $state<number | null>(null);
-  let creditCol = $state<number | null>(null);
-  let numCol = $state<number | null>(null);
-  let notesCol = $state<number | null>(null);
-  // Not mapped here: reconcile reads it, and a saved mapping keeps it.
-  let balanceCol = $state<number | null>(null);
+  let detect = $state.raw<CsvDetectResult | null>(null);
+  let mapping = $state<CsvMappingState>(createDefaultMappingState());
 
   let signature = $state<string | null>(null);
   let presetApplied = $state(false);
-  let rememberMapping = $state(true);
   let presetAccounts = $state<{ target: string; offset: string } | null>(null);
 
-  let targetAccountGuid = $state('');
-  let offsetAccountGuid = $state('');
-
-  let preview = $state<CsvPreviewResult | null>(null);
+  let preview = $state.raw<CsvPreviewResult | null>(null);
   let selected = new SvelteSet<number>();
   let page = $state(1);
   // Local preview pagination (deliberately not the global pageSize: the wizard
@@ -89,90 +76,43 @@
   let detectError = $state<string | null>(null);
   let previewError = $state<string | null>(null);
   let commitError = $state<string | null>(null);
-  let commitResult = $state<CsvCommitResult | null>(null);
-
-  let accountsData = $state<AccountsResult | null>(null);
-  let accountsError = $state<string | null>(null);
-
-  const targetCommodity = $derived(
-    targetAccountGuid
-      ? (flattenAccountsForPicker(accountsData?.trees, { hidePlaceholders: true }).find(
-          (a) => a.guid === targetAccountGuid
-        )?.commodity ?? null)
-      : null
-  );
+  let commitResult = $state.raw<CsvCommitResult | null>(null);
 
   // Load account trees once a book is present (for both pickers). A failed
   // load surfaces inline: without an error the pickers just stay empty and
   // Preview looks inexplicably disabled.
-  let accountsRequest = 0;
-  async function loadAccounts() {
-    const request = ++accountsRequest;
-    accountsError = null;
-    try {
-      const r = await fetchAccounts();
-      if (request !== accountsRequest) return;
-      accountsData = r;
-    } catch (e: unknown) {
-      if (request !== accountsRequest) return;
-      accountsData = null;
-      accountsError = errMsg(e, 'We couldn’t load your accounts');
-    }
-  }
-
-  $effect(() => {
-    if (!dbSession.value) return;
-    void loadAccounts();
-    return () => {
-      accountsRequest++;
-    };
+  const accountsRes = useAsyncData({
+    enabled: () => !!dbSession.value,
+    fetch: fetchAccounts,
+    label: 'We couldn’t load your accounts'
   });
 
+  let pickerOptions = $derived(
+    flattenAccountsForPicker(accountsRes.data?.trees, { hidePlaceholders: true })
+  );
+
+  const targetCommodity = $derived(
+    mapping.targetAccountGuid
+      ? (pickerOptions.find((a) => a.guid === mapping.targetAccountGuid)?.commodity ?? null)
+      : null
+  );
+
   function applyDetect(d: CsvDetectResult) {
-    const maxCol = Math.max(0, d.columnCount - 1);
-    const clamp = (i: number) => Math.min(i, maxCol);
     detect = d;
-    delimiter = d.delimiter;
-    hasHeader = d.hasHeader;
-    const g = guessMapping(d.headers, d.columnCount);
-    dateCol = clamp(g.dateCol);
-    descCol = clamp(g.descCol);
-    usePair = g.usePair;
-    amountCol = g.amountCol !== null ? clamp(g.amountCol) : null;
-    debitCol = g.debitCol !== null ? clamp(g.debitCol) : null;
-    creditCol = g.creditCol !== null ? clamp(g.creditCol) : null;
-    numCol = g.numCol !== null ? clamp(g.numCol) : null;
-    notesCol = g.notesCol !== null ? clamp(g.notesCol) : null;
     signature = d.signature;
-    balanceCol = null;
-    presetApplied = false;
-    presetAccounts = null;
-    const p = d.preset;
-    if (p) {
-      delimiter = p.delimiter;
-      hasHeader = p.hasHeader;
-      datePreference = p.datePreference === 'mdy' ? 'mdy' : 'dmy';
-      usePair = p.mapping.debitCol != null || p.mapping.creditCol != null;
-      amountCol = p.mapping.amountCol ?? null;
-      debitCol = p.mapping.debitCol ?? null;
-      creditCol = p.mapping.creditCol ?? null;
-      numCol = p.mapping.numCol ?? null;
-      notesCol = p.mapping.notesCol ?? null;
-      balanceCol = p.mapping.balanceCol ?? null;
-      presetAccounts = { target: p.targetAccountGuid, offset: p.offsetAccountGuid };
-      presetApplied = true;
-    }
+    const next = mappingStateFromDetect(d, mapping);
+    mapping = next.mapping;
+    presetApplied = next.presetApplied;
+    presetAccounts = next.presetAccounts;
   }
 
   // Apply the saved preset’s accounts once the tree is available. The picker
   // only accepts real account guids, so the check also drops stale presets.
   $effect(() => {
-    if (!presetAccounts || !accountsData) return;
-    const guids = new Set(
-      flattenAccountsForPicker(accountsData.trees, { hidePlaceholders: true }).map((a) => a.guid)
-    );
-    if (guids.has(presetAccounts.target)) targetAccountGuid = presetAccounts.target;
-    if (guids.has(presetAccounts.offset)) offsetAccountGuid = presetAccounts.offset;
+    if (!presetAccounts || !accountsRes.data) return;
+    const guids = new Set(pickerOptions.map((a) => a.guid));
+    if (guids.has(presetAccounts.target)) mapping.targetAccountGuid = presetAccounts.target;
+    if (guids.has(presetAccounts.offset)) mapping.offsetAccountGuid = presetAccounts.offset;
     presetAccounts = null;
   });
 
@@ -201,22 +141,9 @@
     }
   }
 
-  function buildMapping() {
-    return {
-      dateCol,
-      descCol,
-      amountCol: usePair ? null : amountCol,
-      debitCol: usePair ? debitCol : null,
-      creditCol: usePair ? creditCol : null,
-      numCol,
-      notesCol,
-      balanceCol
-    };
-  }
-
   async function handlePreview() {
     if (!path || previewing) return;
-    if (!targetAccountGuid || !offsetAccountGuid) {
+    if (!mapping.targetAccountGuid || !mapping.offsetAccountGuid) {
       previewError = 'Pick both the target and the offset account.';
       return;
     }
@@ -227,12 +154,12 @@
         path,
         fileSha256: detect?.sha256 ?? '',
         encoding: detect?.encoding ?? null,
-        delimiter,
-        hasHeader,
-        mapping: buildMapping(),
-        targetAccountGuid,
-        offsetAccountGuid,
-        datePreference
+        delimiter: mapping.delimiter,
+        hasHeader: mapping.hasHeader,
+        mapping: toCsvMapping(mapping),
+        targetAccountGuid: mapping.targetAccountGuid,
+        offsetAccountGuid: mapping.offsetAccountGuid,
+        datePreference: mapping.datePreference
       });
       preview = result;
       selected.clear();
@@ -257,14 +184,14 @@
         path,
         fileSha256: detect?.sha256 ?? '',
         encoding: detect?.encoding ?? null,
-        delimiter,
-        hasHeader,
-        mapping: buildMapping(),
-        targetAccountGuid,
-        offsetAccountGuid,
-        datePreference,
+        delimiter: mapping.delimiter,
+        hasHeader: mapping.hasHeader,
+        mapping: toCsvMapping(mapping),
+        targetAccountGuid: mapping.targetAccountGuid,
+        offsetAccountGuid: mapping.offsetAccountGuid,
+        datePreference: mapping.datePreference,
         selectedKeys: [...selected],
-        rememberMapping
+        rememberMapping: mapping.rememberMapping
       });
       commitResult = result;
       step = 'done';
@@ -296,16 +223,12 @@
     commitResult = null;
     selected.clear();
     page = 1;
-    targetAccountGuid = '';
-    offsetAccountGuid = '';
+    mapping = createDefaultMappingState();
     detectError = null;
     previewError = null;
     commitError = null;
-    numCol = null;
-    notesCol = null;
     signature = null;
     presetApplied = false;
-    rememberMapping = true;
     presetAccounts = null;
   }
 </script>
@@ -333,22 +256,9 @@
     <MappingStep
       {detect}
       {filename}
-      bind:delimiter
-      bind:hasHeader
-      bind:datePreference
-      bind:usePair
-      bind:dateCol
-      bind:descCol
-      bind:amountCol
-      bind:debitCol
-      bind:creditCol
-      bind:numCol
-      bind:notesCol
-      bind:targetAccountGuid
-      bind:offsetAccountGuid
-      bind:rememberMapping
-      {accountsData}
-      {accountsError}
+      bind:mapping
+      {pickerOptions}
+      accountsError={accountsRes.error}
       {previewError}
       {previewing}
       {presetApplied}
@@ -356,7 +266,7 @@
       onForgetPreset={() => void forgetPreset()}
       onPreview={() => void handlePreview()}
       onReset={resetWizard}
-      onRetryAccounts={() => void loadAccounts()}
+      onRetryAccounts={() => accountsRes.reload()}
     />
   {:else if step === 'preview' && preview}
     <PreviewStep

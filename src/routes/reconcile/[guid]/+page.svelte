@@ -3,10 +3,8 @@
   import { PAGE_META } from '$lib/features/nav/page-meta';
   import OverflowMenu from '$lib/components/shared/overflow-menu.svelte';
   import { page } from '$app/state';
-  import { beforeNavigate, goto } from '$app/navigation';
+  import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
-  import { isTauri } from '@tauri-apps/api/core';
-  import { getCurrentWindow } from '@tauri-apps/api/window';
   import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
   import { untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
@@ -16,23 +14,21 @@
   import { dbSession, dbBootstrapping } from '$lib/stores/db.svelte';
   import { appSettings } from '$lib/stores/settings.svelte';
   import {
-    csvDetect,
     fetchReconcileInfo,
     fetchReconcileStatements,
     deleteReconcileStatementFile,
     type AttachmentInfo,
     finishReconciliation,
     markReconcileSplits,
-    parseStatementCsv,
     reopenLastReconciliation,
-    type CsvDetectResult,
     type ReconcileInfo,
-    type StatementCsvRow,
     type TxSortKey
   } from '$lib/tauri';
   import { sessionCurrency, plural, formatSignedCurrency } from '$lib/utils/format.svelte';
-  import { fromUnits, unitsToDecimal, ZERO_UNITS, type Units } from '$lib/utils/units';
+  import { addUnits, fromUnits, ZERO_UNITS, type Units } from '$lib/utils/units';
+  import { modKeyLabel } from '$lib/utils/platform';
   import { useFileDrop } from '$lib/hooks/use-file-drop.svelte';
+  import { useUnsavedGuard } from '$lib/hooks/use-unsaved-guard.svelte';
   import { errMsg } from '$lib/utils/error';
   import { today } from '$lib/utils/date-utils.svelte';
   import BookGate from '$lib/components/shared/book-gate.svelte';
@@ -63,28 +59,17 @@
   } from '$lib/features/reconcile/statement-files';
   import { attachmentFileName } from '$lib/features/transactions/attachment-utils';
   import {
-    matchStatement,
-    statementEnding,
-    statementLines,
-    type StatementLine
-  } from '$lib/features/reconcile/statement-match';
-  import {
-    columnsFromDetect,
-    columnsToMapping,
-    type StatementColumns
-  } from '$lib/features/reconcile/statement-columns';
-  import {
     carryMarks,
     filterAndSortCandidates,
+    hasPendingReconcileUpdates,
     pendingReconcileUpdates
   } from '$lib/features/reconcile/candidates';
+  import { useReconcileDraft } from '$lib/features/reconcile/use-reconcile-draft.svelte';
   import {
-    readReconcileDraft,
-    removeReconcileDraft,
-    writeReconcileDraft
-  } from '$lib/features/reconcile/reconcile-draft';
+    isStatementPath,
+    useReconcileStatement
+  } from '$lib/features/reconcile/use-reconcile-statement.svelte';
   import {
-    clearedTotal,
     duplicateCandidateGuids,
     isBalanced,
     parseStatementAmount,
@@ -95,6 +80,7 @@
 
   let guid = $derived(page.params.guid);
   let session = $derived(sessionCurrency());
+  const modKey = modKeyLabel();
 
   let statementDate = $state(today.value);
   let endingBalanceInput = $state('');
@@ -157,7 +143,7 @@
   // statement (after any write to the book, here or elsewhere) carries unsaved
   // ticks over; another account or statement date reseeds from the stored
   // states; same-object renders only prune.
-  let syncedInfo = $state<ReconcileInfo | null>(null);
+  let syncedInfo = $state.raw<ReconcileInfo | null>(null);
   let lastClicked = $state<string | null>(null);
   // Set when reading a statement file moves the date: that date change isn't
   // a switch to another statement, so it carries ticks over too.
@@ -165,32 +151,21 @@
 
   // ── statement CSV ─────────────────────────────────────────────────────────
 
-  let statementSource = $state<{
-    path: string;
-    detect: CsvDetectResult;
-    columns: StatementColumns;
-  } | null>(null);
-  let statement = $state<{ filename: string; rows: StatementCsvRow[] } | null>(null);
-  let statementBusy = $state(false);
-  let columnsOpen = $state(false);
-  let createLine = $state<StatementLine | null>(null);
-  // Matches already ticked once for this statement, so an untick sticks
-  // until another statement is read.
-  const autoTicked = new SvelteSet<string>();
-
-  let lines = $derived(statement ? statementLines(statement.rows) : []);
-  let match = $derived(
-    statement && res.data
-      ? matchStatement(lines, candidates, {
-          statementDate: res.data.statementDate,
-          lastReconciledDate: res.data.lastReconciledDate
-        })
-      : null
-  );
+  const statementFlow = useReconcileStatement({
+    guid: () => guid,
+    getInfo: () => res.data,
+    onStatementEnding: (date, endingBalanceDecimal) => {
+      if (date !== statementDate) {
+        keepMarksOnDateMove = true;
+        statementDate = date;
+      }
+      endingBalanceInput = endingBalanceDecimal;
+    }
+  });
 
   $effect(() => {
     const info = res.data;
-    const matchedGuids = match?.matched.map((m) => m.candidate.splitGuid) ?? [];
+    const matchedGuids = statementFlow.match?.matched.map((m) => m.candidate.splitGuid) ?? [];
     if (!info) return;
     untrack(() => {
       if (info !== syncedInfo) {
@@ -206,7 +181,7 @@
         syncedInfo = info;
         checked.clear();
         for (const g of ticks) checked.add(g);
-        if (!sameStatement) autoTicked.clear();
+        if (!sameStatement) statementFlow.autoTicked.clear();
         if (!sameStatement || !info.candidates.some((c) => c.splitGuid === lastClicked)) {
           lastClicked = null;
         }
@@ -220,27 +195,12 @@
         if (lastClicked && !known.has(lastClicked)) lastClicked = null;
       }
       for (const g of matchedGuids) {
-        if (autoTicked.has(g)) continue;
-        autoTicked.add(g);
+        if (statementFlow.autoTicked.has(g)) continue;
+        statementFlow.autoTicked.add(g);
         checked.add(g);
       }
     });
   });
-
-  const isStatementPath = (p: string) => /\.(csv|txt|tsv)$/i.test(p);
-
-  async function pickStatement() {
-    if (statementBusy) return;
-    try {
-      const picked = await openFileDialog({
-        multiple: false,
-        filters: [{ name: 'Statement CSV', extensions: ['csv', 'txt', 'tsv'] }]
-      });
-      if (picked) await openStatement(picked);
-    } catch (e) {
-      toast.error(errMsg(e, 'We couldn’t open that file'));
-    }
-  }
 
   const drop = useFileDrop((paths) => {
     // The Finish dialog keeps dropped files with the statement.
@@ -249,87 +209,31 @@
       return;
     }
     // The create dialog's form takes its own drops (attachments).
-    if (createLine || statementBusy || !res.data) return;
+    if (statementFlow.createLine || statementFlow.busy || !res.data) return;
     const path = paths.find(isStatementPath);
-    if (path) void openStatement(path);
+    if (path) void statementFlow.open(path);
     else if (paths.length > 0) toast.error('Drop a statement CSV (.csv, .txt or .tsv)');
   });
 
-  /** Detect the file; a saved mapping reads it straight away, otherwise the
-   * columns dialog asks first. */
-  async function openStatement(path: string) {
-    statementBusy = true;
-    try {
-      const detect = await csvDetect(path);
-      const { columns, fromPreset } = columnsFromDetect(detect);
-      statementSource = { path, detect, columns };
-      if (fromPreset) await readStatement(columns, false);
-      else columnsOpen = true;
-    } catch (e) {
-      toast.error(errMsg(e, 'We couldn’t read that statement'));
-    } finally {
-      statementBusy = false;
-    }
-  }
-
-  async function readStatement(columns: StatementColumns, remember: boolean) {
-    const source = statementSource;
-    const g = guid;
-    if (!source || !g) return;
-    const d = source.detect;
-    statementBusy = true;
-    try {
-      const out = await parseStatementCsv({
-        path: source.path,
-        fileSha256: d.sha256,
-        encoding: d.encoding,
-        delimiter: d.preset?.delimiter ?? d.delimiter,
-        hasHeader: d.preset?.hasHeader ?? d.hasHeader,
-        mapping: columnsToMapping(columns, d.preset?.mapping),
-        datePreference: columns.datePreference,
-        rememberForAccount: remember ? g : null
-      });
-      statementSource = { ...source, columns };
-      columnsOpen = false;
-      autoTicked.clear();
-      statement = { filename: out.filename, rows: out.rows };
-      // A balance column closes the statement: its last row gives the date
-      // and the ending balance.
-      const ending = statementEnding(statementLines(out.rows));
-      if (ending && ending.balance !== null) {
-        const date = ending.date > today.value ? today.value : ending.date;
-        if (date !== statementDate) {
-          keepMarksOnDateMove = true;
-          statementDate = date;
-        }
-        endingBalanceInput = unitsToDecimal(ending.balance);
-      }
-    } catch (e) {
-      toast.error(errMsg(e, 'We couldn’t read that statement'));
-    } finally {
-      statementBusy = false;
-    }
-  }
-
-  function closeStatement() {
-    statement = null;
-    statementSource = null;
-    autoTicked.clear();
-  }
-
   function statementTransactionCreated() {
     toast.success('Transaction created');
-    res.reload();
   }
 
   function pendingUpdates() {
     return pendingReconcileUpdates(candidates, checked);
   }
 
-  let dirty = $derived(pendingUpdates().length > 0);
+  let dirty = $derived(hasPendingReconcileUpdates(candidates, checked));
 
   let amountByGuid = $derived(new Map(candidates.map((c) => [c.splitGuid, c.amount] as const)));
-  let cleared = $derived(clearedTotal([...checked].map((g) => amountByGuid.get(g) ?? ZERO_UNITS)));
+  let cleared = $derived.by(() => {
+    let sum = ZERO_UNITS;
+    for (const g of checked) {
+      const amount = amountByGuid.get(g);
+      if (amount !== undefined) sum = addUnits(sum, amount);
+    }
+    return sum;
+  });
   let target = $derived(targetBalance(startingBalance, cleared));
   let endingBalance = $derived(parseStatementAmount(endingBalanceInput, appSettings.value.locale));
   let balanceIssue = $derived.by<'empty' | 'invalid' | 'none'>(() => {
@@ -351,7 +255,7 @@
   function openFinish() {
     // The matched statement CSV, unless a reopened statement already left it
     // waiting (undo, match again, finish) or there's no room for it.
-    const csv = statement && statementSource ? statementSource.path : null;
+    const csv = statementFlow.statement && statementFlow.source ? statementFlow.source.path : null;
     const waitingAlready =
       !!csv && waitingFiles.some((f) => f.filename === attachmentFileName(csv));
     finishPaths =
@@ -451,133 +355,25 @@
     lastClicked = splitGuid;
   }
 
-  // ── draft persistence ─────────────────────────────────────────────────────
+  // ── draft persistence & unsaved guard ─────────────────────────────────────
 
-  let draftFor = $state<string | null>(null);
-
-  $effect(() => {
-    const g = guid;
-    if (!g || draftFor === g) return;
-    draftFor = g;
-    const draft = readReconcileDraft(g);
-    if (!draft) return;
-    endingBalanceInput = draft.endingBalance;
-    // A `statement` URL param was shared/bookmarked explicitly, so it wins.
-    if (draft.statementDate && !page.url.searchParams.has('statement')) {
-      statementDate = draft.statementDate;
-    }
+  const draft = useReconcileDraft({
+    guid: () => guid,
+    getEndingBalance: () => endingBalanceInput,
+    setEndingBalance: (v) => (endingBalanceInput = v),
+    getStatementDate: () => statementDate,
+    setStatementDate: (v) => (statementDate = v),
+    hasUrlStatement: () => page.url.searchParams.has('statement')
   });
 
-  $effect(() => {
-    const g = draftFor;
-    const balance = endingBalanceInput;
-    const date = statementDate;
-    if (!g) return;
-    // Don't litter storage with pristine accounts.
-    if (balance.trim() === '' && date === today.value) {
-      removeReconcileDraft(g);
-      return;
-    }
-    writeReconcileDraft(g, { endingBalance: balance, statementDate: date });
+  const guard = useUnsavedGuard({
+    mode: 'save-or-discard',
+    dirty: () => dirty,
+    busy: () => saving,
+    allowSamePathname: true,
+    fallbackHref: resolve('/reconcile'),
+    onSave: save
   });
-
-  function clearDraft(g: string) {
-    removeReconcileDraft(g);
-    // Reset to the pristine form before releasing the key: the read effect would
-    // otherwise re-seed `draftFor` and the write effect would immediately save
-    // the still-populated inputs back to storage.
-    endingBalanceInput = '';
-    statementDate = today.value;
-    draftFor = g;
-  }
-
-  // ── leaving with unsaved marks ────────────────────────────────────────────
-
-  let leaveOpen = $state(false);
-  let pendingLeaveUrl: string | null = null;
-  let bypassGuard = $state(false);
-  /** True when the prompt came from the window close button, not navigation. */
-  let closeRequested = $state(false);
-
-  // Closing the window with unsaved marks must prompt. SvelteKit's
-  // `willUnload` has no native confirmation, so hook Tauri's close-requested
-  // event (and `beforeunload` for the browser dev shell).
-  $effect(() => {
-    if (!dirty || bypassGuard) return;
-    let unlisten: (() => void) | undefined;
-    let disposed = false;
-    // Guard the Tauri-only call: getCurrentWindow() throws synchronously on a
-    // plain-browser host, and a throwing effect corrupts Svelte's effect tree.
-    if (isTauri()) {
-      void getCurrentWindow()
-        .onCloseRequested((event) => {
-          event.preventDefault();
-          pendingLeaveUrl = null;
-          closeRequested = true;
-          leaveOpen = true;
-        })
-        .then((fn) => {
-          if (disposed) fn();
-          else unlisten = fn;
-        })
-        .catch(() => {
-          // Registration failed; the beforeunload listener below still prompts.
-        });
-    }
-    const beforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', beforeUnload);
-    return () => {
-      disposed = true;
-      unlisten?.();
-      window.removeEventListener('beforeunload', beforeUnload);
-    };
-  });
-
-  beforeNavigate((nav) => {
-    if (bypassGuard || saving || !dirty) return;
-    // Same-page query refinements (search, statement date) aren't leaving.
-    const to = nav.to;
-    if (to && to.route.id === page.route.id && to.url.pathname === page.url.pathname) return;
-    if (nav.type === 'leave' || nav.willUnload) {
-      // Window closes are handled by the close-requested effect; external links
-      // fall back to the browser's unload prompt.
-      nav.cancel();
-      return;
-    }
-    if (!to) return;
-    pendingLeaveUrl = to.url.href;
-    leaveOpen = true;
-    nav.cancel();
-  });
-
-  async function leaveWithoutSaving() {
-    leaveOpen = false;
-    bypassGuard = true;
-    if (closeRequested) {
-      await getCurrentWindow().destroy();
-      return;
-    }
-    // The target is an already-resolved href captured from beforeNavigate.
-    // eslint-disable-next-line svelte/no-navigation-without-resolve
-    await goto(pendingLeaveUrl ?? resolve('/reconcile'));
-  }
-
-  async function saveAndLeave() {
-    const ok = await save();
-    if (!ok) return; // Stay put with the error toast and the marks intact.
-    leaveOpen = false;
-    bypassGuard = true;
-    if (closeRequested) {
-      await getCurrentWindow().destroy();
-      return;
-    }
-    // The target is an already-resolved href captured from beforeNavigate.
-    // eslint-disable-next-line svelte/no-navigation-without-resolve
-    await goto(pendingLeaveUrl ?? resolve('/reconcile'));
-  }
 
   // ── actions ───────────────────────────────────────────────────────────────
 
@@ -590,7 +386,6 @@
     try {
       await markReconcileSplits(g, statementDate, updates);
       toast.success('Progress saved');
-      res.reload();
       return true;
     } catch (e) {
       toast.error(errMsg(e, 'We couldn’t save your progress'));
@@ -614,8 +409,8 @@
           ? `Reconciled ${plural(out.reconciledCount, 'split')} and kept ${plural(out.statementFileCount, 'statement file')}`
           : `Reconciled ${plural(out.reconciledCount, 'split')}`
       );
-      clearDraft(g);
-      bypassGuard = true;
+      draft.clear(g);
+      guard.bypass();
       void goto(resolve('/reconcile'));
     } catch (e) {
       toast.error(errMsg(e, 'We couldn’t finish reconciling'));
@@ -635,7 +430,6 @@
       const out = await reopenLastReconciliation(g);
       toast.success(`Reopened ${plural(out.reopenedCount, 'split')}`);
       undoOpen = false;
-      res.reload();
     } catch (e) {
       toast.error(errMsg(e, 'We couldn’t reopen the last statement'));
     } finally {
@@ -648,8 +442,17 @@
   }
 
   function onWindowKeydown(e: KeyboardEvent) {
-    // The create dialog's form saves itself on Ctrl+S.
-    if (createLine) return;
+    // Never save behind an open dialog (the create dialog handles its own Ctrl/Cmd+S).
+    if (
+      statementFlow.createLine ||
+      confirmFinishOpen ||
+      undoOpen ||
+      guard.open ||
+      statementFlow.columnsOpen ||
+      document.querySelector('[role="dialog"]')
+    ) {
+      return;
+    }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
       e.preventDefault();
       if (dirty && !saving && !finishing) void save();
@@ -690,7 +493,7 @@
       <Button
         variant="outline"
         disabled={!dirty || saving || finishing}
-        {@attach tooltip('Save progress (Ctrl+S)')}
+        {@attach tooltip(`Save progress (${modKey}+S)`)}
         onclick={() => void save()}
       >
         {saving ? 'Saving…' : 'Save progress'}
@@ -738,25 +541,25 @@
             <Button
               variant="outline"
               size="sm"
-              disabled={statementBusy}
-              onclick={() => void pickStatement()}
+              disabled={statementFlow.busy}
+              onclick={() => void statementFlow.pick()}
             >
               <FileUp aria-hidden="true" class="size-4" />
-              {statementBusy ? 'Reading…' : 'Match a statement CSV'}
+              {statementFlow.busy ? 'Reading…' : 'Match a statement CSV'}
             </Button>
           {/snippet}
         </ReconcileStatementForm>
 
-        {#if statement && match}
+        {#if statementFlow.statement && statementFlow.match}
           <ReconcileStatementMatch
-            filename={statement.filename}
-            {match}
-            unreadable={statement.rows.length - lines.length}
+            filename={statementFlow.statement.filename}
+            match={statementFlow.match}
+            unreadable={statementFlow.statement.rows.length - statementFlow.lines.length}
             {currency}
             {checked}
-            onCreate={(line) => (createLine = line)}
-            onChangeColumns={() => (columnsOpen = true)}
-            onClose={closeStatement}
+            onCreate={(line) => (statementFlow.createLine = line)}
+            onChangeColumns={() => (statementFlow.columnsOpen = true)}
+            onClose={statementFlow.close}
           />
         {/if}
 
@@ -854,15 +657,12 @@
 </BookGate>
 
 <ReconcileLeaveDialog
-  bind:open={leaveOpen}
-  {closeRequested}
+  bind:open={guard.open}
+  closeRequested={guard.closeRequested}
   {saving}
-  onStay={() => {
-    leaveOpen = false;
-    closeRequested = false;
-  }}
-  onLeave={leaveWithoutSaving}
-  onSaveAndLeave={saveAndLeave}
+  onStay={guard.stay}
+  onLeave={guard.leave}
+  onSaveAndLeave={guard.saveAndLeave}
 />
 
 <ReconcileFinishDialog
@@ -878,26 +678,26 @@
   onConfirm={() => void finish()}
 />
 
-{#if statementSource}
+{#if statementFlow.source}
   <ReconcileStatementColumnsDialog
-    bind:open={columnsOpen}
-    detect={statementSource.detect}
-    initial={statementSource.columns}
-    reading={statementBusy}
-    onApply={(columns, remember) => void readStatement(columns, remember)}
+    bind:open={statementFlow.columnsOpen}
+    detect={statementFlow.source.detect}
+    initial={statementFlow.source.columns}
+    reading={statementFlow.busy}
+    onApply={(columns, remember) => void statementFlow.read(columns, remember)}
   />
 {/if}
 
 {#if res.data && guid}
   <ReconcileCreateDialog
-    bind:line={createLine}
+    bind:line={statementFlow.createLine}
     accountGuid={guid}
     accountType={res.data.accountType}
     onCreated={statementTransactionCreated}
   />
 {/if}
 
-{#if drop.dragging && !createLine && !confirmFinishOpen && res.data}
+{#if drop.dragging && !statementFlow.createLine && !confirmFinishOpen && res.data}
   <div
     class="pointer-events-none fixed inset-4 z-40 flex items-center justify-center rounded-xl border-2 border-dashed border-primary/50 bg-background/80 backdrop-blur-sm"
   >

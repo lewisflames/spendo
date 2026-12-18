@@ -1,7 +1,6 @@
 <script lang="ts">
   import { tooltip } from '$lib/attachments/tooltip';
   import { tick, untrack } from 'svelte';
-  import { beforeNavigate, goto } from '$app/navigation';
   import { Input } from '$lib/components/ui/input';
   import { Button } from '$lib/components/ui/button';
   import * as Card from '$lib/components/ui/card';
@@ -12,79 +11,43 @@
   import { DatePicker } from '$lib/components/shared/date-picker';
   import PageHeader, { type Breadcrumb } from '$lib/components/layout/page-header.svelte';
   import OverflowMenu, { type OverflowAction } from '$lib/components/shared/overflow-menu.svelte';
+  import DiscardChangesDialog from '$lib/components/shared/discard-changes-dialog.svelte';
   import { toast } from '$lib/components/ui/sonner';
   import DescriptionCombobox from '$lib/features/transactions/description-combobox.svelte';
   import TransactionAttachments from '$lib/features/transactions/transaction-attachments.svelte';
   import UnreconcileConfirmDialog from '$lib/features/transactions/unreconcile-confirm-dialog.svelte';
   import DeleteTransactionDialog from '$lib/features/transactions/delete-transaction-dialog.svelte';
-  import DiscardChangesDialog from '$lib/features/transactions/discard-changes-dialog.svelte';
   import SimpleEntryFields from '$lib/features/transactions/simple-entry-fields.svelte';
+  import { SIMPLE_KINDS } from '$lib/features/transactions/simple-entry';
   import {
-    SIMPLE_KINDS,
-    fitsOtherSide,
-    readSimple,
-    simpleAccountOptions,
-    simpleDraftAmounts,
-    simpleErrors,
-    simpleOtherOptions,
-    type SimpleKind,
-    type SimpleView
-  } from '$lib/features/transactions/simple-entry';
-  import { isLockedSplit, unreconciledBySave } from '$lib/features/transactions/locked-splits';
+    createTransactionDraft,
+    type EntryMode,
+    type TransactionPrefill
+  } from '$lib/features/transactions/transaction-draft.svelte';
+  import { useEntryAssist } from '$lib/features/transactions/use-entry-assist.svelte';
   import TagInput from '$lib/features/tags/tag-input.svelte';
-  import { sameTags } from '$lib/features/tags/tag-utils';
-  import {
-    MAX_PAYEE_LEN,
-    normalizePayeeName,
-    payeeNameError,
-    payeeOptions
-  } from '$lib/features/payees/payee-utils';
-  import {
-    readLastAccounts,
-    readRecipes,
-    writeLastAccounts,
-    writeRecipes,
-    type TxRecipe
-  } from '$lib/features/transactions/entry-memory';
-  import {
-    SplitEditor,
-    autoFillIndex,
-    draftFromSplit,
-    isBalanced,
-    makeSplitDraft,
-    splitBalance,
-    splitErrors,
-    splitToInput,
-    type SplitDraft
-  } from '$lib/components/shared/split-editor';
+  import { MAX_PAYEE_LEN, payeeOptions } from '$lib/features/payees/payee-utils';
+  import { SplitEditor, autoFillIndex, splitErrorField } from '$lib/components/shared/split-editor';
   import {
     addAttachments,
     createTransaction,
     deleteTransaction,
     fetchAccounts,
-    fetchPayeeTemplate,
     fetchPayees,
     fetchTags,
     updateTransaction,
     type TransactionDetail,
-    type TxInput,
     type UndoEntry
   } from '$lib/tauri';
   import { errMsg } from '$lib/utils/error';
   import { modKeyLabel } from '$lib/utils/platform';
-  import { isIsoDate, today as sharedToday, todayStr } from '$lib/utils/date-utils.svelte';
   import { formatDate, plural } from '$lib/utils/format.svelte';
-  import { unitsToDecimal, type Units } from '$lib/utils/units';
   import { flattenAccountsForPicker } from '$lib/features/accounts/account-picker-utils';
-  import { unsavedChanges } from '$lib/stores/unsaved-changes.svelte';
-  import { appSettings } from '$lib/stores/settings.svelte';
+  import { dbSession } from '$lib/stores/db.svelte';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
+  import { useUnsavedGuard } from '$lib/hooks/use-unsaved-guard.svelte';
 
   const SPLIT_ID_PREFIX = 'tx-split';
-
-  /** Simple mode edits two splits through a type, an unsigned amount and two
-   * accounts; split mode is the full split editor. */
-  type EntryMode = 'simple' | 'split';
 
   let {
     mode = 'create',
@@ -104,19 +67,15 @@
     onCancel,
     onNavigateTo,
     onDuplicate,
-    startMode
+    startMode,
+    embedded = false
   }: {
     mode?: 'create' | 'edit';
     guid?: string | null;
     initial?: TransactionDetail | null;
     /** Create mode without `initial`: starting values and splits; a missing
      * date is today and a missing amount leaves that split blank. */
-    prefill?: {
-      postDate?: string;
-      description?: string;
-      payee?: string;
-      splits: { accountGuid: string; amount?: Units; memo?: string }[];
-    } | null;
+    prefill?: TransactionPrefill | null;
     title: string;
     headerDescription: string;
     breadcrumbs?: Breadcrumb[];
@@ -138,92 +97,87 @@
     /** `split` opens the split editor even when simple mode would fit (a
      * dividend's zero split is the point of the form). */
     startMode?: EntryMode;
+    /** Mounted inside a modal dialog: omits `<h1>`, global shortcuts and page unsaved guard. */
+    embedded?: boolean;
   } = $props();
-
-  let keySeq = $state(0);
-
-  function nextKey(): number {
-    keySeq += 1;
-    return keySeq;
-  }
-
-  // The edit page mounts this form only after the payload resolves, so the
-  // initial prop is captured once; {#key} remounts when the transaction changes.
-  const snapshot = untrack(() => {
-    if (!initial && prefill) {
-      const drafts = prefill.splits.map((s) => ({
-        ...makeSplitDraft(nextKey()),
-        accountGuid: s.accountGuid,
-        amount: s.amount === undefined ? '' : unitsToDecimal(s.amount),
-        memo: s.memo ?? ''
-      }));
-      while (drafts.length < 2) drafts.push(makeSplitDraft(nextKey()));
-      return {
-        postDate: prefill.postDate ?? todayStr(),
-        description: prefill.description ?? '',
-        num: '',
-        payee: prefill.payee ?? '',
-        tags: [] as string[],
-        splits: drafts
-      };
-    }
-    if (!initial) {
-      return {
-        postDate: todayStr(),
-        description: '',
-        num: '',
-        payee: '',
-        tags: [] as string[],
-        splits: [makeSplitDraft(nextKey()), makeSplitDraft(nextKey())]
-      };
-    }
-    // Only an edit updates the stored splits; a duplicate creates new ones.
-    const drafts = initial.splits.map((s) =>
-      draftFromSplit(mode === 'edit' ? s : { ...s, guid: undefined }, nextKey())
-    );
-    while (drafts.length < 2) drafts.push(makeSplitDraft(nextKey()));
-    return {
-      postDate: initial.postDate.slice(0, 10),
-      description: initial.description ?? '',
-      num: initial.num ?? '',
-      payee: initial.payee?.name ?? '',
-      tags: initial.tags.map((t) => t.name),
-      splits: drafts
-    };
-  });
-
-  let postDate = $state(snapshot.postDate);
-  let description = $state(snapshot.description);
-  let num = $state(snapshot.num);
-  let payee = $state(snapshot.payee);
-  let tags = $state<string[]>(snapshot.tags);
-  let splits = $state<SplitDraft[]>(snapshot.splits);
-  // A new blank transaction starts simple; anything else waits for the
-  // accounts, whose types decide whether its splits fit simple mode.
-  let entryMode = $state<EntryMode | null>(
-    untrack(() => {
-      if (startMode === 'split') return 'split';
-      if (!initial && !prefill) return 'simple';
-      const two = snapshot.splits.length === 2;
-      return two && snapshot.splits.every((s) => !s.showQuantity) ? null : 'split';
-    })
-  );
-  // Simple mode's reading of the two splits; the splits stay the record.
-  let simple = $state<SimpleView>({ kind: 'expense', accountIndex: 0, amount: '' });
-  // Files picked before the transaction exists; attached right after save.
-  let pendingAttachments = $state<string[]>([]);
-  // Dirty baseline moves after "Save & add another" resets the form.
-  let baseline = $state(snapshot);
 
   let saving = $state(false);
   let savingAndNew = $state(false);
   let deleting = $state(false);
   let deleteDialogOpen = $state(false);
   let confirmUnreconcileOpen = $state(false);
-  let discardDialogOpen = $state(false);
+  let formError = $state('');
+  let showErrors = $state(false);
+  let pendingSaveMode = $state<'save' | 'next'>('save');
+  let busy = $derived(saving || savingAndNew || deleting);
 
   // Tooltips show the key this platform actually presses, not a hardcoded Ctrl.
   const modKey = modKeyLabel();
+
+  const accountsRes = useAsyncData({
+    enabled: () => !!dbSession.value,
+    fetch: fetchAccounts,
+    label: 'We couldn’t load your accounts'
+  });
+
+  const tagsRes = useAsyncData({
+    enabled: () => !!dbSession.value,
+    fetch: fetchTags,
+    label: 'We couldn’t load your tags'
+  });
+  let knownTags = $derived((tagsRes.data ?? []).map((t) => t.name));
+
+  const payeesRes = useAsyncData({
+    enabled: () => !!dbSession.value,
+    fetch: fetchPayees,
+    label: 'We couldn’t load your payees'
+  });
+  let payeeSuggestions = $derived(payeeOptions(payeesRes.data ?? []));
+  let payeeGuidByName = $derived(
+    new Map((payeesRes.data ?? []).map((p) => [p.name.toLowerCase(), p.guid]))
+  );
+
+  let pickerOptions = $derived(
+    flattenAccountsForPicker(accountsRes.data?.trees, { hidePlaceholders: true })
+  );
+  let knownGuids = $derived(new Set(pickerOptions.map((o) => o.guid)));
+  let optionByGuid = $derived(new Map(pickerOptions.map((o) => [o.guid, o])));
+  let labelByGuid = $derived(new Map(pickerOptions.map((o) => [o.guid, o.display])));
+
+  const init = untrack(() => ({ mode, initial, prefill, startMode }));
+
+  const draft = createTransactionDraft({
+    ...init,
+    getPickerOptions: () => pickerOptions,
+    getOptionByGuid: () => optionByGuid,
+    getKnownGuids: () => knownGuids,
+    accountsLoaded: () => !!accountsRes.data,
+    accountsError: () => accountsRes.error,
+    isBusy: () => busy
+  });
+
+  const assist = useEntryAssist({
+    mode: init.mode,
+    initial: init.initial,
+    prefill: init.prefill,
+    draft,
+    accountsLoaded: () => !!accountsRes.data,
+    getKnownGuids: () => knownGuids,
+    getLabelByGuid: () => labelByGuid,
+    getPayeeGuidByName: () => payeeGuidByName
+  });
+
+  const guard = useUnsavedGuard({
+    mode: 'discard',
+    dirty: () => draft.dirty,
+    busy: () => busy,
+    enabled: () => !embedded
+  });
+
+  // Show inline split errors live once the user has edited a split (typing a
+  // description alone doesn't count) or tried to save; the save buttons stay
+  // honestly disabled until the form can actually save.
+  let effectiveShowErrors = $derived(showErrors || draft.splitsDirty);
 
   // Edit-only secondary actions live in the header’s overflow menu.
   let moreActions = $derived.by((): OverflowAction[] => {
@@ -258,414 +212,6 @@
     saveLabel ?? (mode === 'edit' ? 'Save changes' : 'Create transaction')
   );
   let saveHint = $derived(`${primaryLabel} (${modKey}+S)`);
-  let formError = $state('');
-  let showErrors = $state(false);
-  let didPrefillAccounts = $state(false);
-  let recipes = $state<TxRecipe[]>(untrack(() => readRecipes()));
-  let pendingSaveMode = $state<'save' | 'next'>('save');
-  // Set while a successful save/delete/discard navigates, so the
-  // beforeNavigate guard doesn’t ask a second time.
-  let suppressGuard = false;
-  // Pending answer while the discard dialog is open.
-  let discardResolve: ((leave: boolean) => void) | null = null;
-  let busy = $derived(saving || savingAndNew || deleting);
-
-  const accountsRes = useAsyncData({
-    enabled: () => true,
-    fetch: fetchAccounts,
-    label: 'We couldn’t load your accounts'
-  });
-
-  const tagsRes = useAsyncData({
-    enabled: () => true,
-    fetch: fetchTags,
-    label: 'We couldn’t load your tags'
-  });
-  let knownTags = $derived((tagsRes.data ?? []).map((t) => t.name));
-
-  const payeesRes = useAsyncData({
-    enabled: () => true,
-    fetch: fetchPayees,
-    label: 'We couldn’t load your payees'
-  });
-  let payeeSuggestions = $derived(payeeOptions(payeesRes.data ?? []));
-  let payeeGuidByName = $derived(
-    new Map((payeesRes.data ?? []).map((p) => [p.name.toLowerCase(), p.guid]))
-  );
-  let payeeError = $derived(payeeNameError(normalizePayeeName(payee)));
-
-  let pickerOptions = $derived(
-    flattenAccountsForPicker(accountsRes.data?.trees, { hidePlaceholders: true })
-  );
-  let knownGuids = $derived(new Set(pickerOptions.map((o) => o.guid)));
-  let optionByGuid = $derived(new Map(pickerOptions.map((o) => [o.guid, o])));
-  const lookup = (g: string) => optionByGuid.get(g);
-  let labelByGuid = $derived(new Map(pickerOptions.map((o) => [o.guid, o.display])));
-  let descriptionOptions = $derived(
-    recipes.map((r) => ({
-      description: r.description,
-      hint: r.splits
-        .map((s) => labelByGuid.get(s.accountGuid))
-        .filter((name): name is string => !!name)
-        .slice(0, 3)
-        .join(' → ')
-    }))
-  );
-
-  // Batch entry: prefill blank splits with the accounts used last time.
-  $effect(() => {
-    if (mode !== 'create' || initial || didPrefillAccounts || !accountsRes.data) return;
-    const pristine = splits.every((s) => !s.accountGuid && !s.amount.trim());
-    if (!pristine) {
-      didPrefillAccounts = true;
-      return;
-    }
-    const last = untrack(() => readLastAccounts()).filter((g) => knownGuids.has(g));
-    if (last.length > 0) {
-      if (entryMode === 'simple') {
-        // Only a remembered pair simple mode can show; otherwise stay blank.
-        const candidate = splits.map((s, i) => ({ ...s, accountGuid: last[i] ?? '' }));
-        const view = readSimple(candidate, lookup);
-        if (view) {
-          splits = candidate;
-          simple = view;
-        }
-      } else {
-        for (let i = 0; i < splits.length && i < last.length; i += 1) {
-          splits[i].accountGuid = last[i];
-        }
-      }
-      baseline = {
-        postDate,
-        description,
-        num,
-        payee,
-        tags: [...tags],
-        splits: splits.map((s) => ({ ...s }))
-      };
-    }
-    didPrefillAccounts = true;
-  });
-
-  // Edits, duplicates and prefills open simple when their splits fit, once
-  // the account types are known. Nothing is written, so the form stays clean.
-  $effect(() => {
-    if (entryMode !== null) return;
-    if (accountsRes.data) {
-      const view = readSimple(
-        untrack(() => splits),
-        lookup
-      );
-      if (view) simple = view;
-      entryMode = view ? 'simple' : 'split';
-    } else if (accountsRes.error) {
-      entryMode = 'split';
-    }
-  });
-
-  /** Write simple mode's amount to both splits, signed by its type. */
-  function writeSimpleAmounts() {
-    const amounts = simpleDraftAmounts(simple);
-    splits[simple.accountIndex].amount = amounts.account;
-    splits[1 - simple.accountIndex].amount = amounts.other;
-  }
-
-  let simpleAccountGuid = $derived(
-    entryMode === 'simple' ? (splits[simple.accountIndex]?.accountGuid ?? '') : ''
-  );
-  let simpleOtherGuid = $derived(
-    entryMode === 'simple' ? (splits[1 - simple.accountIndex]?.accountGuid ?? '') : ''
-  );
-
-  function setSimpleAmount(value: string) {
-    simple.amount = value;
-    writeSimpleAmounts();
-  }
-
-  /** A new type re-signs the amount and drops a category it can't take. On
-   * a new transaction still as the form set it (the last-used accounts),
-   * that isn't an edit: the baseline follows, so a payee can still fill it. */
-  function setSimpleKind(kind: SimpleKind) {
-    const formSet =
-      mode === 'create' && !initial && !prefill && sameSplits(splits, baseline.splits);
-    simple.kind = kind;
-    const other = splits[1 - simple.accountIndex];
-    if (other.accountGuid && !fitsOtherSide(kind, lookup(other.accountGuid))) {
-      other.accountGuid = '';
-    }
-    writeSimpleAmounts();
-    if (formSet) baseline = { ...baseline, splits: splits.map((s) => ({ ...s })) };
-  }
-
-  // The type switch: a type returns to simple mode while the splits fit it.
-  let simpleFits = $derived(
-    entryMode === 'simple' ||
-      (entryMode === 'split' && !!accountsRes.data && readSimple(splits, lookup) !== null)
-  );
-  let entryTab = $derived(entryMode === 'split' ? 'split' : entryMode ? simple.kind : '');
-
-  function selectEntry(value: string) {
-    if (value === 'split') {
-      entryMode = 'split';
-      return;
-    }
-    const kind = SIMPLE_KINDS.find((k) => k.value === value)?.value;
-    if (!kind) return;
-    if (entryMode !== 'simple') {
-      const view = readSimple(splits, lookup);
-      if (!view) return;
-      simple = view;
-      entryMode = 'simple';
-    }
-    if (kind !== simple.kind) setSimpleKind(kind);
-    else writeSimpleAmounts();
-  }
-
-  /** Splits replaced from outside (a payee or a remembered description): simple
-   * mode reads them when they fit, else the split editor shows them all. */
-  function adoptSplits(next: SplitDraft[]) {
-    splits = next;
-    if (entryMode !== 'simple') return;
-    const view = readSimple(next, lookup);
-    if (view) {
-      simple = view;
-      writeSimpleAmounts();
-    } else {
-      entryMode = 'split';
-    }
-  }
-
-  let simpleAccount = $derived(lookup(simpleAccountGuid));
-  let simpleAccountChoices = $derived(simpleAccountOptions(pickerOptions));
-  let simpleOtherChoices = $derived(simpleOtherOptions(pickerOptions, simple.kind, simpleAccount));
-  let simpleCommodity = $derived(
-    simpleAccount?.commodity ?? lookup(simpleOtherGuid)?.commodity ?? null
-  );
-  let simpleIssues = $derived(
-    entryMode === 'simple' ? simpleErrors(simple, simpleAccountGuid, simpleOtherGuid, lookup) : null
-  );
-
-  interface FormView {
-    splits: SplitDraft[];
-    mode: EntryMode | null;
-    simple: SimpleView;
-  }
-
-  /** Splits filled from a picked payee's last transaction, and what they
-   * replaced so Clear can put it back. */
-  let payeeFill = $state<{ date: string; before: FormView; filled: SplitDraft[] } | null>(null);
-  // Bumped per pick, so a slow answer for an earlier payee is dropped.
-  let payeeFillSeq = 0;
-
-  function sameSplits(a: SplitDraft[], b: SplitDraft[]): boolean {
-    return (
-      a.length === b.length &&
-      a.every(
-        (s, i) =>
-          s.accountGuid === b[i].accountGuid &&
-          s.amount === b[i].amount &&
-          s.quantity === b[i].quantity &&
-          s.showQuantity === b[i].showQuantity &&
-          s.memo === b[i].memo
-      )
-    );
-  }
-
-  // The note (and Clear) stays only while the filled splits are unedited.
-  let payeeFillActive = $derived(payeeFill !== null && sameSplits(splits, payeeFill.filled));
-
-  /** Payee picked on a new transaction: copy the splits of its latest
-   * transaction while the splits are still as the form set them (blank, the
-   * last-used accounts or an earlier payee's fill). Typed values always win. */
-  async function fillFromPayee(name: string) {
-    if (mode !== 'create' || initial || prefill || !appSettings.value.fillFromPayee) return;
-    const payeeGuid = payeeGuidByName.get(name.toLowerCase());
-    if (!payeeGuid) return;
-    const replaceable = () => payeeFillActive || sameSplits(splits, baseline.splits);
-    if (!replaceable()) return;
-    payeeFillSeq += 1;
-    const seq = payeeFillSeq;
-    let template;
-    try {
-      template = await fetchPayeeTemplate(payeeGuid);
-    } catch {
-      // Only a shortcut: the form works the same without it.
-      return;
-    }
-    if (seq !== payeeFillSeq || !template || payee !== name || !replaceable()) return;
-    if (template.splits.length < 2 || template.splits.some((s) => !knownGuids.has(s.accountGuid)))
-      return;
-    const before =
-      payeeFill && payeeFillActive
-        ? payeeFill.before
-        : { splits: splits.map((s) => ({ ...s })), mode: entryMode, simple: { ...simple } };
-    adoptSplits(template.splits.map((s) => draftFromSplit(s, nextKey())));
-    payeeFill = { date: template.postDate, before, filled: splits.map((s) => ({ ...s })) };
-  }
-
-  function clearPayeeFill() {
-    if (!payeeFill) return;
-    const { before } = payeeFill;
-    splits = before.splits.map((s) => ({ ...s, key: nextKey() }));
-    entryMode = before.mode;
-    simple = { ...before.simple };
-    payeeFill = null;
-  }
-
-  // Shared local date; the guard re-evaluates after midnight (same comparison
-  // as `isFutureDate`, but against the reactive clock).
-  let today = $derived(sharedToday.value);
-  // Imported future-dated rows are editable only by moving them into range.
-  let futureDate = $derived(mode === 'edit' && isIsoDate(postDate) && postDate > today);
-  let dateError = $derived.by(() => {
-    if (!postDate) return 'Pick a date for this transaction';
-    if (!isIsoDate(postDate)) return 'Pick a valid date';
-    if (postDate > today)
-      return 'This date is in the future. Balances only include today or earlier';
-    return '';
-  });
-
-  let errors = $derived(splitErrors(splits));
-  let balance = $derived(splitBalance(splits));
-  let balanced = $derived(isBalanced(balance));
-
-  // Deleting a cleared or reconciled transaction needs the user's confirmation.
-  let lockedSplitCount = $derived(initial?.splits.filter(isLockedSplit).length ?? 0);
-  let hasLockedSplits = $derived(lockedSplitCount > 0);
-  // Saving keeps every split whose account and amounts stay, so only removing
-  // or changing a cleared or reconciled one asks first.
-  let unreconcileCount = $derived(
-    mode === 'edit' && initial
-      ? unreconciledBySave(initial.splits, splits.map(splitToInput)).length
-      : 0
-  );
-
-  // Receipts are deleted permanently with their transaction.
-  let attachmentCount = $derived(initial?.attachmentCount ?? 0);
-
-  let splitsDirty = $derived.by(() => {
-    if (splits.length !== baseline.splits.length) return true;
-    return splits.some((s, i) => {
-      const b = baseline.splits[i];
-      return (
-        s.accountGuid !== b.accountGuid ||
-        s.amount !== b.amount ||
-        s.quantity !== b.quantity ||
-        s.showQuantity !== b.showQuantity ||
-        s.memo !== b.memo
-      );
-    });
-  });
-
-  let dirty = $derived(
-    pendingAttachments.length > 0 ||
-      postDate !== baseline.postDate ||
-      description !== baseline.description ||
-      num !== baseline.num ||
-      payee !== baseline.payee ||
-      !sameTags(tags, baseline.tags) ||
-      splitsDirty
-  );
-
-  // Show inline split errors live once the user has edited a split (typing a
-  // description alone doesn't count) or tried to save; the save buttons stay
-  // honestly disabled until the form can actually save.
-  let effectiveShowErrors = $derived(showErrors || splitsDirty);
-
-  let issues = $derived.by(() => {
-    const list: string[] = [];
-    if (dateError) list.push(dateError);
-    if (payeeError) list.push(payeeError);
-    if (simpleIssues) {
-      for (const e of [simpleIssues.amount, simpleIssues.account, simpleIssues.other]) {
-        if (e) list.push(e);
-      }
-      return list;
-    }
-    if (splits.length < 2) list.push('Add at least two splits so both sides balance');
-    for (const e of errors) {
-      if (e) {
-        list.push(e);
-        if (list.length >= 4) break;
-      }
-    }
-    if (list.length === 0 && balance !== null && !balanced) {
-      list.push('Splits need to net to zero. Debits should equal credits');
-    }
-    return list;
-  });
-
-  let canSave = $derived(
-    !saving &&
-      !savingAndNew &&
-      !deleting &&
-      !dateError &&
-      !payeeError &&
-      entryMode !== null &&
-      !(simpleIssues && (simpleIssues.amount || simpleIssues.account || simpleIssues.other)) &&
-      splits.length >= 2 &&
-      errors.every((e) => !e) &&
-      balanced
-  );
-
-  function rememberForNextTime(usedSplits: SplitDraft[], desc: string) {
-    const valid = usedSplits.map((s) => s.accountGuid).filter((g) => knownGuids.has(g));
-    if (valid.length > 0) writeLastAccounts(valid);
-    const trimmed = desc.trim();
-    if (!trimmed) return;
-    const payeeName = normalizePayeeName(payee);
-    const recipe: TxRecipe = {
-      description: trimmed,
-      ...(payeeName ? { payee: payeeName } : {}),
-      splits: usedSplits.map((s) => ({
-        accountGuid: s.accountGuid,
-        amount: s.amount,
-        quantity: s.quantity,
-        showQuantity: s.showQuantity,
-        memo: s.memo
-      }))
-    };
-    const next = [recipe, ...recipes.filter((r) => r.description !== trimmed)];
-    recipes = next;
-    writeRecipes(next);
-  }
-
-  /** Description picked a remembered transaction: restore its payee (unless
-   * one is typed) and its splits while no values have been typed, so
-   * recurring entries take one click. Prefilled accounts don’t block it — an
-   * explicit pick beats the last-used guess. */
-  function applyRecipe(desc: string) {
-    const recipe = recipes.find((r) => r.description === desc);
-    if (!recipe) return;
-    if (!payee.trim() && typeof recipe.payee === 'string') payee = recipe.payee;
-    const untouched = splits.every((s) => !s.amount.trim() && !s.quantity.trim() && !s.memo.trim());
-    if (!untouched) return;
-    const restored: SplitDraft[] = [];
-    for (const s of recipe.splits) {
-      if (typeof s.accountGuid !== 'string' || !knownGuids.has(s.accountGuid)) continue;
-      restored.push({
-        key: nextKey(),
-        accountGuid: s.accountGuid,
-        amount: typeof s.amount === 'string' ? s.amount : '',
-        quantity: typeof s.quantity === 'string' ? s.quantity : '',
-        showQuantity: s.showQuantity === true,
-        memo: typeof s.memo === 'string' ? s.memo : ''
-      });
-    }
-    if (restored.length >= 2) adoptSplits(restored);
-  }
-
-  function buildInput(): TxInput {
-    return {
-      postDate,
-      description: description.trim() ? description.trim() : null,
-      num: num.trim() ? num.trim() : null,
-      // Always sent: a blank name clears the payee.
-      payee: normalizePayeeName(payee),
-      tags,
-      splits: splits.map(splitToInput)
-    };
-  }
 
   /**
    * Attach files the user picked before the transaction existed. Paths clear
@@ -673,9 +219,9 @@
    * transaction is already saved, so the files can be added from its page.
    */
   async function attachPending(txGuid: string) {
-    if (pendingAttachments.length === 0) return;
-    const paths = pendingAttachments;
-    pendingAttachments = [];
+    if (draft.pendingAttachments.length === 0) return;
+    const paths = draft.pendingAttachments;
+    draft.pendingAttachments = [];
     try {
       await addAttachments({ txGuid, paths });
     } catch (e: unknown) {
@@ -701,35 +247,33 @@
    * always points at something actionable. */
   function focusFirstIssue() {
     void tick().then(() => {
-      if (dateError) {
+      if (draft.dateError) {
         document.getElementById('tx-date')?.focus();
         return;
       }
-      if (payeeError) {
+      if (draft.payeeError) {
         document.getElementById('tx-payee')?.focus();
         return;
       }
-      if (simpleIssues) {
-        const field = simpleIssues.amount
+      if (draft.simpleIssues) {
+        const field = draft.simpleIssues.amount
           ? 'tx-amount'
-          : simpleIssues.account
+          : draft.simpleIssues.account
             ? 'tx-account'
             : 'tx-other';
         document.getElementById(field)?.focus();
         return;
       }
-      const badRow = errors.findIndex((e) => !!e);
+      const badRow = draft.errors.findIndex((e) => !!e);
       if (badRow >= 0) {
-        const row = splits[badRow];
-        const id = row.accountGuid
-          ? `${SPLIT_ID_PREFIX}-${row.key}-amount`
-          : `${SPLIT_ID_PREFIX}-${row.key}-account`;
-        document.getElementById(id)?.focus();
+        const row = draft.splits[badRow];
+        const field = splitErrorField(row) ?? 'amount';
+        document.getElementById(`${SPLIT_ID_PREFIX}-${row.key}-${field}`)?.focus();
         return;
       }
-      if (!balanced) {
-        const index = autoFillIndex(splits);
-        const key = index >= 0 ? splits[index].key : splits[0]?.key;
+      if (!draft.balanced) {
+        const index = autoFillIndex(draft.splits);
+        const key = index >= 0 ? draft.splits[index].key : draft.splits[0]?.key;
         if (key !== undefined) {
           document.getElementById(`${SPLIT_ID_PREFIX}-${key}-amount`)?.focus();
         }
@@ -737,62 +281,18 @@
     });
   }
 
-  function askDiscard(): Promise<boolean> {
-    if (!dirty) return Promise.resolve(true);
-    discardDialogOpen = true;
-    return new Promise((resolve) => {
-      discardResolve = resolve;
-    });
-  }
-
-  function resolveDiscard(leave: boolean) {
-    const resolve = discardResolve;
-    discardResolve = null;
-    discardDialogOpen = false;
-    resolve?.(leave);
-  }
-
-  // Register with the shared guard so book switches can ask before dropping
-  // edits, not just the Cancel button.
-  $effect(() => {
-    unsavedChanges.value.dirty = dirty;
-    unsavedChanges.value.waived = false;
-    unsavedChanges.value.confirmLeave = askDiscard;
-    return () => {
-      unsavedChanges.value.dirty = false;
-      unsavedChanges.value.waived = false;
-      unsavedChanges.value.confirmLeave = null;
-    };
-  });
-
-  // Sidebar links, the palette and browser back all route through here.
-  beforeNavigate((navigation) => {
-    if (suppressGuard || unsavedChanges.value.waived || !dirty) return;
-    navigation.cancel();
-    const target = navigation.to?.url ?? null;
-    void askDiscard().then((leave) => {
-      if (!leave || !target) return;
-      suppressGuard = true;
-      // `target` is the resolved URL of the canceled navigation.
-      // eslint-disable-next-line svelte/no-navigation-without-resolve
-      void goto(target).finally(() => {
-        suppressGuard = false;
-      });
-    });
-  });
-
   async function handleSave() {
     if (busy) return;
     // The button stays clickable so this click can reveal why it can’t save
     // yet, and jump to the first thing that needs attention.
-    if (!canSave) {
+    if (!draft.canSave) {
       showErrors = true;
       focusFirstIssue();
       return;
     }
     // Changed cleared or reconciled splits go back to 'n'; confirm that
     // consequence before writing anything.
-    if (unreconcileCount > 0) {
+    if (draft.unreconcileCount > 0) {
       pendingSaveMode = 'save';
       confirmUnreconcileOpen = true;
       return;
@@ -802,12 +302,12 @@
 
   async function handleSaveAndNext() {
     if (mode !== 'edit' || !nextGuid || !onSavedAndNext || busy) return;
-    if (!canSave) {
+    if (!draft.canSave) {
       showErrors = true;
       focusFirstIssue();
       return;
     }
-    if (unreconcileCount > 0) {
+    if (draft.unreconcileCount > 0) {
       pendingSaveMode = 'next';
       confirmUnreconcileOpen = true;
       return;
@@ -820,18 +320,18 @@
     saving = true;
     formError = '';
     try {
-      const input = { ...buildInput(), unreconcile };
+      const input = { ...draft.buildInput(), unreconcile };
       if (mode === 'edit' && guid) {
         const undo = await updateTransaction(guid, input);
-        rememberForNextTime(splits, description);
-        suppressGuard = true;
+        assist.rememberForNextTime(draft.splits, draft.description, draft.payee);
+        guard.bypass();
         if (saveMode === 'next' && nextGuid && onSavedAndNext) onSavedAndNext(nextGuid, undo);
         else onSaved?.(guid, undo);
       } else {
         const newGuid = await createTransaction(input);
-        rememberForNextTime(splits, description);
+        assist.rememberForNextTime(draft.splits, draft.description, draft.payee);
         await attachPending(newGuid);
-        suppressGuard = true;
+        guard.bypass();
         onSaved?.(newGuid);
       }
     } catch (e: unknown) {
@@ -844,7 +344,7 @@
 
   async function handleSaveAndNew() {
     if (mode !== 'create' || busy) return;
-    if (!canSave) {
+    if (!draft.canSave) {
       showErrors = true;
       focusFirstIssue();
       return;
@@ -852,31 +352,12 @@
     savingAndNew = true;
     formError = '';
     try {
-      const newGuid = await createTransaction(buildInput());
-      rememberForNextTime(splits, description);
+      const newGuid = await createTransaction(draft.buildInput());
+      assist.rememberForNextTime(draft.splits, draft.description, draft.payee);
       await attachPending(newGuid);
       onSavedAndNew?.(newGuid);
-      // Keep the date, accounts and tags for fast batch entry (a trip's
-      // expenses share a tag); clear the rest.
-      description = '';
-      num = '';
-      payee = '';
-      payeeFill = null;
-      simple.amount = '';
-      splits = splits.map((s) => ({
-        ...makeSplitDraft(nextKey()),
-        accountGuid: knownGuids.has(s.accountGuid) ? s.accountGuid : '',
-        showQuantity: s.showQuantity
-      }));
-      while (splits.length < 2) splits.push(makeSplitDraft(nextKey()));
-      baseline = {
-        postDate,
-        description,
-        num,
-        payee,
-        tags: [...tags],
-        splits: splits.map((s) => ({ ...s }))
-      };
+      assist.resetPayeeFill();
+      draft.resetForAnother();
       showErrors = false;
       focusPayee();
     } catch (e: unknown) {
@@ -887,11 +368,12 @@
     }
   }
 
-  function requestCancel() {
-    if (busy) return;
-    void askDiscard().then((leave) => {
+  /** Ask before discarding dirty edits (also called by embedded modal Escape). */
+  export function requestCancel() {
+    if (busy || deleteDialogOpen || confirmUnreconcileOpen) return;
+    void guard.confirmLeave().then((leave) => {
       if (!leave) return;
-      suppressGuard = true;
+      guard.bypass();
       onCancel();
     });
   }
@@ -901,9 +383,9 @@
     deleting = true;
     formError = '';
     try {
-      const undo = await deleteTransaction(guid, hasLockedSplits);
+      const undo = await deleteTransaction(guid, draft.hasLockedSplits);
       deleteDialogOpen = false;
-      suppressGuard = true;
+      guard.bypass();
       onDeleted?.(undo);
     } catch (e: unknown) {
       formError = errMsg(e, 'We couldn’t delete this transaction');
@@ -914,13 +396,12 @@
     }
   }
 
-  function handleKeydown(e: KeyboardEvent) {
+  function runSaveShortcut(e: KeyboardEvent) {
     const mod = e.ctrlKey || e.metaKey;
     if (!mod || e.key.toLowerCase() !== 's') return;
     // Don’t hijack the browser save dialog when a native dialog has focus,
     // and never save behind the delete/unreconcile/discard confirmations.
-    if (e.defaultPrevented || deleteDialogOpen || confirmUnreconcileOpen || discardDialogOpen)
-      return;
+    if (e.defaultPrevented || deleteDialogOpen || confirmUnreconcileOpen || guard.open) return;
     e.preventDefault();
     if (e.shiftKey && mode === 'edit' && nextGuid && onSavedAndNext) {
       void handleSaveAndNext();
@@ -930,57 +411,85 @@
       void handleSave();
     }
   }
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (embedded) return;
+    if (document.querySelector('[role="dialog"]')) return;
+    runSaveShortcut(e);
+  }
+
+  function handleEmbeddedKeydown(e: KeyboardEvent) {
+    if (!embedded) return;
+    runSaveShortcut(e);
+  }
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window onkeydown={handleWindowKeydown} />
 
-<div class="page-stack w-full">
-  <PageHeader {title} description={headerDescription} {breadcrumbs}>
-    <Button type="button" variant="outline" onclick={requestCancel} disabled={busy}>Cancel</Button>
-    {#if mode === 'create' && onSavedAndNew}
-      <Button
-        type="button"
-        variant="outline"
-        onclick={() => void handleSaveAndNew()}
-        disabled={busy}
-        {@attach tooltip(`Save & add another (${modKey}+Shift+S)`)}
-      >
-        {savingAndNew ? 'Saving…' : 'Save & add another'}
-      </Button>
-    {/if}
-    {#if mode === 'edit' && nextGuid && onSavedAndNext}
-      <Button
-        type="button"
-        variant="outline"
-        onclick={() => void handleSaveAndNext()}
-        disabled={busy}
-        {@attach tooltip(`Save & next (${modKey}+Shift+S)`)}
-      >
-        Save & next
-      </Button>
-    {/if}
+{#snippet headerActions()}
+  <Button type="button" variant="outline" onclick={requestCancel} disabled={busy}>Cancel</Button>
+  {#if mode === 'create' && onSavedAndNew}
     <Button
       type="button"
-      onclick={() => void handleSave()}
+      variant="outline"
+      onclick={() => void handleSaveAndNew()}
       disabled={busy}
-      {@attach tooltip(canSave ? saveHint : 'Check the highlighted fields')}
+      {@attach tooltip(`Save & add another (${modKey}+Shift+S)`)}
     >
-      {saving ? 'Saving…' : primaryLabel}
+      {savingAndNew ? 'Saving…' : 'Save & add another'}
     </Button>
-    <OverflowMenu actions={moreActions} />
-  </PageHeader>
+  {/if}
+  {#if mode === 'edit' && nextGuid && onSavedAndNext}
+    <Button
+      type="button"
+      variant="outline"
+      onclick={() => void handleSaveAndNext()}
+      disabled={busy}
+      {@attach tooltip(`Save & next (${modKey}+Shift+S)`)}
+    >
+      Save & next
+    </Button>
+  {/if}
+  <Button
+    type="button"
+    onclick={() => void handleSave()}
+    disabled={busy}
+    {@attach tooltip(draft.canSave ? saveHint : 'Check the highlighted fields')}
+  >
+    {saving ? 'Saving…' : primaryLabel}
+  </Button>
+  <OverflowMenu actions={moreActions} />
+{/snippet}
 
-  {#if futureDate}
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="page-stack w-full" onkeydown={handleEmbeddedKeydown}>
+  {#if embedded}
+    <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+      <div class="flex min-w-0 shrink grow basis-64 flex-col gap-1">
+        <h2 class="text-lg font-semibold tracking-tight break-words">{title}</h2>
+        <p class="text-sm text-muted-foreground">{headerDescription}</p>
+      </div>
+      <div class="ml-auto flex shrink-0 flex-wrap items-center gap-2">
+        {@render headerActions()}
+      </div>
+    </div>
+  {:else}
+    <PageHeader {title} description={headerDescription} {breadcrumbs}>
+      {@render headerActions()}
+    </PageHeader>
+  {/if}
+
+  {#if draft.futureDate}
     <p
       role="note"
       class="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-foreground"
     >
-      This transaction is dated {formatDate(postDate)}, in the future. It stays out of balances,
-      budgets and net worth.
+      This transaction is dated {formatDate(draft.postDate)}, in the future. It stays out of
+      balances, budgets and net worth.
       <button
         type="button"
         class="font-medium underline underline-offset-2"
-        onclick={() => (postDate = today)}
+        onclick={() => (draft.postDate = draft.today)}
       >
         Move it to today
       </button>
@@ -989,15 +498,15 @@
   {/if}
 
   <div class="flex flex-col gap-1.5">
-    <Tabs.Root bind:value={() => entryTab, selectEntry}>
+    <Tabs.Root bind:value={() => draft.entryTab, draft.selectEntry}>
       <Tabs.List aria-label="Transaction type">
         {#each SIMPLE_KINDS as k (k.value)}
-          <Tabs.Trigger value={k.value} disabled={!simpleFits}>{k.label}</Tabs.Trigger>
+          <Tabs.Trigger value={k.value} disabled={!draft.simpleFits}>{k.label}</Tabs.Trigger>
         {/each}
-        <Tabs.Trigger value="split" disabled={entryMode === null}>Split</Tabs.Trigger>
+        <Tabs.Trigger value="split" disabled={draft.entryMode === null}>Split</Tabs.Trigger>
       </Tabs.List>
     </Tabs.Root>
-    {#if entryMode === 'split' && !simpleFits && accountsRes.data}
+    {#if draft.entryMode === 'split' && !draft.simpleFits && accountsRes.data}
       <p class="text-xs text-muted-foreground">
         Expense, Income and Transfer take two splits in one currency, without share counts
       </p>
@@ -1016,24 +525,24 @@
           <label for="tx-payee" class="text-sm font-medium">Payee</label>
           <DescriptionCombobox
             id="tx-payee"
-            bind:value={payee}
+            bind:value={draft.payee}
             options={payeeSuggestions}
-            onPick={(name) => void fillFromPayee(name)}
+            onPick={(name) => void assist.fillFromPayee(name)}
             placeholder="A shop, a person, an employer"
             maxlength={MAX_PAYEE_LEN + 20}
             autofocus
           />
-          {#if payeeError}
-            <p role="alert" class="text-xs text-destructive">{payeeError}</p>
-          {:else if payeeFill && payeeFillActive}
+          {#if draft.payeeError}
+            <p role="alert" class="text-xs text-destructive">{draft.payeeError}</p>
+          {:else if assist.payeeFill && assist.payeeFillActive}
             <p role="status" class="text-xs text-muted-foreground">
-              {entryMode === 'simple' ? 'Filled' : 'Splits filled'} from {formatDate(
-                payeeFill.date
+              {draft.entryMode === 'simple' ? 'Filled' : 'Splits filled'} from {formatDate(
+                assist.payeeFill.date
               )} ·
               <button
                 type="button"
                 class="font-medium text-foreground underline underline-offset-2"
-                onclick={clearPayeeFill}
+                onclick={assist.clearPayeeFill}
               >
                 Clear
               </button>
@@ -1044,40 +553,36 @@
           <label for="tx-date" class="text-sm font-medium">Date</label>
           <DatePicker
             id="tx-date"
-            bind:value={postDate}
+            bind:value={draft.postDate}
             placeholder="Pick a date"
-            invalid={!!dateError}
-            max={today}
-            describedBy={dateError ? 'tx-date-error' : undefined}
+            invalid={!!draft.dateError}
+            max={draft.today}
+            describedBy={draft.dateError ? 'tx-date-error' : undefined}
           />
-          {#if dateError}
+          {#if draft.dateError}
             <p id="tx-date-error" role="alert" class="text-xs text-destructive">
-              {dateError}
+              {draft.dateError}
             </p>
           {/if}
         </div>
       </div>
-      {#if entryMode === 'simple'}
+      {#if draft.entryMode === 'simple'}
         <SimpleEntryFields
-          kind={simple.kind}
-          bind:amount={() => simple.amount, setSimpleAmount}
-          bind:accountGuid={
-            () => simpleAccountGuid, (g) => (splits[simple.accountIndex].accountGuid = g)
-          }
-          bind:otherGuid={
-            () => simpleOtherGuid, (g) => (splits[1 - simple.accountIndex].accountGuid = g)
-          }
-          accountOptions={simpleAccountChoices}
-          otherOptions={simpleOtherChoices}
-          commodity={simpleCommodity}
+          kind={draft.simple.kind}
+          bind:amount={() => draft.simple.amount, draft.setSimpleAmount}
+          bind:accountGuid={() => draft.simpleAccountGuid, draft.setSimpleAccountGuid}
+          bind:otherGuid={() => draft.simpleOtherGuid, draft.setSimpleOtherGuid}
+          accountOptions={draft.simpleAccountChoices}
+          otherOptions={draft.simpleOtherChoices}
+          commodity={draft.simpleCommodity}
           loading={accountsRes.loading && !accountsRes.data}
-          errors={simpleIssues ?? { amount: '', account: '', other: '' }}
+          errors={draft.simpleIssues ?? { amount: '', account: '', other: '' }}
           {showErrors}
         />
         {#if accountsRes.error && !accountsRes.data}
           <p role="alert" class="text-xs text-destructive">{accountsRes.error}</p>
         {/if}
-      {:else if entryMode === null}
+      {:else if draft.entryMode === null}
         <Skeleton class="h-16 w-full" />
       {/if}
       <div class="grid grid-cols-1 gap-4 @xl:grid-cols-[minmax(0,1fr)_11rem]">
@@ -1085,9 +590,9 @@
           <label for="tx-desc" class="text-sm font-medium">Description</label>
           <DescriptionCombobox
             id="tx-desc"
-            bind:value={description}
-            options={descriptionOptions}
-            onPick={applyRecipe}
+            bind:value={draft.description}
+            options={assist.descriptionOptions}
+            onPick={assist.applyRecipe}
             placeholder="What was this for?"
             maxlength={500}
           />
@@ -1096,7 +601,7 @@
           <label for="tx-num" class="text-sm font-medium">Number</label>
           <Input
             id="tx-num"
-            bind:value={num}
+            bind:value={draft.num}
             placeholder="Optional"
             maxlength={100}
             {@attach tooltip('A check or reference number')}
@@ -1107,7 +612,7 @@
         <label for="tx-tags" class="text-sm font-medium">Tags</label>
         <TagInput
           id="tx-tags"
-          bind:value={tags}
+          bind:value={draft.tags}
           known={knownTags}
           placeholder="A trip, a project… Enter or comma adds one"
         />
@@ -1115,26 +620,26 @@
     </Card.Content>
   </Card.Root>
 
-  {#if entryMode === 'split'}
+  {#if draft.entryMode === 'split'}
     <SplitEditor
-      bind:splits
+      bind:splits={draft.splits}
       options={pickerOptions}
       loading={accountsRes.loading}
       loadError={accountsRes.error ?? ''}
       showErrors={effectiveShowErrors}
-      makeKey={nextKey}
+      makeKey={draft.nextKey}
       idPrefix={SPLIT_ID_PREFIX}
     />
   {/if}
 
-  {#if !canSave && showErrors}
+  {#if !draft.canSave && showErrors}
     <div
       role="alert"
       class="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
     >
-      <p class="font-medium">Sort out {plural(issues.length, 'thing')} before saving:</p>
+      <p class="font-medium">Sort out {plural(draft.issues.length, 'thing')} before saving:</p>
       <ul class="mt-1 list-inside list-disc">
-        {#each issues as issue (issue)}
+        {#each draft.issues as issue (issue)}
           <li>{issue}</li>
         {/each}
       </ul>
@@ -1149,23 +654,27 @@
 
   <TransactionAttachments
     txGuid={mode === 'edit' ? guid : null}
-    bind:pendingPaths={pendingAttachments}
+    bind:pendingPaths={draft.pendingAttachments}
   />
 
   <UnreconcileConfirmDialog
     bind:open={confirmUnreconcileOpen}
-    count={unreconcileCount}
+    count={draft.unreconcileCount}
     {saving}
     onConfirm={() => void saveNow(true, pendingSaveMode)}
   />
 
   <DeleteTransactionDialog
     bind:open={deleteDialogOpen}
-    {attachmentCount}
-    {lockedSplitCount}
+    attachmentCount={draft.attachmentCount}
+    lockedSplitCount={draft.lockedSplitCount}
     {deleting}
     onConfirm={handleDeleteConfirm}
   />
 
-  <DiscardChangesDialog bind:open={discardDialogOpen} onResolve={resolveDiscard} />
+  <DiscardChangesDialog
+    bind:open={guard.open}
+    closeRequested={guard.closeRequested}
+    onResolve={guard.resolve}
+  />
 </div>

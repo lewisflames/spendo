@@ -35,6 +35,7 @@
 
   const fmt = (n: number) => formatSignedCurrency(n, currency);
 
+  let matchedOpen = $state(false);
   let unticked = $derived(match.matched.filter((m) => !checked.has(m.candidate.splitGuid)).length);
 
   let notes = $derived(
@@ -150,7 +151,7 @@
     </section>
 
     {#if match.matched.length > 0}
-      <details class="group flex flex-col gap-2">
+      <details bind:open={matchedOpen} class="group flex flex-col gap-2">
         <summary
           class="flex cursor-pointer list-none items-center gap-1 text-sm font-medium [&::-webkit-details-marker]:hidden"
         >
@@ -160,34 +161,36 @@
           />
           Matched and ticked ({match.matched.length})
         </summary>
-        <div class="mt-2">
-          <TableShell>
-            <Table.Header>
-              <Table.Row class="bg-muted/75">
-                <Table.Head class="text-muted-foreground">Date</Table.Head>
-                <Table.Head class="text-muted-foreground">Statement</Table.Head>
-                <Table.Head class="text-muted-foreground">In the book</Table.Head>
-                <Table.Head class="text-right text-muted-foreground">Amount</Table.Head>
-              </Table.Row>
-            </Table.Header>
-            <Table.Body>
-              {#each match.matched as pair (pair.candidate.splitGuid)}
-                <Table.Row>
-                  <Table.Cell
-                    class="w-28 py-2 whitespace-nowrap text-muted-foreground tabular-nums"
-                  >
-                    {formatDate(pair.line.postDate)}
-                  </Table.Cell>
-                  {@render descriptionCell(pair.line.description)}
-                  {@render descriptionCell(pair.candidate.description)}
-                  <Table.Cell class="py-2 text-right">
-                    <Amount units={pair.line.amount} format={fmt} />
-                  </Table.Cell>
+        {#if matchedOpen}
+          <div class="mt-2">
+            <TableShell>
+              <Table.Header>
+                <Table.Row class="bg-muted/75">
+                  <Table.Head class="text-muted-foreground">Date</Table.Head>
+                  <Table.Head class="text-muted-foreground">Statement</Table.Head>
+                  <Table.Head class="text-muted-foreground">In the book</Table.Head>
+                  <Table.Head class="text-right text-muted-foreground">Amount</Table.Head>
                 </Table.Row>
-              {/each}
-            </Table.Body>
-          </TableShell>
-        </div>
+              </Table.Header>
+              <Table.Body>
+                {#each match.matched as pair (pair.candidate.splitGuid)}
+                  <Table.Row>
+                    <Table.Cell
+                      class="w-28 py-2 whitespace-nowrap text-muted-foreground tabular-nums"
+                    >
+                      {formatDate(pair.line.postDate)}
+                    </Table.Cell>
+                    {@render descriptionCell(pair.line.description)}
+                    {@render descriptionCell(pair.candidate.description)}
+                    <Table.Cell class="py-2 text-right">
+                      <Amount units={pair.line.amount} format={fmt} />
+                    </Table.Cell>
+                  </Table.Row>
+                {/each}
+              </Table.Body>
+            </TableShell>
+          </div>
+        {/if}
       </details>
     {/if}
 

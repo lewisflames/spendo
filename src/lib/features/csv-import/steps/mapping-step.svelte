@@ -11,28 +11,16 @@
   import EmptyValue from '$lib/components/shared/empty-value.svelte';
   import { AccountPicker } from '$lib/components/shared/account-picker';
   import { ArrowLeft, ArrowRight, LoaderCircle } from '@lucide/svelte';
-  import type { AccountsResult, CsvDetectResult } from '$lib/tauri';
-  import { flattenAccountsForPicker } from '$lib/features/accounts/account-picker-utils';
+  import type { CsvDetectResult } from '$lib/tauri';
+  import type { PickerAccount } from '$lib/features/accounts/account-picker-utils';
+  import type { CsvMappingState } from '$lib/features/csv-import/mapping-state';
   import { plural } from '$lib/utils/format.svelte';
 
   let {
     detect,
     filename,
-    delimiter = $bindable(),
-    hasHeader = $bindable(),
-    datePreference = $bindable(),
-    usePair = $bindable(),
-    dateCol = $bindable(),
-    descCol = $bindable(),
-    amountCol = $bindable(),
-    debitCol = $bindable(),
-    creditCol = $bindable(),
-    numCol = $bindable<number | null>(),
-    notesCol = $bindable<number | null>(),
-    targetAccountGuid = $bindable(),
-    offsetAccountGuid = $bindable(),
-    rememberMapping = $bindable(),
-    accountsData,
+    mapping = $bindable(),
+    pickerOptions,
     accountsError,
     previewError,
     previewing,
@@ -45,21 +33,8 @@
   }: {
     detect: CsvDetectResult;
     filename: string;
-    delimiter: string;
-    hasHeader: boolean;
-    datePreference: 'dmy' | 'mdy';
-    usePair: boolean;
-    dateCol: number;
-    descCol: number;
-    amountCol: number | null;
-    debitCol: number | null;
-    creditCol: number | null;
-    numCol: number | null;
-    notesCol: number | null;
-    targetAccountGuid: string;
-    offsetAccountGuid: string;
-    rememberMapping: boolean;
-    accountsData: AccountsResult | null;
+    mapping: CsvMappingState;
+    pickerOptions: PickerAccount[];
     accountsError: string | null;
     previewError: string | null;
     previewing: boolean;
@@ -71,10 +46,6 @@
     onRetryAccounts: () => void;
   } = $props();
 
-  let pickerOptions = $derived(
-    flattenAccountsForPicker(accountsData?.trees, { hidePlaceholders: true })
-  );
-
   let columnOptions = $derived.by(() => {
     const headers = detect.headers ?? [];
     const count = detect.columnCount ?? 0;
@@ -83,6 +54,11 @@
       label: `${i + 1}. ${headers[i] || `Column ${i + 1}`}`
     }));
   });
+
+  let optionalColumnOptions = $derived([
+    { value: 'none', label: 'Not imported' },
+    ...columnOptions
+  ]);
 
   function columnLabel(i: number): string {
     return detect.headers[i] || `Column ${i + 1}`;
@@ -94,7 +70,49 @@
     { value: '\t', label: 'Tab' },
     { value: '|', label: 'Pipe (|)' }
   ];
+
+  interface ColumnSelectConfig {
+    id: string;
+    label: string;
+    value: number | null;
+    onChange: (value: number | null) => void;
+    placeholder?: string;
+    optional?: boolean;
+    fullSpan?: boolean;
+  }
 </script>
+
+{#snippet columnSelect({
+  id,
+  label,
+  value,
+  onChange,
+  placeholder,
+  optional = false,
+  fullSpan = false
+}: ColumnSelectConfig)}
+  <div class="flex flex-col gap-2 {fullSpan ? '@2xl:col-span-2' : ''}">
+    <label for={id} class="text-sm font-medium">{label}</label>
+    <Select.Root
+      type="single"
+      value={value !== null ? String(value) : optional ? 'none' : ''}
+      onValueChange={(v) => onChange(optional && v === 'none' ? null : Number(v))}
+      items={optional ? optionalColumnOptions : columnOptions}
+    >
+      <Select.Trigger {id}>
+        <SelectPrimitive.Value {placeholder} />
+      </Select.Trigger>
+      <Select.Content>
+        {#if optional}
+          <Select.Item value="none" label="Not imported">Not imported</Select.Item>
+        {/if}
+        {#each columnOptions as opt (opt.value)}
+          <Select.Item value={opt.value} label={opt.label}>{opt.label}</Select.Item>
+        {/each}
+      </Select.Content>
+    </Select.Root>
+  </div>
+{/snippet}
 
 <div class="flex flex-col gap-4">
   <Card.Root>
@@ -113,146 +131,80 @@
           <Button variant="ghost" size="sm" onclick={onForgetPreset}>Forget</Button>
         </div>
       {/if}
-      <div class="flex flex-col gap-2">
-        <label for="csv-date-col" class="text-sm font-medium">Date column</label>
-        <Select.Root
-          type="single"
-          value={String(dateCol)}
-          onValueChange={(v) => (dateCol = Number(v))}
-          items={columnOptions}
-        >
-          <Select.Trigger id="csv-date-col"
-            ><SelectPrimitive.Value placeholder="Date column" /></Select.Trigger
-          >
-          <Select.Content>
-            {#each columnOptions as opt (opt.value)}
-              <Select.Item value={opt.value} label={opt.label}>{opt.label}</Select.Item>
-            {/each}
-          </Select.Content>
-        </Select.Root>
-      </div>
-      <div class="flex flex-col gap-2">
-        <label for="csv-desc-col" class="text-sm font-medium">Description column</label>
-        <Select.Root
-          type="single"
-          value={String(descCol)}
-          onValueChange={(v) => (descCol = Number(v))}
-          items={columnOptions}
-        >
-          <Select.Trigger id="csv-desc-col"
-            ><SelectPrimitive.Value placeholder="Description column" /></Select.Trigger
-          >
-          <Select.Content>
-            {#each columnOptions as opt (opt.value)}
-              <Select.Item value={opt.value} label={opt.label}>{opt.label}</Select.Item>
-            {/each}
-          </Select.Content>
-        </Select.Root>
-      </div>
+      {@render columnSelect({
+        id: 'csv-date-col',
+        label: 'Date column',
+        value: mapping.dateCol,
+        placeholder: 'Date column',
+        onChange: (v) => {
+          if (v !== null) mapping.dateCol = v;
+        }
+      })}
+      {@render columnSelect({
+        id: 'csv-desc-col',
+        label: 'Description column',
+        value: mapping.descCol,
+        placeholder: 'Description column',
+        onChange: (v) => {
+          if (v !== null) mapping.descCol = v;
+        }
+      })}
       <div class="flex items-center gap-2 @2xl:col-span-2">
-        <Checkbox checked={usePair} onCheckedChange={(v) => (usePair = v === true)} id="csv-pair" />
+        <Checkbox
+          checked={mapping.usePair}
+          onCheckedChange={(v) => (mapping.usePair = v === true)}
+          id="csv-pair"
+        />
         <label for="csv-pair" class="text-sm"
           >This file splits money in and out into two columns</label
         >
       </div>
-      {#if usePair}
-        <div class="flex flex-col gap-2">
-          <label for="csv-debit-col" class="text-sm font-medium">Debit column (money out)</label>
-          <Select.Root
-            type="single"
-            value={debitCol !== null ? String(debitCol) : ''}
-            onValueChange={(v) => (debitCol = Number(v))}
-            items={columnOptions}
-          >
-            <Select.Trigger id="csv-debit-col"
-              ><SelectPrimitive.Value placeholder="Debit column" /></Select.Trigger
-            >
-            <Select.Content>
-              {#each columnOptions as opt (opt.value)}
-                <Select.Item value={opt.value} label={opt.label}>{opt.label}</Select.Item>
-              {/each}
-            </Select.Content>
-          </Select.Root>
-        </div>
-        <div class="flex flex-col gap-2">
-          <label for="csv-credit-col" class="text-sm font-medium">Credit column (money in)</label>
-          <Select.Root
-            type="single"
-            value={creditCol !== null ? String(creditCol) : ''}
-            onValueChange={(v) => (creditCol = Number(v))}
-            items={columnOptions}
-          >
-            <Select.Trigger id="csv-credit-col"
-              ><SelectPrimitive.Value placeholder="Credit column" /></Select.Trigger
-            >
-            <Select.Content>
-              {#each columnOptions as opt (opt.value)}
-                <Select.Item value={opt.value} label={opt.label}>{opt.label}</Select.Item>
-              {/each}
-            </Select.Content>
-          </Select.Root>
-        </div>
+      {#if mapping.usePair}
+        {@render columnSelect({
+          id: 'csv-debit-col',
+          label: 'Debit column (money out)',
+          value: mapping.debitCol,
+          placeholder: 'Debit column',
+          onChange: (v) => (mapping.debitCol = v)
+        })}
+        {@render columnSelect({
+          id: 'csv-credit-col',
+          label: 'Credit column (money in)',
+          value: mapping.creditCol,
+          placeholder: 'Credit column',
+          onChange: (v) => (mapping.creditCol = v)
+        })}
       {:else}
-        <div class="flex flex-col gap-2 @2xl:col-span-2">
-          <label for="csv-amount-col" class="text-sm font-medium">Amount column</label>
-          <Select.Root
-            type="single"
-            value={amountCol !== null ? String(amountCol) : ''}
-            onValueChange={(v) => (amountCol = Number(v))}
-            items={columnOptions}
-          >
-            <Select.Trigger id="csv-amount-col"
-              ><SelectPrimitive.Value placeholder="Amount column" /></Select.Trigger
-            >
-            <Select.Content>
-              {#each columnOptions as opt (opt.value)}
-                <Select.Item value={opt.value} label={opt.label}>{opt.label}</Select.Item>
-              {/each}
-            </Select.Content>
-          </Select.Root>
-        </div>
+        {@render columnSelect({
+          id: 'csv-amount-col',
+          label: 'Amount column',
+          value: mapping.amountCol,
+          placeholder: 'Amount column',
+          fullSpan: true,
+          onChange: (v) => (mapping.amountCol = v)
+        })}
       {/if}
-      <div class="flex flex-col gap-2">
-        <label for="csv-num-col" class="text-sm font-medium">Reference / number (optional)</label>
-        <Select.Root
-          type="single"
-          value={numCol !== null ? String(numCol) : 'none'}
-          onValueChange={(v) => (numCol = v === 'none' ? null : Number(v))}
-          items={[{ value: 'none', label: 'Not imported' }, ...columnOptions]}
-        >
-          <Select.Trigger id="csv-num-col"><SelectPrimitive.Value /></Select.Trigger>
-          <Select.Content>
-            <Select.Item value="none" label="Not imported">Not imported</Select.Item>
-            {#each columnOptions as opt (opt.value)}
-              <Select.Item value={opt.value} label={opt.label}>{opt.label}</Select.Item>
-            {/each}
-          </Select.Content>
-        </Select.Root>
-      </div>
-      <div class="flex flex-col gap-2">
-        <label for="csv-notes-col" class="text-sm font-medium">Notes / memo (optional)</label>
-        <Select.Root
-          type="single"
-          value={notesCol !== null ? String(notesCol) : 'none'}
-          onValueChange={(v) => (notesCol = v === 'none' ? null : Number(v))}
-          items={[{ value: 'none', label: 'Not imported' }, ...columnOptions]}
-        >
-          <Select.Trigger id="csv-notes-col"><SelectPrimitive.Value /></Select.Trigger>
-          <Select.Content>
-            <Select.Item value="none" label="Not imported">Not imported</Select.Item>
-            {#each columnOptions as opt (opt.value)}
-              <Select.Item value={opt.value} label={opt.label}>{opt.label}</Select.Item>
-            {/each}
-          </Select.Content>
-        </Select.Root>
-      </div>
+      {@render columnSelect({
+        id: 'csv-num-col',
+        label: 'Reference / number (optional)',
+        value: mapping.numCol,
+        optional: true,
+        onChange: (v) => (mapping.numCol = v)
+      })}
+      {@render columnSelect({
+        id: 'csv-notes-col',
+        label: 'Notes / memo (optional)',
+        value: mapping.notesCol,
+        optional: true,
+        onChange: (v) => (mapping.notesCol = v)
+      })}
       <div class="flex flex-col gap-2">
         <label for="csv-target-account" class="text-sm font-medium"
           >Which account is this statement for?</label
         >
         <AccountPicker
           id="csv-target-account"
-          bind:value={targetAccountGuid}
+          bind:value={mapping.targetAccountGuid}
           options={pickerOptions}
           placeholder="Money in/out of…"
         />
@@ -263,7 +215,7 @@
         >
         <AccountPicker
           id="csv-offset-account"
-          bind:value={offsetAccountGuid}
+          bind:value={mapping.offsetAccountGuid}
           options={pickerOptions}
           placeholder="Balanced against…"
         />
@@ -272,9 +224,9 @@
         <label for="csv-delimiter" class="text-sm font-medium">Delimiter</label>
         <Select.Root
           type="single"
-          value={delimiter}
+          value={mapping.delimiter}
           onValueChange={(v) => {
-            if (v) delimiter = v;
+            if (v) mapping.delimiter = v;
           }}
           items={delimiters}
         >
@@ -292,9 +244,9 @@
         >
         <Select.Root
           type="single"
-          value={datePreference}
+          value={mapping.datePreference}
           onValueChange={(v) => {
-            if (v === 'dmy' || v === 'mdy') datePreference = v;
+            if (v === 'dmy' || v === 'mdy') mapping.datePreference = v;
           }}
           items={[
             { value: 'dmy', label: 'Day first (DMY)' },
@@ -310,8 +262,8 @@
       </div>
       <div class="flex items-center gap-2 @2xl:col-span-2">
         <Checkbox
-          checked={hasHeader}
-          onCheckedChange={(v) => (hasHeader = v === true)}
+          checked={mapping.hasHeader}
+          onCheckedChange={(v) => (mapping.hasHeader = v === true)}
           id="csv-header"
         />
         <label for="csv-header" class="text-sm">First row is a header</label>
@@ -319,8 +271,8 @@
       {#if hasSignature}
         <div class="flex items-center gap-2 @2xl:col-span-2">
           <Checkbox
-            checked={rememberMapping}
-            onCheckedChange={(v) => (rememberMapping = v === true)}
+            checked={mapping.rememberMapping}
+            onCheckedChange={(v) => (mapping.rememberMapping = v === true)}
             id="csv-remember"
           />
           <label for="csv-remember" class="text-sm"

@@ -74,11 +74,15 @@
   let sections = $derived(res.data ? buildAccountSections(res.data, period.data) : []);
   let allParents = $derived(sections.flatMap((s) => parentGuids(s.roots)));
   let allExpanded = $derived(allParents.length > 0 && allParents.every((g) => expanded.has(g)));
-  let hasMatches = $derived(
-    sections.some(
-      (s) => visibleAccountRows(s.roots, expanded, search.value, s.periodAmounts).length > 0
-    )
+  let renderedSections = $derived(
+    sections
+      .map((section) => ({
+        section,
+        rows: visibleAccountRows(section.roots, expanded, search.value, section.periodAmounts)
+      }))
+      .filter((entry) => entry.rows.length > 0)
   );
+  let hasMatches = $derived(renderedSections.length > 0);
 
   function toggle(guid: string) {
     const current = expandedStore.value;
@@ -171,8 +175,7 @@
         {#if hasMatches}
           <DimWrapper active={res.loading || period.loading}>
             <AccountTreeTable
-              {sections}
-              {expanded}
+              sections={renderedSections}
               query={search.value}
               reportCurrency={res.data.reportCurrency}
               onToggle={toggle}

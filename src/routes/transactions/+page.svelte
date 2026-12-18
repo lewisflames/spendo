@@ -1,18 +1,16 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import DimWrapper from '$lib/components/shared/dim-wrapper.svelte';
-  import { SvelteMap } from 'svelte/reactivity';
   import {
     fetchAccounts,
     fetchPayees,
     fetchTags,
     fetchTransactions,
     type BulkAction,
-    type BulkEditResult,
-    type BulkTarget,
-    type TransactionRow
+    type BulkEditResult
   } from '$lib/tauri';
-  import { activeBookPath, dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
+  import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { appSettings, applyPageSize } from '$lib/stores/settings.svelte';
   import TransactionFilters from '$lib/features/transactions/transaction-filters.svelte';
   import TransactionTable, {
@@ -22,18 +20,12 @@
   import TransactionHeatmap from '$lib/features/transactions/transaction-heatmap.svelte';
   import BulkEditBar from '$lib/features/transactions/bulk-edit-bar.svelte';
   import BulkEditDialog from '$lib/features/transactions/bulk-edit-dialog.svelte';
-  import {
-    bulkResultMessage,
-    pageSelectionState,
-    rangeRows,
-    selectionAccounts,
-    selectionTags,
-    sharedPayee
-  } from '$lib/features/transactions/bulk-edit';
+  import { bulkResultMessage } from '$lib/features/transactions/bulk-edit';
+  import { useBulkSelection } from '$lib/features/transactions/use-bulk-selection.svelte';
   import { flattenAccountsForPicker } from '$lib/features/accounts/account-picker-utils';
   import { toast } from '$lib/components/ui/sonner';
   import { toastUndoable } from '$lib/features/undo/undo-actions';
-  import { Plus } from '@lucide/svelte';
+  import { Plus, ArrowLeftRight } from '@lucide/svelte';
   import { resolve } from '$app/paths';
   import { PaginationNav } from '$lib/components/shared/pagination-nav';
   import PageHeader from '$lib/components/layout/page-header.svelte';
@@ -58,7 +50,6 @@
   import { useResetPageOnChange } from '$lib/hooks/use-page-reset.svelte';
   import { useTableSort } from '$lib/hooks/use-table-sort.svelte';
   import { plural, sessionCurrency } from '$lib/utils/format.svelte';
-  import { ArrowLeftRight } from '@lucide/svelte';
   import { PAGE_META } from '$lib/features/nav/page-meta';
   import type { TransactionColumnId } from '$lib/features/transactions/transaction-table.svelte';
 
@@ -67,6 +58,16 @@
   let pageSize = $derived(appSettings.value.pageSize);
 
   let page = $state(1);
+  // Explicit page changes bump `pageSeq`; clamping `page` to a fetched result's
+  // page updates the UI and URL without triggering a redundant refetch.
+  let pageSeq = $state(0);
+
+  function setPage(next: number) {
+    if (next === page) return;
+    page = next;
+    pageSeq += 1;
+  }
+
   const sort = useTableSort<'date' | 'description' | 'amount'>(
     { sortBy: 'date', sortDir: 'desc' },
     ['date', 'amount']
@@ -114,11 +115,7 @@
   }
 
   useUrlParams([
-    pageParam(
-      'page',
-      () => page,
-      (p) => (page = p)
-    ),
+    pageParam('page', () => page, setPage),
     debouncedSearchParam(
       'q',
       () => search.value || null,
@@ -185,21 +182,24 @@
   const res = useAsyncData({
     enabled: () => !!dbSession.value,
     fetch: async () => {
-      let r = await fetchTransactions(page, pageSize, filters, sortBy, sortDir);
-      // The backend serves out-of-range pages as empty rows instead of
-      // clamping; snap back to the last valid page (possible after
-      // shrinking pageSize or narrowing filters).
-      if (page > r.totalPages) {
+      void pageSeq;
+      const requested = untrack(() => page);
+      let r = await fetchTransactions(requested, pageSize, filters, sortBy, sortDir);
+      if (r.page !== requested) {
+        // Backend already clamped the out-of-range page and returned its rows.
+        page = r.page;
+      } else if (requested > r.totalPages) {
+        // Unclamped fallback: snap back to the last valid page without
+        // re-triggering the effect.
         page = r.totalPages;
-        r = await fetchTransactions(page, pageSize, filters, sortBy, sortDir);
+        r = await fetchTransactions(r.totalPages, pageSize, filters, sortBy, sortDir);
       }
       return r;
     },
     label: 'We couldn’t load your transactions'
   });
 
-  // Tags for the filter and the bulk dialog; reloaded after a bulk edit since
-  // tagging can create one.
+  // Tags for the filter and the bulk dialog; refreshed via book-mutated after writes.
   const tagsRes = useAsyncData({
     enabled: () => !!dbSession.value,
     fetch: fetchTags,
@@ -207,8 +207,7 @@
   });
   let allTags = $derived(tagsRes.data ?? []);
 
-  // Payees for the filter chip and the bulk dialog; reloaded after a bulk edit
-  // since setting a payee can create one.
+  // Payees for the filter chip and the bulk dialog; refreshed via book-mutated after writes.
   const payeesRes = useAsyncData({
     enabled: () => !!dbSession.value,
     fetch: fetchPayees,
@@ -216,68 +215,15 @@
   });
   let allPayees = $derived(payeesRes.data ?? []);
 
-  // ── Bulk edit ──
-  // Selected rows keep their loaded data so the dialog can offer the accounts
-  // they post to, across pages. "All matching" reaches rows never loaded, so
-  // it targets the filters instead.
-  const selected = new SvelteMap<string, TransactionRow>();
-  let allMatching = $state(false);
-  /** Last toggled row: the shift-click range anchor. Not reactive on purpose. */
-  let anchor: string | null = null;
-  let bulkKind = $state<BulkAction['kind']>('moveSplits');
-  let bulkOpen = $state(false);
-
   let rows = $derived(res.data?.transactions ?? []);
   let total = $derived(res.data?.total ?? 0);
-  let hasSelection = $derived(allMatching || selected.size > 0);
   // Selecting only leads to bulk edits, so a read-only book offers neither.
   let writable = $derived(bookWritable());
 
-  function clearSelection() {
-    selected.clear();
-    allMatching = false;
-    anchor = null;
-  }
-
-  // A different query or book makes the selection meaningless.
-  useResetPageOnChange(() => JSON.stringify(filters), clearSelection);
-  useResetPageOnChange(() => activeBookPath.value, clearSelection);
-
-  function toggleRow(txn: TransactionRow, next: boolean) {
-    allMatching = false;
-    if (next) selected.set(txn.guid, txn);
-    else selected.delete(txn.guid);
-    anchor = txn.guid;
-  }
-
-  function togglePage(next: boolean) {
-    allMatching = false;
-    for (const txn of rows) {
-      if (next) selected.set(txn.guid, txn);
-      else selected.delete(txn.guid);
-    }
-  }
-
-  function selectRange(guid: string) {
-    allMatching = false;
-    for (const txn of rangeRows(rows, anchor, guid)) selected.set(txn.guid, txn);
-    anchor = guid;
-  }
-
-  let bulkTarget = $derived<BulkTarget>(
-    allMatching
-      ? {
-          kind: 'matching',
-          filters: Object.keys(filters).length > 0 ? filters : null,
-          expectedCount: total
-        }
-      : { kind: 'guids', guids: [...selected.keys()] }
-  );
-
-  let sharedDescription = $derived.by(() => {
-    if (allMatching) return '';
-    const descriptions = new Set([...selected.values()].map((t) => t.description ?? ''));
-    return descriptions.size === 1 ? [...descriptions][0] : '';
+  const bulk = useBulkSelection({
+    getRows: () => rows,
+    getTotal: () => total,
+    getFilters: () => filters
   });
 
   // Accounts for the account and category filters and the bulk dialog.
@@ -288,19 +234,11 @@
   });
   let pickerAccounts = $derived(flattenAccountsForPicker(accountsRes.data?.trees));
 
-  function openBulk(kind: BulkAction['kind']) {
-    bulkKind = kind;
-    bulkOpen = true;
-  }
-
   function handleBulkDone(kind: BulkAction['kind'], result: BulkEditResult) {
     const message = bulkResultMessage(kind, result);
     if (result.changed > 0) toastUndoable(message, result.undo);
     else toast.info(message);
-    clearSelection();
-    res.reload();
-    tagsRes.reload();
-    payeesRes.reload();
+    bulk.clear();
   }
 </script>
 
@@ -379,30 +317,30 @@
             {sortDir}
             onSort={sort.toggle}
             {visibleColumns}
-            selected={writable ? selected : null}
-            onToggle={toggleRow}
-            onToggleAll={togglePage}
-            onRangeSelect={selectRange}
+            selected={writable ? bulk.selected : null}
+            onToggle={bulk.toggleRow}
+            onToggleAll={bulk.togglePage}
+            onRangeSelect={bulk.selectRange}
           />
           <PaginationNav
-            bind:page
+            bind:page={() => page, setPage}
             totalPages={res.data.totalPages}
             totalItems={res.data.total}
             pageSize={appSettings.value.pageSize}
-            onPageSizeChange={(size) => applyPageSize(size, (v) => (page = v))}
+            onPageSizeChange={(size) => applyPageSize(size, setPage)}
           />
         </DimWrapper>
         <!-- Below the table and sticky to the viewport bottom: showing it never
              pushes the rows the user is clicking. -->
-        {#if hasSelection && writable}
+        {#if bulk.hasSelection && writable}
           <BulkEditBar
-            count={selected.size}
+            count={bulk.selected.size}
             {total}
-            pageFullySelected={pageSelectionState(selected, rows) === 'all'}
-            {allMatching}
-            onSelectAllMatching={() => (allMatching = true)}
-            onClear={clearSelection}
-            onAction={openBulk}
+            pageFullySelected={bulk.pageFullySelected}
+            allMatching={bulk.allMatching}
+            onSelectAllMatching={() => (bulk.allMatching = true)}
+            onClear={bulk.clear}
+            onAction={bulk.open}
           />
         {/if}
       {/if}
@@ -413,17 +351,17 @@
 </BookGate>
 
 <BulkEditDialog
-  bind:open={bulkOpen}
-  kind={bulkKind}
-  target={bulkTarget}
-  count={allMatching ? total : selected.size}
+  bind:open={bulk.bulkOpen}
+  kind={bulk.bulkKind}
+  target={bulk.target}
+  count={bulk.count}
   accounts={pickerAccounts}
-  selectionAccountGuids={selectionAccounts(selected.values()).map((a) => a.guid)}
-  anySource={allMatching}
-  defaultDescription={sharedDescription}
-  selectionTagList={selectionTags(selected.values())}
+  selectionAccountGuids={bulk.selectionAccountGuids}
+  anySource={bulk.allMatching}
+  defaultDescription={bulk.sharedDescription}
+  selectionTagList={bulk.selectionTagList}
   {allTags}
-  defaultPayee={allMatching ? '' : sharedPayee(selected.values())}
+  defaultPayee={bulk.defaultPayee}
   {allPayees}
   onDone={handleBulkDone}
 />

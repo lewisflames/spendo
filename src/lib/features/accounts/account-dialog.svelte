@@ -17,6 +17,7 @@
     type AccountsResult,
     type BookCurrency
   } from '$lib/tauri';
+  import { bookRevision } from '$lib/stores/db.svelte';
   import { errMsg } from '$lib/utils/error';
   import { sessionCurrency } from '$lib/utils/format.svelte';
   import { ACCOUNT_TYPES, accountTypeLabel } from './account-types';
@@ -69,9 +70,25 @@
   // report-currency default applied once `currencies` arrives.
   let currencyDefaultPending = $state(false);
 
-  let accountsData = $state<AccountsResult | null>(null);
-  let currencies = $state<BookCurrency[]>([]);
+  let accountsData = $state.raw<AccountsResult | null>(null);
+  let currencies = $state.raw<BookCurrency[]>([]);
+  let loadedBookRevision = $state(-1);
   let loading = $state(false);
+
+  // Drop cached accounts/currencies whenever the active book changes so a
+  // root-mounted dialog never offers or submits another book's currency GUID.
+  $effect(() => {
+    const rev = bookRevision.value;
+    if (loadedBookRevision !== -1 && loadedBookRevision !== rev) {
+      accountsData = null;
+      currencies = [];
+      loadedBookRevision = -1;
+      if (mode === 'create') {
+        commodityGuid = '';
+        currencyDefaultPending = true;
+      }
+    }
+  });
 
   let excludedGuids = $derived.by(() => {
     if (mode === 'edit' && guid && accountsData?.trees) {
@@ -118,9 +135,12 @@
       parentGuid = parentPreset ?? '';
       code = '';
       description = '';
-      commodityGuid = reportCurrencyGuid();
+      const currenciesFresh = loadedBookRevision === bookRevision.value && currencies.length > 0;
+      commodityGuid = currenciesFresh ? reportCurrencyGuid() : '';
       placeholder = false;
-      currencyDefaultPending = commodityGuid === '';
+      // Only an explicit user selection clears this, so freshly fetched
+      // currencies after a book switch always populate the default.
+      currencyDefaultPending = true;
     }
   }
 
@@ -141,13 +161,13 @@
     const guid = reportCurrencyGuid();
     if (!guid) return;
     commodityGuid = guid;
-    currencyDefaultPending = false;
   }
 
   useDialogReset(() => open, syncDefaults);
 
   $effect(() => {
     if (!open) return;
+    const rev = bookRevision.value;
     let cancelled = false;
     loading = true;
     Promise.all([fetchAccounts(), fetchBookCurrencies()])
@@ -155,6 +175,7 @@
         if (cancelled) return;
         accountsData = a;
         currencies = c;
+        loadedBookRevision = rev;
         applyCurrencyDefault();
       })
       .catch((e: unknown) => {
@@ -290,7 +311,14 @@
         </div>
         <div class="flex flex-col gap-1.5">
           <label for="acct-currency" class="text-sm font-medium">Currency</label>
-          <Select.Root type="single" bind:value={commodityGuid} items={currencyItems}>
+          <Select.Root
+            type="single"
+            bind:value={commodityGuid}
+            onValueChange={() => {
+              currencyDefaultPending = false;
+            }}
+            items={currencyItems}
+          >
             <Select.Trigger
               id="acct-currency"
               class="w-full"

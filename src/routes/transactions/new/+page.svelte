@@ -59,9 +59,10 @@
   // first linked dividend account.
   let dividendPrefill = $derived.by(() => {
     const d = dividendRes.data;
-    if (!d) return null;
+    if (!d || d.holding.commodityGuid !== dividendGuid) return null;
     const account = [...d.holding.accounts].sort((a, b) => b.shares - a.shares)[0];
     return {
+      commodityGuid: d.holding.commodityGuid,
       mnemonic: d.holding.mnemonic,
       description: `${d.holding.mnemonic} dividend`,
       splits: [
@@ -102,6 +103,7 @@
         }
       : null
   );
+  let registerPrefillKey = $derived(registerPrefill ? JSON.stringify(registerPrefill) : '');
 
   // Back to the register, where the new row shows with its running balance.
   function handleSavedToAccount(accountGuid: string) {
@@ -171,23 +173,25 @@
         {#if dividendRes.error}
           <ErrorCard message={dividendRes.error} onRetry={() => dividendRes.reload()} />
         {/if}
-        <TransactionForm
-          mode="create"
-          title="Record dividend"
-          headerDescription="Keep the zero split on {prefill.mnemonic} so the payment counts as its dividend."
-          breadcrumbs={[
-            { label: PAGE_META.portfolio.title, href: resolve('/portfolio') },
-            {
-              label: prefill.mnemonic,
-              href: resolve('/portfolio/[holding]', { holding: dividendGuid })
-            }
-          ]}
-          {prefill}
-          startMode="split"
-          onSaved={handleSaved}
-          onCancel={() =>
-            void goto(resolve('/portfolio/[holding]', { holding: dividendGuid ?? '' }))}
-        />
+        {#key prefill.commodityGuid}
+          <TransactionForm
+            mode="create"
+            title="Record dividend"
+            headerDescription="Keep the zero split on {prefill.mnemonic} so the payment counts as its dividend."
+            breadcrumbs={[
+              { label: PAGE_META.portfolio.title, href: resolve('/portfolio') },
+              {
+                label: prefill.mnemonic,
+                href: resolve('/portfolio/[holding]', { holding: dividendGuid })
+              }
+            ]}
+            {prefill}
+            startMode="split"
+            onSaved={handleSaved}
+            onCancel={() =>
+              void goto(resolve('/portfolio/[holding]', { holding: dividendGuid ?? '' }))}
+          />
+        {/key}
       {:else if dividendRes.error}
         <ErrorCard message={dividendRes.error} onRetry={() => dividendRes.reload()} />
       {:else}
@@ -195,26 +199,28 @@
       {/if}
     {:else if registerPrefill && formPrefill}
       {@const accountGuid = registerPrefill.accountGuid}
-      <TransactionForm
-        mode="create"
-        title="New transaction"
-        headerDescription="An expense, an income or a transfer between accounts"
-        breadcrumbs={[
-          { label: PAGE_META.accounts.title, href: resolve('/accounts') },
-          ...(registerAccountName
-            ? [
-                {
-                  label: registerAccountName,
-                  href: resolve('/accounts/[guid]', { guid: accountGuid })
-                }
-              ]
-            : [])
-        ]}
-        prefill={formPrefill}
-        onSaved={() => handleSavedToAccount(accountGuid)}
-        onSavedAndNew={handleSavedAndNew}
-        onCancel={() => void openAccount(accountGuid)}
-      />
+      {#key registerPrefillKey}
+        <TransactionForm
+          mode="create"
+          title="New transaction"
+          headerDescription="An expense, an income or a transfer between accounts"
+          breadcrumbs={[
+            { label: PAGE_META.accounts.title, href: resolve('/accounts') },
+            ...(registerAccountName
+              ? [
+                  {
+                    label: registerAccountName,
+                    href: resolve('/accounts/[guid]', { guid: accountGuid })
+                  }
+                ]
+              : [])
+          ]}
+          prefill={formPrefill}
+          onSaved={() => handleSavedToAccount(accountGuid)}
+          onSavedAndNew={handleSavedAndNew}
+          onCancel={() => void openAccount(accountGuid)}
+        />
+      {/key}
     {:else}
       <TransactionForm
         mode="create"

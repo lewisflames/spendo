@@ -1,16 +1,13 @@
 import type { BulkAction, BulkEditResult, TagRef, TransactionRow } from '$lib/tauri';
 import { plural } from '$lib/utils/format.svelte';
+import { rangeSlice, selectionState, type SelectionState } from '$lib/utils/selection';
 
 /** Tri-state of the header checkbox for the rows on this page. */
 export function pageSelectionState(
   selected: Pick<Map<string, unknown>, 'has'>,
   rows: readonly { guid: string }[]
-): 'all' | 'some' | 'none' {
-  if (rows.length === 0) return 'none';
-  let count = 0;
-  for (const r of rows) if (selected.has(r.guid)) count += 1;
-  if (count === 0) return 'none';
-  return count === rows.length ? 'all' : 'some';
+): SelectionState {
+  return selectionState(selected, rows, (r) => r.guid);
 }
 
 /** Rows from `fromGuid` to `toGuid` inclusive, in current row order. Falls
@@ -20,12 +17,7 @@ export function rangeRows<T extends { guid: string }>(
   fromGuid: string | null,
   toGuid: string
 ): T[] {
-  const to = rows.findIndex((r) => r.guid === toGuid);
-  if (to === -1) return [];
-  const from = fromGuid === null ? -1 : rows.findIndex((r) => r.guid === fromGuid);
-  if (from === -1) return [rows[to]];
-  const [start, end] = from <= to ? [from, to] : [to, from];
-  return rows.slice(start, end + 1);
+  return rangeSlice(rows, fromGuid, toGuid, (r) => r.guid);
 }
 
 /** Accounts posted to by the selected rows, most-used first (ties by name). */

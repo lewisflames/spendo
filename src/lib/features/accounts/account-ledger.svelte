@@ -41,6 +41,7 @@
     page = $bindable(),
     onPageSizeChange,
     onRetry,
+    onClear = undefined,
     entry = undefined
   }: {
     data: AccountDetailResult | null;
@@ -58,9 +59,21 @@
     page: number;
     onPageSizeChange: (size: number) => void;
     onRetry: () => void;
+    /** Clear filters and flush debounced search immediately. */
+    onClear?: () => void;
     /** Inline entry row, shown between the filters and the register. */
     entry?: Snippet;
   } = $props();
+
+  function clearFilters() {
+    if (onClear) {
+      onClear();
+      return;
+    }
+    searchInput = '';
+    dateFrom = '';
+    dateTo = '';
+  }
 
   const cols = useColumnVisibility<ColumnId>(DEFAULT_COLUMNS, 'cols:ledger');
   let visibleColumns = $derived(cols.visibleColumns);
@@ -74,7 +87,7 @@
 </script>
 
 <!-- Filters -->
-<TransactionFilters bind:search={searchInput} bind:dateFrom bind:dateTo>
+<TransactionFilters bind:search={searchInput} bind:dateFrom bind:dateTo onClear={clearFilters}>
   {#snippet extra()}
     <ColumnsMenu columns={COLUMNS} {cols} onHide={handleHideColumn} />
   {/snippet}
@@ -93,14 +106,7 @@
   {#if ledger.transactions.length === 0}
     {@const isFiltered = !!(searchText || dateFrom || dateTo)}
     {#if isFiltered}
-      <FilteredEmptyState
-        title="No matching transactions"
-        onClear={() => {
-          searchInput = '';
-          dateFrom = '';
-          dateTo = '';
-        }}
-      />
+      <FilteredEmptyState title="No matching transactions" onClear={clearFilters} />
     {:else}
       <EmptyState
         card

@@ -35,6 +35,7 @@
     remainderFor,
     splitBalance,
     splitErrors,
+    splitQuantityInvalid,
     type SplitDraft
   } from './split-draft';
 
@@ -241,10 +242,6 @@
                 onSelect={() => focusAmount(s.key)}
               />
             </div>
-            <!-- Narrow: the menu sits beside the account; @xl renders it in the last column. -->
-            <div class="col-start-3 row-start-1 flex justify-end @xl:hidden">
-              {@render rowMenu(s, i, label, remainder)}
-            </div>
             <div class="{showQtyColumn ? 'col-span-1' : 'col-span-full'} @xl:col-span-1">
               <Input
                 id="{idPrefix}-{s.key}-amount"
@@ -258,6 +255,9 @@
                 {@attach tooltip('Accepts amounts like 1,000.00, $12.50 or 10+5')}
                 aria-label="{label} amount"
                 aria-invalid={showErrors && parseAmount(s.amount) === null}
+                aria-describedby={showErrors && errors[i]
+                  ? `${idPrefix}-${s.key}-error`
+                  : undefined}
                 onkeydown={(e) => handleAmountKeydown(e, i)}
               />
             </div>
@@ -272,6 +272,10 @@
                     bind:value={s.quantity}
                     placeholder="Quantity"
                     aria-label="{label} quantity"
+                    aria-invalid={showErrors && splitQuantityInvalid(s)}
+                    aria-describedby={showErrors && errors[i]
+                      ? `${idPrefix}-${s.key}-error`
+                      : undefined}
                   />
                   {#if price}
                     <p class="text-right text-[11px] text-muted-foreground tabular-nums">{price}</p>
@@ -288,7 +292,10 @@
                 aria-label="{label} memo"
               />
             </div>
-            <div class="hidden justify-center @xl:flex">
+            <!-- Single menu per row: pinned beside the account when narrow, auto-placed last at @xl. -->
+            <div
+              class="col-start-3 row-start-1 flex justify-end @xl:col-start-auto @xl:row-start-auto @xl:justify-center"
+            >
               {@render rowMenu(s, i, label, remainder)}
             </div>
             {#if showErrors && errors[i]}

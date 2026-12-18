@@ -1,3 +1,12 @@
+<script lang="ts" module>
+  import type { AccountTreeRow, AccountTreeSection } from './account-tree';
+
+  export interface RenderedAccountSection {
+    section: AccountTreeSection;
+    rows: AccountTreeRow[];
+  }
+</script>
+
 <script lang="ts">
   import Amount from '$lib/components/shared/amount.svelte';
   import { resolve } from '$app/paths';
@@ -12,31 +21,19 @@
   import { cn, treeIndentStyle } from '$lib/utils';
   import AccountLabel from './account-label.svelte';
   import CommodityBadge from './commodity-badge.svelte';
-  import { visibleAccountRows, type AccountTreeSection } from './account-tree';
   import { accountTypeLabel } from './account-types';
 
   let {
     sections,
-    expanded,
     query = '',
     reportCurrency,
     onToggle
   }: {
-    sections: AccountTreeSection[];
-    expanded: ReadonlySet<string>;
+    sections: RenderedAccountSection[];
     query?: string;
     reportCurrency: string;
     onToggle: (guid: string) => void;
   } = $props();
-
-  let rendered = $derived(
-    sections
-      .map((section) => ({
-        section,
-        rows: visibleAccountRows(section.roots, expanded, query, section.periodAmounts)
-      }))
-      .filter((entry) => entry.rows.length > 0)
-  );
 </script>
 
 <TableShell>
@@ -48,7 +45,7 @@
     </Table.Row>
   </Table.Header>
   <Table.Body>
-    {#each rendered as { section, rows } (section.category)}
+    {#each sections as { section, rows } (section.category)}
       <SectionRow label={section.label} total={section.total} columns={3} />
       {#each rows as row (row.node.guid)}
         <NavRow onNavigate={() => openAccount(row.node.guid)}>

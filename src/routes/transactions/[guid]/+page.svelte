@@ -289,23 +289,7 @@
       {#key d.guid}
         <TransactionAttachments txGuid={d.guid} />
       {/key}
-    {:else if res.errorKind === 'notFound'}
-      <EmptyState
-        card
-        title="That transaction is gone"
-        description="It may have been deleted or replaced by a re-import."
-      >
-        {#snippet icon()}
-          <Receipt aria-hidden="true" class="text-muted-foreground" />
-        {/snippet}
-        {#snippet action()}
-          <Button variant="outline" href={resolve('/transactions')}>
-            <ArrowLeft aria-hidden="true" class="size-4" />
-            Transactions
-          </Button>
-        {/snippet}
-      </EmptyState>
-    {:else if res.error}
+    {:else if res.error && res.errorKind !== 'notFound'}
       <ErrorCard message={res.error} onRetry={() => res.reload()} />
     {:else}
       <EmptyState
