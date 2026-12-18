@@ -42,6 +42,12 @@ async function open(page: Page, path: string, info: TitleBarInfo, saved?: TitleB
   await page.goto(path);
 }
 
+// Linux's WebKitGTK; Playwright's WebKit otherwise reports macOS, which keeps
+// its Overlay title bar.
+test.use({
+  userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)'
+});
+
 const header = (page: Page) => page.locator('header[data-title-bar]');
 
 test('a natively decorated window gets a toolbar without drag or window controls', async ({
