@@ -22,6 +22,7 @@
   import { refreshNav } from '$lib/stores/nav.svelte';
   import { toggleSidebar } from '$lib/stores/sidebar.svelte';
   import { startAutoUpdateChecks } from '$lib/stores/updates.svelte';
+  import { loadTitleBar } from '$lib/stores/title-bar.svelte';
   import { autoPostForBook } from '$lib/features/schedules/auto-post';
   import {
     listenForOpenRequests,
@@ -104,6 +105,12 @@
       .then(() => {
         if (isTauri()) void openRequestedBook();
       });
+  });
+
+  // Whether this window has the desktop's decorations or Spendo's own bar
+  // (Linux), which decides what the title bar draws.
+  $effect(() => {
+    if (isTauri()) void loadTitleBar();
   });
 
   // Launching Spendo again hands over to this window (single instance), with

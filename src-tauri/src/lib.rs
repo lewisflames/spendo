@@ -39,6 +39,7 @@ mod sync_conflicts;
 mod sync_ignore;
 mod tags;
 mod tax;
+mod title_bar;
 mod transactions;
 mod transit;
 mod tree;
@@ -68,7 +69,14 @@ pub fn run() {
         clippy::disallowed_macros,
         reason = "tauri's generated context prints an eprintln! if building it panics"
     )]
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
+    // Linux builds the main window in `setup`, once the title bar setting
+    // is read, so it never opens with the wrong decorations.
+    if cfg!(target_os = "linux") {
+        for window in &mut context.config_mut().app.windows {
+            window.create = false;
+        }
+    }
     let builder = specta_builder();
     let mut app = tauri::Builder::default();
     // Dev builds skip it: `tauri:dev` shares the identifier with an installed
@@ -164,6 +172,9 @@ pub fn run() {
                 presence,
                 preview_dir,
             });
+            if cfg!(target_os = "linux") {
+                create_main_window(app)?;
+            }
             if let Some(path) = launch_book {
                 launch::request_open(app.handle(), path);
             }
@@ -189,12 +200,42 @@ pub fn run() {
         });
 }
 
+/// Builds the main window from its config (the label stays `main`, so
+/// capabilities, single-instance focus and window state apply as before),
+/// decorated unless this device chose Spendo's own title bar
+/// (`title_bar.rs`). Linux only, but compiled everywhere so macOS builds
+/// check it too.
+fn create_main_window(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let style = match app.path().app_config_dir() {
+        Ok(dir) => title_bar::load(&dir),
+        Err(e) => {
+            log::warn!("no app config dir for the title bar setting: {e}");
+            title_bar::TitleBarStyle::default()
+        }
+    };
+    log::info!("opening the window with the {style:?} title bar");
+    app.manage(title_bar::LaunchTitleBar(style));
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "main")
+        .cloned()
+        .ok_or("no main window in the config")?;
+    tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+        .decorations(style.decorated())
+        .build()?;
+    Ok(())
+}
+
 /// Restores the window's size, position and maximized state from the last
 /// graceful quit. The state lives per device in the app config dir
 /// (`.window-state.json`), never in the book: books sync between screens of
 /// different sizes. A saved position on no connected monitor is skipped and
 /// the window system places the window. Decorations and visibility stay with
-/// the platform configs (macOS Overlay title bar, undecorated elsewhere).
+/// the platform: macOS's Overlay title bar from its config, Linux's from the
+/// title bar setting (`create_main_window`).
 fn window_state_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     use tauri_plugin_window_state::{Builder, StateFlags};
     Builder::new()
@@ -317,6 +358,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             search::search_global,
             logging::open_logs_folder,
             updates::fetch_install_kind,
+            title_bar::fetch_title_bar,
+            title_bar::set_title_bar_style,
         ])
         // Counts and ids are far below 2^53; they already cross IPC as numbers.
         .dangerously_cast_bigints_to_number()

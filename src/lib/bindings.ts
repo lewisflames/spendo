@@ -219,6 +219,10 @@ export const commands = {
 	openLogsFolder: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_logs_folder", undefined, options),
 	/**  How this install gets new releases (see [`InstallKind`]). */
 	fetchInstallKind: (options?: InvokeOptions) => __TAURI_INVOKE<InstallKind>("fetch_install_kind", undefined, options),
+	/**  The saved title bar and the one this window has. */
+	fetchTitleBar: (options?: InvokeOptions) => __TAURI_INVOKE<TitleBarInfo>("fetch_title_bar", undefined, options),
+	/**  Save the title bar for the next launch (Linux only). */
+	setTitleBarStyle: (style: TitleBarStyle, options?: InvokeOptions) => __TAURI_INVOKE<TitleBarInfo>("set_title_bar_style", { style }, options),
 };
 
 /* Types */
@@ -1821,6 +1825,24 @@ export type TemplateSplit = {
 	/**  `None` when the quantity equals the amount, as in [`SplitDetail`]. */
 	quantity: number & { readonly __brand: "Quantity" } | null,
 };
+
+export type TitleBarInfo = {
+	/**  Only Linux offers the choice. */
+	configurable: boolean,
+	/**  The saved choice, used from the next launch. */
+	style: TitleBarStyle,
+	/**  The style this window was created with. */
+	current: TitleBarStyle,
+};
+
+export type TitleBarStyle = 
+/**  The desktop's decorations; the in-app toolbar has no window controls. */
+"native" | 
+/**
+ *  Undecorated window: the toolbar drags the window and carries the
+ *  minimize, maximize and close buttons.
+ */
+"custom";
 
 export type TransactionDetail = {
 	guid: string,

@@ -111,6 +111,8 @@ export const {
   openAttachment,
   openLogsFolder,
   fetchInstallKind,
+  fetchTitleBar,
+  setTitleBarStyle,
   fetchReconcileInfo,
   reopenLastReconciliation,
   fetchReconcileSummaries,

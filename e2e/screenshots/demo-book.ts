@@ -1065,6 +1065,7 @@ type OffScreen =
   | 'set_manual_prices_only'
   | 'set_schedule_active'
   | 'set_symbol_override'
+  | 'set_title_bar_style'
   | 'skip_schedule_occurrence'
   | 'take_over_book'
   | 'undo_change'
@@ -1084,6 +1085,7 @@ export const DEMO_BOOK: DemoBook = {
   check_journal_ignore: null,
   take_pending_book_open: null,
   fetch_install_kind: 'selfUpdate',
+  fetch_title_bar: { configurable: true, style: 'native', current: 'native' },
   fetch_home_data: {
     hasData: true,
     bookGeneration: 0,
