@@ -124,7 +124,7 @@ pub fn get_fx_map(
             JOIN commodities c ON c.guid = p.commodity_guid
             WHERE c.namespace = 'CURRENCY'
                 AND p.currency_guid = ?1
-                AND (?2 IS NULL OR p.date <= ?2)
+                AND (?2 IS NULL OR p.date < date(?2, '+1 day'))
          ) WHERE rn = 1",
         utils::PRICE_AMOUNT
     );
@@ -266,11 +266,13 @@ impl FxHistory {
 
         let mut by_mnemonic: HashMap<String, Vec<(String, f64)>> = HashMap::new();
         for (mnemonic, date, _guid, rate) in rows {
+            let day = date.get(..10).unwrap_or(&date);
             let evs = by_mnemonic.entry(mnemonic).or_default();
-            // Same-day duplicates (mixed sources): the later guid wins.
+            // Same-day duplicates (mixed sources or timed timestamps): the
+            // later time, then later guid wins (matching ORDER BY p.date, p.guid).
             match evs.last_mut() {
-                Some((d, r)) if *d == date => *r = rate,
-                _ => evs.push((date, rate)),
+                Some((d, r)) if d.as_str() == day => *r = rate,
+                _ => evs.push((day.to_string(), rate)),
             }
         }
         let mut events: Vec<(String, Vec<(String, f64)>)> = by_mnemonic.into_iter().collect();
@@ -278,17 +280,110 @@ impl FxHistory {
         Ok(FxHistory { events })
     }
 
+    /// Latest rate for `mnemonic` on or before `date`, without allocating.
+    /// Returns `None` when the currency has no qualifying rate (call sites
+    /// fall back to 1.0, matching `get_fx_map` semantics).
+    pub fn rate_for_date(&self, mnemonic: &str, date: &str) -> Option<f64> {
+        let day = date.get(..10).unwrap_or(date);
+        let idx = self
+            .events
+            .binary_search_by(|(m, _)| m.as_str().cmp(mnemonic))
+            .ok()?;
+        let evs = &self.events[idx].1;
+        let pos = evs.partition_point(|(d, _)| d.as_str() <= day);
+        if pos > 0 {
+            Some(evs[pos - 1].1)
+        } else {
+            None
+        }
+    }
+
+    /// Latest known rate for `mnemonic` across all dates, without allocating
+    /// (matches `get_fx_map(conn, None)`).
+    pub fn latest_rate(&self, mnemonic: &str) -> Option<f64> {
+        let idx = self
+            .events
+            .binary_search_by(|(m, _)| m.as_str().cmp(mnemonic))
+            .ok()?;
+        self.events[idx].1.last().map(|(_, rate)| *rate)
+    }
+
     /// Rates as of `date`: latest rate on or before the date per currency.
     /// Currencies without a qualifying rate are omitted (call sites fall back
     /// to 1.0, matching `get_fx_map` semantics).
     pub fn map_for_date(&self, date: &str) -> HashMap<String, f64> {
+        let day = date.get(..10).unwrap_or(date);
         let mut out = HashMap::with_capacity(self.events.len());
         for (mnemonic, evs) in &self.events {
-            let idx = evs.partition_point(|(d, _)| d.as_str() <= date);
+            let idx = evs.partition_point(|(d, _)| d.as_str() <= day);
             if idx > 0 {
                 out.insert(mnemonic.clone(), evs[idx - 1].1);
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::init_db;
+
+    fn setup_currencies() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO commodities (guid, mnemonic, namespace) VALUES
+             ('c-eur', 'EUR', 'CURRENCY'),
+             ('c-usd', 'USD', 'CURRENCY'),
+             ('c-gbp', 'GBP', 'CURRENCY');
+             INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid) VALUES
+             ('root', 'Root', 'ROOT', NULL, 0, 'c-eur');",
+        )
+        .unwrap();
+        conn
+    }
+
+    /// Regression: imported books store timestamps like `"2024-03-31 16:00:00"`
+    /// in `prices.date`. Lexicographic `<= "2024-03-31"` used to drop them on
+    /// their own day in both `get_fx_map` and `FxHistory`.
+    #[test]
+    fn timed_fx_dates_apply_on_the_same_day() {
+        let conn = setup_currencies();
+        conn.execute_batch(
+            "INSERT INTO prices (guid, commodity_guid, currency_guid, value_num, value_denom, date) VALUES
+             ('p-usd-early', 'c-usd', 'c-eur', 90, 100, '2024-03-31 09:00:00'),
+             ('p-usd-late', 'c-usd', 'c-eur', 92, 100, '2024-03-31 16:00:00'),
+             ('p-usd-next', 'c-usd', 'c-eur', 95, 100, '2024-04-01 00:00:00'),
+             ('p-gbp-timed', 'c-gbp', 'c-eur', 117, 100, '2024-03-31 16:00:00');",
+        )
+        .unwrap();
+
+        let map = get_fx_map(&conn, Some("2024-03-31")).unwrap();
+        assert!((map["USD"] - 0.92).abs() < 1e-12);
+        assert!((map["GBP"] - 1.17).abs() < 1e-12);
+
+        let before = get_fx_map(&conn, Some("2024-03-30")).unwrap();
+        assert!(before.is_empty());
+
+        let next = get_fx_map(&conn, Some("2024-04-01")).unwrap();
+        assert!((next["USD"] - 0.95).abs() < 1e-12);
+
+        let hist = FxHistory::load(&conn).unwrap();
+        assert_eq!(hist.rate_for_date("USD", "2024-03-30"), None);
+        assert!((hist.rate_for_date("USD", "2024-03-31").unwrap() - 0.92).abs() < 1e-12);
+        assert!((hist.rate_for_date("USD", "2024-03-31 12:00:00").unwrap() - 0.92).abs() < 1e-12);
+        assert!((hist.rate_for_date("USD", "2024-04-01").unwrap() - 0.95).abs() < 1e-12);
+        assert!((hist.rate_for_date("GBP", "2024-03-31").unwrap() - 1.17).abs() < 1e-12);
+        assert!((hist.rate_for_date("GBP", "2024-05-01").unwrap() - 1.17).abs() < 1e-12);
+        assert_eq!(hist.rate_for_date("JPY", "2024-03-31"), None);
+
+        assert!((hist.latest_rate("USD").unwrap() - 0.95).abs() < 1e-12);
+        assert!((hist.latest_rate("GBP").unwrap() - 1.17).abs() < 1e-12);
+        assert_eq!(hist.latest_rate("JPY"), None);
+
+        let map_hist = hist.map_for_date("2024-03-31");
+        assert!((map_hist["USD"] - 0.92).abs() < 1e-12);
+        assert!((map_hist["GBP"] - 1.17).abs() < 1e-12);
     }
 }

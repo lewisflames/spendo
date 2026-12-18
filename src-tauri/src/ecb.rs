@@ -9,13 +9,15 @@
 //! days first and the full history only when a pair needs older days.
 
 use chrono::NaiveDate;
-use std::collections::HashMap;
+use std::borrow::Cow;
 use tokio::sync::OnceCell;
 
+use crate::db;
 use crate::price_source::{FetchedHistory, PriceSource};
 
 const RECENT_URL: &str = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml";
 const FULL_URL: &str = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.xml";
+const CONNECT_TIMEOUT_SECS: u64 = 10;
 /// The last 90 days are about 70 KB.
 const RECENT_TIMEOUT_SECS: u64 = 15;
 /// The full history is about 8 MB.
@@ -28,6 +30,7 @@ fn http_client() -> Result<&'static reqwest::Client, String> {
         return Ok(client);
     }
     let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(CONNECT_TIMEOUT_SECS))
         .user_agent(concat!("Spendo/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
@@ -38,11 +41,29 @@ fn http_client() -> Result<&'static reqwest::Client, String> {
         .ok_or_else(|| "Failed to create HTTP client".to_string())
 }
 
-/// One reference-rate feed: per day (oldest first), units of each currency
-/// one euro buys.
+/// Three-letter uppercase ISO currency code stored inline without heap allocation.
+type CurrencyCode = [u8; 3];
+
+fn parse_currency_code(s: &str) -> Option<CurrencyCode> {
+    let bytes = s.as_bytes();
+    if bytes.len() == 3 && bytes.iter().all(u8::is_ascii_uppercase) {
+        Some([bytes[0], bytes[1], bytes[2]])
+    } else {
+        None
+    }
+}
+
+fn day_rate(day: &[(CurrencyCode, f64)], code: CurrencyCode) -> Option<f64> {
+    day.binary_search_by_key(&code, |(c, _)| *c)
+        .ok()
+        .map(|i| day[i].1)
+}
+
+/// One reference-rate feed: per day (oldest first), sorted units of each
+/// currency one euro buys.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EcbRates {
-    days: Vec<(NaiveDate, HashMap<String, f64>)>,
+    days: Vec<(NaiveDate, Vec<(CurrencyCode, f64)>)>,
 }
 
 impl EcbRates {
@@ -53,8 +74,8 @@ impl EcbRates {
     /// guess.
     pub fn parse(xml: &str) -> Result<EcbRates, String> {
         let xml = strip_comments(xml)?;
-        let mut days: Vec<(NaiveDate, HashMap<String, f64>)> = Vec::new();
-        let mut rest = xml.as_str();
+        let mut days: Vec<(NaiveDate, Vec<(CurrencyCode, f64)>)> = Vec::new();
+        let mut rest: &str = xml.as_ref();
         while let Some(start) = rest.find("<Cube") {
             let after = &rest[start + "<Cube".len()..];
             // `<CubeX` would be another element.
@@ -74,12 +95,12 @@ impl EcbRates {
                 (Some(time), None, None) => {
                     let date = NaiveDate::parse_from_str(time, "%Y-%m-%d")
                         .map_err(|_| format!("The ECB sent an unreadable date ({time})"))?;
-                    days.push((date, HashMap::new()));
+                    days.push((date, Vec::new()));
                 }
                 (None, Some(currency), Some(rate)) => {
-                    if currency.len() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
+                    let Some(code) = parse_currency_code(currency) else {
                         return Err(format!("The ECB sent an unknown currency ({currency})"));
-                    }
+                    };
                     let rate: f64 = rate
                         .parse()
                         .ok()
@@ -88,15 +109,19 @@ impl EcbRates {
                     let Some((_, day)) = days.last_mut() else {
                         return Err(format!("The ECB sent a {currency} rate without a date"));
                     };
-                    if day.insert(currency.to_string(), rate).is_some() {
+                    if day.iter().any(|(c, _)| *c == code) {
                         return Err(format!("The ECB sent {currency} twice for one day"));
                     }
+                    day.push((code, rate));
                 }
                 _ => return Err("The ECB sent a feed in an unknown shape".to_string()),
             }
         }
         if days.is_empty() {
             return Err("The ECB sent no rates".to_string());
+        }
+        for (_, day) in &mut days {
+            day.sort_unstable_by_key(|(c, _)| *c);
         }
         days.sort_by_key(|(date, _)| *date);
         if days.windows(2).any(|w| w[0].0 == w[1].0) {
@@ -114,11 +139,15 @@ impl EcbRates {
     /// publishing (`TRL`, `BGN`…); those would freeze at their last rate, so
     /// they're left to another source.
     pub fn publishes(&self, currency: &str) -> bool {
-        currency == "EUR"
-            || self
-                .days
-                .last()
-                .is_some_and(|(_, day)| day.contains_key(currency))
+        if currency == "EUR" {
+            return true;
+        }
+        let Some(code) = parse_currency_code(currency) else {
+            return false;
+        };
+        self.days
+            .last()
+            .is_some_and(|(_, day)| day_rate(day, code).is_some())
     }
 
     /// Price of one `from` in `to` on each day from `since` (every day when
@@ -130,26 +159,41 @@ impl EcbRates {
         to: &str,
         since: Option<NaiveDate>,
     ) -> Vec<(NaiveDate, f64)> {
-        let per_euro = |day: &HashMap<String, f64>, currency: &str| {
+        enum Lookup {
+            Eur,
+            Code(CurrencyCode),
+        }
+        let resolve = |currency: &str| {
             if currency == "EUR" {
-                Some(1.0)
+                Some(Lookup::Eur)
             } else {
-                day.get(currency).copied()
+                parse_currency_code(currency).map(Lookup::Code)
             }
         };
-        self.days
+        let (Some(from), Some(to)) = (resolve(from), resolve(to)) else {
+            return Vec::new();
+        };
+        let per_euro = |day: &[(CurrencyCode, f64)], lookup: &Lookup| match lookup {
+            Lookup::Eur => Some(1.0),
+            Lookup::Code(code) => day_rate(day, *code),
+        };
+        let start = since.map_or(0, |s| self.days.partition_point(|(date, _)| *date < s));
+        self.days[start..]
             .iter()
-            .filter(|(date, _)| since.is_none_or(|s| *date >= s))
             .filter_map(|(date, day)| {
-                let rate = per_euro(day, to)? / per_euro(day, from)?;
+                let rate = per_euro(day, &to)? / per_euro(day, &from)?;
                 (rate.is_finite() && rate > 0.0).then_some((*date, rate))
             })
             .collect()
     }
 }
 
-/// `xml` without its `<!-- … -->` comments.
-fn strip_comments(xml: &str) -> Result<String, String> {
+/// `xml` without its `<!-- … -->` comments. Borrows `xml` untouched when there
+/// are no comments (the common case for the ~8 MB full ECB history).
+fn strip_comments(xml: &str) -> Result<Cow<'_, str>, String> {
+    if !xml.contains("<!--") {
+        return Ok(Cow::Borrowed(xml));
+    }
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
     while let Some(start) = rest.find("<!--") {
@@ -160,7 +204,7 @@ fn strip_comments(xml: &str) -> Result<String, String> {
         rest = &rest[start + end + "-->".len()..];
     }
     out.push_str(rest);
-    Ok(out)
+    Ok(Cow::Owned(out))
 }
 
 /// `name="value"` pairs (single or double quotes) of one tag.
@@ -201,7 +245,10 @@ async fn download(url: &str, timeout_secs: u64) -> Result<EcbRates, String> {
         .text()
         .await
         .map_err(|e| format!("The ECB sent something odd: {e}"))?;
-    EcbRates::parse(&xml)
+    // Offload parsing (~8 MB full feed) off the Tokio async worker thread.
+    db::run_io(move || Ok(EcbRates::parse(&xml)))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 async fn load(url: &str, timeout_secs: u64) -> Result<EcbRates, String> {
@@ -328,17 +375,18 @@ mod tests {
                 (date("2026-12-10"), 5)
             ]
         );
-        assert_eq!(rates.days[2].1["USD"], 1.0855);
-        assert_eq!(rates.days[0].1["BGN"], 1.9558);
-        assert!(!rates.days[1].1.contains_key("GBP"));
+        assert_eq!(day_rate(&rates.days[2].1, *b"USD"), Some(1.0855));
+        assert_eq!(day_rate(&rates.days[0].1, *b"BGN"), Some(1.9558));
+        assert_eq!(day_rate(&rates.days[1].1, *b"GBP"), None);
     }
 
     #[test]
     fn parses_the_single_line_feed_too() {
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?><gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref"><gesmes:subject>Reference rates</gesmes:subject><Cube><Cube time='2026-12-10'><Cube rate="1.0855" currency="USD"/></Cube></Cube></gesmes:Envelope>"#;
+        assert!(matches!(strip_comments(xml).unwrap(), Cow::Borrowed(_)));
         let rates = EcbRates::parse(xml).unwrap();
         assert_eq!(rates.days.len(), 1);
-        assert_eq!(rates.days[0].1["USD"], 1.0855);
+        assert_eq!(day_rate(&rates.days[0].1, *b"USD"), Some(1.0855));
     }
 
     #[test]
@@ -453,24 +501,20 @@ mod tests {
             .timestamp()
     }
 
-    #[test]
-    fn fetches_pairs_from_the_recent_feed_and_history_only_when_needed() {
+    #[tokio::test]
+    async fn fetches_pairs_from_the_recent_feed_and_history_only_when_needed() {
         let recent = EcbRates::parse(FIXTURE).unwrap();
         let mut older = recent.clone();
-        older.days.insert(
-            0,
-            (
-                date("2026-12-07"),
-                HashMap::from([("USD".to_string(), 1.08)]),
-            ),
-        );
+        older
+            .days
+            .insert(0, (date("2026-12-07"), vec![(*b"USD", 1.08)]));
         let ecb = offline(Ok(recent), Ok(older));
-        let fetch = |symbol: &str, period1| {
-            futures::executor::block_on(ecb.fetch_history(symbol, period1, 0))
-        };
 
         // Up to date since the recent feed's first day: the recent feed.
-        let got = fetch(&Ecb::pair("USD", "EUR"), Some(ts("2026-12-09"))).unwrap();
+        let got = ecb
+            .fetch_history(&Ecb::pair("USD", "EUR"), Some(ts("2026-12-09")), 0)
+            .await
+            .unwrap();
         assert_eq!(got.currency.as_deref(), Some("EUR"));
         assert_eq!(
             got.prices,
@@ -480,31 +524,51 @@ mod tests {
             ]
         );
         // Never fetched, or older than it: the full history.
-        assert_eq!(fetch("USD/EUR", None).unwrap().prices.len(), 4);
         assert_eq!(
-            fetch("USD/EUR", Some(ts("2026-12-07"))).unwrap().prices[0],
+            ecb.fetch_history("USD/EUR", None, 0)
+                .await
+                .unwrap()
+                .prices
+                .len(),
+            4
+        );
+        assert_eq!(
+            ecb.fetch_history("USD/EUR", Some(ts("2026-12-07")), 0)
+                .await
+                .unwrap()
+                .prices[0],
             (ts("2026-12-07"), 1.0 / 1.08)
         );
         // Nothing new since is no error.
-        assert!(fetch("USD/EUR", Some(ts("2026-12-11")))
+        assert!(ecb
+            .fetch_history("USD/EUR", Some(ts("2026-12-11")), 0)
+            .await
             .unwrap()
             .prices
             .is_empty());
         // Currencies it doesn't publish (any more) are left to others.
-        assert!(fetch("BGN/EUR", None).unwrap_err().contains("BGN"));
-        assert!(fetch("USD/ARS", None).unwrap_err().contains("ARS"));
-        assert!(fetch("USDEUR=X", None).is_err());
+        assert!(ecb
+            .fetch_history("BGN/EUR", None, 0)
+            .await
+            .unwrap_err()
+            .contains("BGN"));
+        assert!(ecb
+            .fetch_history("USD/ARS", None, 0)
+            .await
+            .unwrap_err()
+            .contains("ARS"));
+        assert!(ecb.fetch_history("USDEUR=X", None, 0).await.is_err());
     }
 
-    #[test]
-    fn a_feed_that_failed_fails_every_pair() {
+    #[tokio::test]
+    async fn a_feed_that_failed_fails_every_pair() {
         let ecb = offline(Err("offline".to_string()), Err("offline".to_string()));
-        let got = futures::executor::block_on(ecb.fetch_history("USD/EUR", None, 0));
+        let got = ecb.fetch_history("USD/EUR", None, 0).await;
         assert_eq!(got.unwrap_err(), "offline");
         // The full history is only asked for once the recent feed allows it.
         let recent = EcbRates::parse(FIXTURE).unwrap();
         let ecb = offline(Ok(recent), Err("offline".to_string()));
-        let got = futures::executor::block_on(ecb.fetch_history("USD/EUR", None, 0));
+        let got = ecb.fetch_history("USD/EUR", None, 0).await;
         assert_eq!(got.unwrap_err(), "offline");
     }
 }

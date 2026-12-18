@@ -4,6 +4,8 @@
 //! Lots are derived on every request, never stored, so they can't go stale
 //! after an import or a bulk edit.
 
+use std::collections::VecDeque;
+
 /// Share amounts below this are treated as zero (float dust from summing
 /// share counts as `f64`).
 const SHARE_EPS: f64 = 1e-9;
@@ -103,93 +105,142 @@ pub fn replay(events: &[LotEvent], method: CostMethod) -> LotSummary {
             .then_with(|| (a.shares < 0.0).cmp(&(b.shares < 0.0)))
     });
 
-    let mut summary = LotSummary::default();
+    let mut open_lots: VecDeque<Lot> = VecDeque::new();
+    let mut open_shares = 0.0f64;
+    let mut disposals: Vec<Disposal> = Vec::new();
+    let mut warning: Option<String> = None;
+
     for e in ordered {
         if e.shares.abs() < SHARE_EPS {
             continue;
         }
-        let open = summary.open_shares();
+        let open = open_shares;
         let after = open + e.shares;
         if e.cost.abs() < VALUE_EPS && open > SHARE_EPS && after > SHARE_EPS {
             let ratio = after / open;
-            for lot in &mut summary.open_lots {
+            let mut new_open = 0.0;
+            for lot in &mut open_lots {
                 lot.shares *= ratio;
+                new_open += lot.shares;
             }
+            open_shares = new_open;
             continue;
         }
         if e.shares > 0.0 {
-            summary.open_lots.push(Lot {
+            open_lots.push_back(Lot {
                 acquired: e.date.clone(),
                 shares: e.shares,
                 basis: e.cost,
             });
+            open_shares += e.shares;
         } else {
-            sell(&mut summary, e, method);
+            sell(
+                &mut open_lots,
+                &mut open_shares,
+                &mut disposals,
+                &mut warning,
+                e,
+                method,
+            );
         }
     }
-    summary
+    LotSummary {
+        open_lots: Vec::from(open_lots),
+        disposals,
+        warning,
+    }
 }
 
-fn sell(summary: &mut LotSummary, e: &LotEvent, method: CostMethod) {
+fn sell(
+    open_lots: &mut VecDeque<Lot>,
+    open_shares: &mut f64,
+    disposals: &mut Vec<Disposal>,
+    warning: &mut Option<String>,
+    e: &LotEvent,
+    method: CostMethod,
+) {
     let sold = -e.shares;
     let proceeds = -e.cost;
-    let open = summary.open_shares();
+    let open = *open_shares;
     let matched = sold.min(open.max(0.0));
 
     if matched > SHARE_EPS {
         match method {
             CostMethod::Fifo => {
                 let mut remaining = matched;
-                for lot in &mut summary.open_lots {
-                    if remaining < SHARE_EPS {
+                while remaining >= SHARE_EPS {
+                    let Some(front) = open_lots.front_mut() else {
                         break;
+                    };
+                    if front.shares <= 0.0 {
+                        open_lots.pop_front();
+                        continue;
                     }
-                    let take = remaining.min(lot.shares);
-                    let basis = lot.basis * take / lot.shares;
-                    summary.disposals.push(Disposal {
+                    let take = remaining.min(front.shares);
+                    let basis = front.basis * take / front.shares;
+                    disposals.push(Disposal {
                         date: e.date.clone(),
-                        acquired: Some(lot.acquired.clone()),
+                        acquired: Some(front.acquired.clone()),
                         shares: take,
                         proceeds: proceeds * take / sold,
                         basis,
                     });
-                    lot.shares -= take;
-                    lot.basis -= basis;
+                    front.shares -= take;
+                    front.basis -= basis;
                     remaining -= take;
+                    *open_shares -= take;
+                    if front.shares < SHARE_EPS {
+                        *open_shares -= front.shares;
+                        open_lots.pop_front();
+                    }
+                }
+                if open_lots.is_empty() {
+                    *open_shares = 0.0;
+                } else {
+                    *open_shares = open_shares.max(0.0);
                 }
             }
             CostMethod::Average => {
                 let fraction = matched / open;
                 let mut basis = 0.0;
-                for lot in &mut summary.open_lots {
+                for lot in open_lots.iter_mut() {
                     let part = lot.basis * fraction;
                     basis += part;
                     lot.basis -= part;
                     lot.shares -= lot.shares * fraction;
                 }
-                summary.disposals.push(Disposal {
+                disposals.push(Disposal {
                     date: e.date.clone(),
                     acquired: None,
                     shares: matched,
                     proceeds: proceeds * matched / sold,
                     basis,
                 });
+                let mut new_open = 0.0;
+                open_lots.retain(|l| {
+                    if l.shares >= SHARE_EPS {
+                        new_open += l.shares;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                *open_shares = new_open;
             }
         }
-        summary.open_lots.retain(|l| l.shares >= SHARE_EPS);
     }
 
     let excess = sold - matched;
     if excess > SHARE_EPS {
-        summary.disposals.push(Disposal {
+        disposals.push(Disposal {
             date: e.date.clone(),
             acquired: None,
             shares: excess,
             proceeds: proceeds * excess / sold,
             basis: 0.0,
         });
-        if summary.warning.is_none() {
-            summary.warning = Some(format!(
+        if warning.is_none() {
+            *warning = Some(format!(
                 "Sold more shares than held on {}; the extra counts as zero cost",
                 e.date
             ));
@@ -336,5 +387,25 @@ mod tests {
         );
         assert!(s.open_lots.is_empty());
         assert!(close(s.realized_gain(), 180.0));
+    }
+
+    #[test]
+    fn large_fifo_sequence_pops_exhausted_lots_accurately() {
+        let mut events = Vec::new();
+        for i in 0..1_000 {
+            let day = format!("2020-{:02}-{:02}", (i / 28) % 12 + 1, i % 28 + 1);
+            events.push(ev(&day, 2.0, 200.0));
+        }
+        for i in 0..500 {
+            let day = format!("2024-{:02}-{:02}", (i / 28) % 12 + 1, i % 28 + 1);
+            events.push(ev(&day, -3.0, -360.0));
+        }
+        let s = replay(&events, CostMethod::Fifo);
+        assert!(s.warning.is_none());
+        // 2000 bought @ 100, 1500 sold @ 120 -> 500 open @ 100, +30,000 realized.
+        assert!(close(s.open_shares(), 500.0));
+        assert!(close(s.open_basis(), 50_000.0));
+        assert!(close(s.realized_gain(), 30_000.0));
+        assert_eq!(s.open_lots.len(), 250);
     }
 }

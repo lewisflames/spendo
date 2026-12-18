@@ -14,9 +14,41 @@ use crate::yahoo::{
     derive_yahoo_symbols, fx_pair_symbol, quote_currency_for_symbol, Yahoo, SUPPORTED_CRYPTO_FIAT,
 };
 
-/// Denominator used when storing fetched prices as integer fractions.
-/// 10^4 keeps four decimal places (sub-penny quotes quantize to zero).
+/// Base denominator used when storing fetched prices >= 1.0 (four decimal
+/// places). Sub-unit prices scale up adaptively via [`price_to_fraction`] so
+/// penny stocks and low-unit FX pairs (e.g. VND/EUR) retain ~8 significant
+/// digits without quantizing to zero.
 const PRICE_SCALE: i64 = 10_000;
+
+/// Convert a positive finite price to an integer fraction `(value_num, value_denom)`.
+/// Prices >= 1.0 use `PRICE_SCALE` (stepping down to 1 for huge values to avoid
+/// `i64` overflow); sub-unit prices choose a power-of-10 denominator (up to
+/// `10^18`) keeping ~8 significant digits. Returns `None` if non-finite,
+/// non-positive, overflowing, or rounding to `<= 0`.
+fn price_to_fraction(price: f64) -> Option<(i64, i64)> {
+    if !price.is_finite() || price <= 0.0 {
+        return None;
+    }
+    let denom: i64 = if price >= 1.0 {
+        if price * (PRICE_SCALE as f64) <= 1e15 {
+            PRICE_SCALE
+        } else if price <= 1e18 {
+            1
+        } else {
+            return None;
+        }
+    } else {
+        let exp = (-price.log10().floor()) as i32;
+        let decimals = (exp + 7).clamp(4, 18) as u32;
+        10i64.pow(decimals)
+    };
+    let scaled = (price * denom as f64).round();
+    if !scaled.is_finite() || scaled < 1.0 || scaled >= i64::MAX as f64 {
+        return None;
+    }
+    let value_num = scaled as i64;
+    (value_num > 0).then_some((value_num, denom))
+}
 
 /// Upper bound on simultaneous history requests to one source.
 const MAX_CONCURRENT_FETCHES: usize = 5;
@@ -116,45 +148,106 @@ struct RawPrice {
     quote: String,
 }
 
-/// Latest `rn`-th price day per commodity (one price per day, see
-/// [`DAY_PRICES`]). Keyed by commodity GUID (a mnemonic can repeat across
-/// namespaces, e.g. the same ticker on two exchanges) with the mnemonic kept
-/// for display only.
-fn nth_price_raw(conn: &Connection, rn: u32) -> Result<Vec<RawPrice>, AppError> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT guid, mnemonic, price, date, quote FROM (
-                    SELECT c.guid, c.mnemonic,
-                        {} as price,
-                        p.date,
-                        cur.mnemonic as quote,
-                        ROW_NUMBER() OVER (PARTITION BY c.guid ORDER BY p.date DESC) as rn
-                    FROM {DAY_PRICES} p
-                    JOIN commodities c ON c.guid = p.commodity_guid
-                    JOIN commodities cur ON cur.guid = p.currency_guid
-                    WHERE c.namespace != 'CURRENCY'
-                 ) WHERE rn = ?1",
+/// Latest (and optionally previous) cached security price, normalized to the
+/// report currency alongside the latest price's raw quote currency.
+#[derive(Debug, Clone)]
+pub struct CachedSecurityPrice {
+    pub price: f64,
+    pub date: String,
+    pub quote_currency: String,
+    pub prev_price: Option<f64>,
+}
+
+/// Latest and (optionally) previous day's raw price per non-currency commodity,
+/// using per-commodity indexed `LIMIT 1` lookups instead of a full-table double
+/// window sort. Tie-breaking matches [`DAY_PRICES`]: latest day
+/// (`substr(date, 1, 10) DESC`), manual price first, then later time and later
+/// guid.
+fn fetch_raw_security_prices(
+    conn: &Connection,
+    include_prev: bool,
+) -> Result<Vec<(RawPrice, Option<RawPrice>)>, AppError> {
+    let commodities: Vec<(String, String)> = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT guid, mnemonic FROM commodities WHERE namespace != 'CURRENCY'",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    if commodities.is_empty() {
+        return Ok(vec![]);
+    }
+
+    let latest_sql = format!(
+        "SELECT {} AS price, p.date, cur.mnemonic AS quote
+         FROM prices p
+         JOIN commodities cur ON cur.guid = p.currency_guid
+         WHERE p.commodity_guid = ?1
+         ORDER BY substr(p.date, 1, 10) DESC, (p.source IS 'manual') DESC, p.date DESC, p.guid DESC
+         LIMIT 1",
         utils::PRICE_AMOUNT
-    ))?;
+    );
+    let prev_sql = format!(
+        "SELECT {} AS price, p.date, cur.mnemonic AS quote
+         FROM prices p
+         JOIN commodities cur ON cur.guid = p.currency_guid
+         WHERE p.commodity_guid = ?1
+           AND substr(p.date, 1, 10) < substr(?2, 1, 10)
+         ORDER BY substr(p.date, 1, 10) DESC, (p.source IS 'manual') DESC, p.date DESC, p.guid DESC
+         LIMIT 1",
+        utils::PRICE_AMOUNT
+    );
 
-    let rows = stmt
-        .query_map([rn], |row| {
-            Ok(RawPrice {
-                commodity_guid: row.get(0)?,
-                mnemonic: row.get(1)?,
-                price: row.get(2)?,
-                date: row.get(3)?,
-                quote: row.get(4)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut latest_stmt = conn.prepare_cached(&latest_sql)?;
+    let mut prev_stmt = if include_prev {
+        Some(conn.prepare_cached(&prev_sql)?)
+    } else {
+        None
+    };
 
-    Ok(rows)
+    let mut out = Vec::with_capacity(commodities.len());
+    for (guid, mnemonic) in commodities {
+        let latest: Option<(f64, String, String)> = latest_stmt
+            .query_row([&guid], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .optional()?;
+        let Some((price, date, quote)) = latest else {
+            continue;
+        };
+        let prev = match prev_stmt.as_mut() {
+            Some(stmt) => stmt
+                .query_row(rusqlite::params![&guid, &date], |row| {
+                    Ok(RawPrice {
+                        commodity_guid: guid.clone(),
+                        mnemonic: mnemonic.clone(),
+                        price: row.get(0)?,
+                        date: row.get(1)?,
+                        quote: row.get(2)?,
+                    })
+                })
+                .optional()?,
+            None => None,
+        };
+        out.push((
+            RawPrice {
+                commodity_guid: guid,
+                mnemonic,
+                price,
+                date,
+                quote,
+            },
+            prev,
+        ));
+    }
+
+    Ok(out)
 }
 
 fn get_latest_live_prices(conn: &Connection) -> Result<Vec<PriceEntry>, AppError> {
-    Ok(nth_price_raw(conn, 1)?
+    Ok(fetch_raw_security_prices(conn, false)?
         .into_iter()
-        .map(|p| PriceEntry {
+        .map(|(p, _)| PriceEntry {
             mnemonic: p.mnemonic,
             price: p.price,
             price_date: p.date,
@@ -394,59 +487,55 @@ fn write_history_prices(
     if history.is_empty() {
         return Ok(false);
     }
-    // Drop points whose timestamp can't be converted instead of stamping them
-    // with today's date — a fabricated date is worse than a missing quote.
-    let dated: Vec<(String, f64)> = history
+    // Filter out non-finite, non-positive, unrepresentable, or unconvertible
+    // points BEFORE computing `[min_date, max_date]` and running DELETE so a
+    // bad quote never wipes valid cached history.
+    let dated: Vec<(String, i64, i64)> = history
         .iter()
         .filter_map(|(ts, price)| {
-            chrono::DateTime::from_timestamp(*ts, 0)
-                .map(|dt| (dt.format("%Y-%m-%d").to_string(), *price))
+            let (value_num, value_denom) = price_to_fraction(*price)?;
+            let dt = chrono::DateTime::from_timestamp(*ts, 0)?;
+            Some((dt.format("%Y-%m-%d").to_string(), value_num, value_denom))
         })
         .collect();
     if dated.is_empty() {
         return Ok(false);
     }
     let (min_date, max_date) = dated.iter().fold(
-        (dated[0].0.clone(), dated[0].0.clone()),
-        |(mn, mx), (d, _)| (mn.min(d.clone()), mx.max(d.clone())),
+        (dated[0].0.as_str(), dated[0].0.as_str()),
+        |(mn, mx), (d, _, _)| (mn.min(d.as_str()), mx.max(d.as_str())),
     );
     conn.execute(
         &format!(
             "DELETE FROM prices
-             WHERE commodity_guid = ?1 AND substr(date, 1, 10) BETWEEN ?2 AND ?3 AND {}",
+             WHERE commodity_guid = ?1
+               AND date >= ?2
+               AND date < date(?3, '+1 day')
+               AND {}",
             fetched_sources_sql()
         ),
         rusqlite::params![commodity_guid, min_date, max_date],
     )?;
 
-    let insert_sql = format!(
+    let mut insert = conn.prepare_cached(
         "INSERT OR REPLACE INTO prices
              (guid, commodity_guid, currency_guid, value_num, value_denom, date, source)
-         VALUES (?1, ?2, ?3, ?4, {PRICE_SCALE}, ?5, ?6)"
-    );
-    let mut insert = conn.prepare(&insert_sql)?;
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?;
 
-    let mut wrote = false;
-    for (date_str, price) in &dated {
-        // Yahoo occasionally returns 0/NaN closes; casting those to the scaled
-        // integer would store `i64::MAX` (inf) or a bogus 0 and poison every
-        // later conversion.
-        if !price.is_finite() || *price <= 0.0 {
-            continue;
-        }
+    for (date_str, value_num, value_denom) in &dated {
         let price_guid = format!("{}-{}", commodity_guid, date_str);
-        let value_num = (*price * PRICE_SCALE as f64).round() as i64;
         insert.execute(rusqlite::params![
             price_guid,
             commodity_guid,
             currency_guid,
             value_num,
+            value_denom,
             date_str,
             source.as_str()
         ])?;
-        wrote = true;
     }
-    Ok(wrote)
+    Ok(true)
 }
 
 pub(crate) fn write_price_data(
@@ -467,22 +556,22 @@ pub(crate) fn write_price_data(
 }
 
 /// Register one candidate Yahoo symbol for a commodity, keeping the earliest
-/// `period1` across every commodity that shares the symbol. Candidate order is
+/// `period1` across every commodity that shares the symbol (`None` means full
+/// 10-year history and dominates any incremental timestamp). Candidate order is
 /// preserved per commodity so `assemble_result` can pick a deterministic winner.
 fn register_symbol(
     candidates_by_commodity: &mut HashMap<String, Vec<String>>,
-    all_symbols: &mut Vec<String>,
     symbol_period1: &mut HashMap<String, Option<i64>>,
     commodity_guid: &str,
     sym: String,
     period1: Option<i64>,
 ) {
-    all_symbols.push(sym.clone());
     match symbol_period1.get_mut(&sym) {
         Some(entry) => match (*entry, period1) {
-            (None, Some(p)) => *entry = Some(p),
+            (None, _) => {}
+            (Some(_), None) => *entry = None,
             (Some(e), Some(p)) if p < e => *entry = Some(p),
-            _ => {}
+            (Some(_), Some(_)) => {}
         },
         None => {
             symbol_period1.insert(sym.clone(), period1);
@@ -500,13 +589,24 @@ pub(crate) async fn fetch_prices_remote(
     let now = utils::iso_now();
     let symbols = plan_symbols(&pre)?;
     let report = pre.report_currency.clone().unwrap_or_default();
-    let security_requests: Vec<(String, Option<i64>)> = symbols
-        .all_symbols
+    let commodity_groups: Vec<Vec<(String, Option<i64>)>> = pre
+        .commodities
         .iter()
-        .map(|sym| {
-            (
-                sym.clone(),
-                symbols.symbol_period1.get(sym).copied().flatten(),
+        .filter_map(|c| {
+            let candidates = symbols.candidates_by_commodity.get(&c.guid)?;
+            if candidates.is_empty() {
+                return None;
+            }
+            Some(
+                candidates
+                    .iter()
+                    .map(|sym| {
+                        (
+                            sym.clone(),
+                            symbols.symbol_period1.get(sym).copied().flatten(),
+                        )
+                    })
+                    .collect(),
             )
         })
         .collect();
@@ -515,7 +615,7 @@ pub(crate) async fn fetch_prices_remote(
     // then Yahoo again, only for the rates the ECB couldn't give.
     let ecb = Ecb::new();
     let ((mut yahoo_history, mut yahoo_errors), ecb_fx) = tokio::join!(
-        fetch_all_histories(Yahoo, security_requests, symbols.period2),
+        fetch_candidate_groups(Yahoo, commodity_groups, symbols.period2),
         fetch_ecb_rates(&ecb, &symbols.fx_pairs, &report, symbols.period2),
     );
     let fallback = yahoo_fx_requests(&symbols.fx_pairs, &ecb_fx, &report);
@@ -529,7 +629,9 @@ pub(crate) async fn fetch_prices_remote(
         );
     }
     if !fallback.is_empty() {
-        let (history, errors) = fetch_all_histories(Yahoo, fallback, symbols.period2).await;
+        let fx_groups: Vec<Vec<(String, Option<i64>)>> =
+            fallback.chunks(2).map(|pair| pair.to_vec()).collect();
+        let (history, errors) = fetch_candidate_groups(Yahoo, fx_groups, symbols.period2).await;
         yahoo_history.extend(history);
         yahoo_errors.extend(errors);
     }
@@ -558,8 +660,6 @@ struct SymbolPlan {
     /// same-ticker commodities independent and the winning candidate
     /// deterministic.
     candidates_by_commodity: HashMap<String, Vec<String>>,
-    /// Every security symbol to fetch from Yahoo.
-    all_symbols: Vec<String>,
     /// Earliest period1 per Yahoo symbol (across commodities sharing it).
     symbol_period1: HashMap<String, Option<i64>>,
     /// Each book currency other than the report currency.
@@ -584,7 +684,6 @@ fn plan_symbols(pre: &PriceFetchPlan) -> Result<SymbolPlan, AppError> {
         .timestamp();
 
     let mut candidates_by_commodity: HashMap<String, Vec<String>> = HashMap::new();
-    let mut all_symbols: Vec<String> = vec![];
     // Earliest period1 per Yahoo symbol (across all commodities sharing that symbol)
     let mut symbol_period1: HashMap<String, Option<i64>> = HashMap::new();
 
@@ -603,7 +702,6 @@ fn plan_symbols(pre: &PriceFetchPlan) -> Result<SymbolPlan, AppError> {
         for sym in candidates {
             register_symbol(
                 &mut candidates_by_commodity,
-                &mut all_symbols,
                 &mut symbol_period1,
                 &c.guid,
                 sym,
@@ -628,13 +726,8 @@ fn plan_symbols(pre: &PriceFetchPlan) -> Result<SymbolPlan, AppError> {
         None => vec![],
     };
 
-    // Remove duplicates
-    all_symbols.sort();
-    all_symbols.dedup();
-
     Ok(SymbolPlan {
         candidates_by_commodity,
-        all_symbols,
         symbol_period1,
         fx_pairs,
         period2,
@@ -651,48 +744,78 @@ struct FetchOutcome {
     ecb_fx: HashMap<String, Result<FetchedHistory, String>>,
 }
 
-/// Fetch every `(symbol, period1)` from `source` concurrently, with a
-/// concurrency limit: (histories, errors) by symbol.
-async fn fetch_all_histories<S>(
+/// Probe each group's candidate `(symbol, period1)` list sequentially,
+/// stopping at the first symbol that returns a history, while running groups
+/// concurrently with at most `MAX_CONCURRENT_FETCHES` in-flight requests.
+/// Shared candidate symbols across groups are deduplicated so `source` is
+/// asked at most once per symbol.
+async fn fetch_candidate_groups<S>(
     source: S,
-    requests: Vec<(String, Option<i64>)>,
+    groups: Vec<Vec<(String, Option<i64>)>>,
     period2: i64,
 ) -> (HashMap<String, FetchedHistory>, HashMap<String, String>)
 where
-    S: PriceSource + Copy + Send + Sync + 'static,
+    S: PriceSource + Clone + Send + Sync + 'static,
 {
-    let mut histories: HashMap<String, FetchedHistory> = HashMap::new();
-    let mut errors: HashMap<String, String> = HashMap::new();
-
+    type SymbolCell = std::sync::Arc<tokio::sync::OnceCell<Result<FetchedHistory, String>>>;
+    let cache: std::sync::Arc<std::sync::Mutex<HashMap<String, SymbolCell>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
     let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_FETCHES));
-    let mut handles = Vec::new();
-    for (sym, p1) in requests {
-        let permit = std::sync::Arc::clone(&semaphore);
+
+    let mut handles = Vec::with_capacity(groups.len());
+    for candidates in groups {
+        let cache = std::sync::Arc::clone(&cache);
+        let semaphore = std::sync::Arc::clone(&semaphore);
+        let source = source.clone();
         handles.push(tokio::spawn(async move {
-            // A closed semaphore would mean the runtime is shutting down; map
-            // it into the result tuple instead of panicking the task.
-            match permit.acquire().await {
-                Ok(_guard) => {
-                    let result = source.fetch_history(&sym, p1, period2).await;
-                    (sym, result)
+            for (sym, p1) in candidates {
+                let cell = {
+                    let mut map = db::lock(&cache);
+                    std::sync::Arc::clone(
+                        map.entry(sym.clone())
+                            .or_insert_with(|| std::sync::Arc::new(tokio::sync::OnceCell::new())),
+                    )
+                };
+                let result = cell
+                    .get_or_init(|| {
+                        let semaphore = std::sync::Arc::clone(&semaphore);
+                        let source = source.clone();
+                        let sym = sym.clone();
+                        async move {
+                            // A closed semaphore would mean the runtime is shutting down;
+                            // map it into an error instead of panicking the task.
+                            match semaphore.acquire().await {
+                                Ok(_guard) => source.fetch_history(&sym, p1, period2).await,
+                                Err(e) => Err(format!("Fetch scheduler unavailable: {e}")),
+                            }
+                        }
+                    })
+                    .await;
+                if result.is_ok() {
+                    break;
                 }
-                Err(e) => (sym, Err(format!("Fetch scheduler unavailable: {e}"))),
             }
         }));
     }
 
-    let results = futures::future::join_all(handles).await;
-    for result in results {
-        match result {
-            Ok((sym, Ok(history))) => {
-                histories.insert(sym, history);
+    let mut histories: HashMap<String, FetchedHistory> = HashMap::new();
+    let mut errors: HashMap<String, String> = HashMap::new();
+    for handle in handles {
+        if let Err(e) = handle.await {
+            errors.insert("unknown".to_string(), format!("Task failed: {e}"));
+        }
+    }
+
+    let map = db::lock(&cache);
+    for (sym, cell) in map.iter() {
+        match cell.get() {
+            Some(Ok(history)) => {
+                histories.insert(sym.clone(), history.clone());
             }
-            Ok((sym, Err(e))) => {
-                errors.insert(sym, e);
+            Some(Err(e)) => {
+                errors.insert(sym.clone(), e.clone());
             }
-            Err(e) => {
-                errors.insert("unknown".to_string(), format!("Task failed: {}", e));
-            }
+            None => {}
         }
     }
 
@@ -800,7 +923,6 @@ fn assemble_result(
     let yahoo_history = &outcome.yahoo_history;
     let yahoo_errors = &outcome.yahoo_errors;
 
-    let mut assigned_guids: HashSet<String> = HashSet::new();
     let mut latest_prices: Vec<PriceEntry> = vec![];
     let mut writes: Vec<PendingPriceWrite> = vec![];
     let mut errors: Vec<PriceError> = vec![];
@@ -832,7 +954,6 @@ fn assemble_result(
             }
             continue;
         };
-        assigned_guids.insert(c.guid.clone());
 
         if let Some((_, latest_price)) = history.prices.last() {
             // Yahoo's meta currency beats the symbol-shape heuristic.
@@ -891,24 +1012,6 @@ fn assemble_result(
         }
     }
 
-    for c in &commodities {
-        if !assigned_guids.contains(&c.guid) && !already_fetched.contains(&c.guid) {
-            let candidates = candidates_by_commodity
-                .get(&c.guid)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let first_error = candidates
-                .iter()
-                .find_map(|sym| yahoo_errors.get(sym))
-                .cloned()
-                .unwrap_or_else(|| format!("No price found (tried: {})", candidates.join(", ")));
-            errors.push(PriceError {
-                mnemonic: c.mnemonic.clone(),
-                error: first_error,
-            });
-        }
-    }
-
     // Exchange rates, written to each currency's own GUID; failures are
     // surfaced so missing conversions are visible.
     if let (Some(report), Some(report_guid)) = (&report_currency, &report_currency_guid) {
@@ -938,68 +1041,128 @@ fn assemble_result(
     )
 }
 
+fn normalize_raw_price(
+    p: &RawPrice,
+    report_currency: &str,
+    fx_history: Option<&fx::FxHistory>,
+) -> f64 {
+    if report_currency.is_empty() || p.quote == report_currency {
+        return p.price;
+    }
+    let rate = fx_history
+        .and_then(|fx| fx.rate_for_date(&p.quote, &p.date))
+        .unwrap_or(1.0);
+    p.price * rate
+}
+
+/// Latest and previous security prices normalized to `report_currency`, plus
+/// each commodity's latest raw quote currency, in one pass reusing a
+/// caller-loaded `FxHistory`.
+pub fn get_cached_security_prices_with_fx(
+    conn: &Connection,
+    report_currency: &str,
+    fx_history: &fx::FxHistory,
+) -> Result<HashMap<String, CachedSecurityPrice>, AppError> {
+    let rows = fetch_raw_security_prices(conn, true)?;
+    Ok(rows
+        .into_iter()
+        .map(|(latest, prev)| {
+            let price = normalize_raw_price(&latest, report_currency, Some(fx_history));
+            let prev_price = prev
+                .as_ref()
+                .map(|p| normalize_raw_price(p, report_currency, Some(fx_history)));
+            (
+                latest.commodity_guid,
+                CachedSecurityPrice {
+                    price,
+                    date: latest.date,
+                    quote_currency: latest.quote,
+                    prev_price,
+                },
+            )
+        })
+        .collect())
+}
+
 /// Latest price per commodity GUID, normalized to the report currency.
 pub fn get_cached_prices_map(conn: &Connection) -> Result<HashMap<String, f64>, AppError> {
-    Ok(latest_prices_normalized(conn, 1)?
+    let rows = fetch_raw_security_prices(conn, false)?;
+    if rows.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let report_mnemonic = fx::report_currency_or_empty(conn)?;
+    let needs_fx = !report_mnemonic.is_empty()
+        && rows
+            .iter()
+            .any(|(latest, _)| latest.quote != report_mnemonic);
+    let fx_history = if needs_fx {
+        Some(fx::FxHistory::load(conn)?)
+    } else {
+        None
+    };
+    Ok(rows
         .into_iter()
-        .map(|p| (p.commodity_guid, p.price))
+        .map(|(latest, _)| {
+            let price = normalize_raw_price(&latest, &report_mnemonic, fx_history.as_ref());
+            (latest.commodity_guid, price)
+        })
         .collect())
 }
 
 /// Price map keyed by commodity GUID: (price, price date).
+#[cfg(test)]
 type PriceDateMap = HashMap<String, (f64, String)>;
 
-/// Latest and second-latest price maps in one pass: one `nth_price_raw` scan
-/// per rank and a single `FxHistory::load` shared by both normalizations.
+/// Latest and second-latest price maps in one pass, using indexed per-commodity
+/// lookups and zero-allocation FX lookups.
+#[cfg(test)]
 pub fn get_cached_price_maps(conn: &Connection) -> Result<(PriceDateMap, PriceDateMap), AppError> {
-    let latest = nth_price_raw(conn, 1)?;
-    let prev = nth_price_raw(conn, 2)?;
-    if latest.is_empty() && prev.is_empty() {
+    let rows = fetch_raw_security_prices(conn, true)?;
+    if rows.is_empty() {
         return Ok((HashMap::new(), HashMap::new()));
     }
     let report_mnemonic = fx::report_currency_or_empty(conn)?;
-    let fx_history = fx::FxHistory::load(conn)?;
-    // One rate map per distinct price date instead of one query per commodity.
-    let mut rates_by_date: HashMap<String, HashMap<String, f64>> = HashMap::new();
-    let normalize = |rows: Vec<RawPrice>,
-                     rates_by_date: &mut HashMap<String, HashMap<String, f64>>|
-     -> PriceDateMap {
-        rows.into_iter()
-            .map(|p| {
-                let normalized = if p.quote == report_mnemonic {
-                    p.price
-                } else {
-                    let rates = rates_by_date
-                        .entry(p.date.clone())
-                        .or_insert_with(|| fx_history.map_for_date(&p.date));
-                    p.price * rates.get(&p.quote).copied().unwrap_or(1.0)
-                };
-                (p.commodity_guid, (normalized, p.date))
-            })
-            .collect()
+    let needs_fx = !report_mnemonic.is_empty()
+        && rows.iter().any(|(latest, prev)| {
+            latest.quote != report_mnemonic
+                || prev.as_ref().is_some_and(|p| p.quote != report_mnemonic)
+        });
+    let fx_history = if needs_fx {
+        Some(fx::FxHistory::load(conn)?)
+    } else {
+        None
     };
-    let latest_map = normalize(latest, &mut rates_by_date);
-    let prev_map = normalize(prev, &mut rates_by_date);
+    let mut latest_map = HashMap::with_capacity(rows.len());
+    let mut prev_map = HashMap::with_capacity(rows.len());
+    for (latest, prev) in rows {
+        let price = normalize_raw_price(&latest, &report_mnemonic, fx_history.as_ref());
+        latest_map.insert(latest.commodity_guid.clone(), (price, latest.date));
+        if let Some(p) = prev {
+            let prev_price = normalize_raw_price(&p, &report_mnemonic, fx_history.as_ref());
+            prev_map.insert(p.commodity_guid, (prev_price, p.date));
+        }
+    }
     Ok((latest_map, prev_map))
 }
 
 /// Date-ordered price history per commodity GUID, loaded once per request for
 /// as-of valuations (e.g. the net worth trend). Lookups normalize to the
-/// report currency at the price's own date, like `latest_prices_normalized`.
+/// report currency at the price's own date, like `get_cached_prices_map`.
 pub struct PriceHistory {
-    /// Commodity GUID → ascending [(date, price, quote mnemonic)], one entry per date.
+    /// Commodity GUID → ascending [(day, price, quote mnemonic)], one entry
+    /// per day (`YYYY-MM-DD`, truncated from any stored timestamp).
     by_commodity: HashMap<String, Vec<(String, f64, String)>>,
 }
 
 impl PriceHistory {
     pub fn load(conn: &Connection) -> Result<PriceHistory, AppError> {
         let mut stmt = conn.prepare(&format!(
-            "SELECT c.guid, p.date, {} as price, cur.mnemonic
+            "SELECT c.guid, substr(p.date, 1, 10) AS day, {} as price, cur.mnemonic
              FROM {DAY_PRICES} p
              JOIN commodities c ON c.guid = p.commodity_guid
              JOIN commodities cur ON cur.guid = p.currency_guid
              WHERE c.namespace != 'CURRENCY'
-             ORDER BY c.guid ASC, p.date ASC",
+             ORDER BY c.guid ASC, day ASC",
             utils::PRICE_AMOUNT
         ))?;
         let rows = stmt.query_map([], |row| {
@@ -1012,12 +1175,12 @@ impl PriceHistory {
         })?;
         let mut by_commodity: HashMap<String, Vec<(String, f64, String)>> = HashMap::new();
         for row in rows {
-            let (guid, date, price, quote) = row?;
-            // One row per day already (`DAY_PRICES`).
+            let (guid, day, price, quote) = row?;
+            // One row per day already (`DAY_PRICES`), normalized to YYYY-MM-DD.
             by_commodity
                 .entry(guid)
                 .or_default()
-                .push((date, price, quote));
+                .push((day, price, quote));
         }
         Ok(PriceHistory { by_commodity })
     }
@@ -1033,55 +1196,15 @@ impl PriceHistory {
         fx_history: &fx::FxHistory,
     ) -> Option<f64> {
         let evs = self.by_commodity.get(commodity_guid)?;
-        let idx = evs.partition_point(|(d, _, _)| d.as_str() <= date);
+        let day = date.get(..10).unwrap_or(date);
+        let idx = evs.partition_point(|(d, _, _)| d.as_str() <= day);
         let (price_date, price, quote) = &evs[idx.saturating_sub(1)];
-        if quote == report_currency {
+        if report_currency.is_empty() || quote == report_currency {
             return Some(*price);
         }
-        let rate = fx_history
-            .map_for_date(price_date)
-            .get(quote)
-            .copied()
-            .unwrap_or(1.0);
+        let rate = fx_history.rate_for_date(quote, price_date).unwrap_or(1.0);
         Some(price * rate)
     }
-}
-
-/// Latest-price rows with `price` normalized to the report currency. Single
-/// window-function scan plus one FX-history scan shared by every cached-price
-/// map above.
-fn latest_prices_normalized(conn: &Connection, rn: u32) -> Result<Vec<RawPrice>, AppError> {
-    let rows = nth_price_raw(conn, rn)?;
-    if rows.is_empty() {
-        return Ok(vec![]);
-    }
-    let report_mnemonic = fx::report_currency_or_empty(conn)?;
-    let fx_history = fx::FxHistory::load(conn)?;
-    // One rate map per distinct price date instead of one query per commodity.
-    let mut rates_by_date: HashMap<String, HashMap<String, f64>> = HashMap::new();
-    rows.into_iter()
-        .map(|p| {
-            let price = if p.quote == report_mnemonic {
-                p.price
-            } else {
-                let rates = rates_by_date
-                    .entry(p.date.clone())
-                    .or_insert_with(|| fx_history.map_for_date(&p.date));
-                p.price * rates.get(&p.quote).copied().unwrap_or(1.0)
-            };
-            Ok(RawPrice { price, ..p })
-        })
-        .collect()
-}
-
-/// Quote currency mnemonic per commodity GUID (from each commodity's latest
-/// price), used as the cost-basis currency proxy for stock accounts. One query
-/// instead of one lookup per commodity.
-pub fn latest_quote_currencies(conn: &Connection) -> Result<HashMap<String, String>, AppError> {
-    Ok(nth_price_raw(conn, 1)?
-        .into_iter()
-        .map(|p| (p.commodity_guid, p.quote))
-        .collect())
 }
 
 #[tauri::command]
@@ -1169,7 +1292,7 @@ pub(crate) fn write_prices_and_log(
     conn: &Connection,
     write_data: &PendingPriceWrites,
 ) -> Result<(), AppError> {
-    db::with_tx_err(conn, || {
+    let wrote = db::with_tx_err(conn, || {
         let wrote = write_price_data(conn, write_data)?;
         if wrote {
             conn.execute(
@@ -1177,8 +1300,12 @@ pub(crate) fn write_prices_and_log(
                 rusqlite::params![utils::iso_now()],
             )?;
         }
-        Ok(())
-    })
+        Ok::<bool, AppError>(wrote)
+    })?;
+    if wrote {
+        conn.execute_batch("PRAGMA optimize;")?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1392,7 +1519,6 @@ mod tests {
                 "c-foo".to_string(),
                 vec!["FOO.AS".to_string(), "FOO.PA".to_string()],
             )]),
-            all_symbols: vec![],
             symbol_period1: HashMap::new(),
             fx_pairs: vec![],
             period2: 0,
@@ -1500,8 +1626,8 @@ mod tests {
             .map(|p| p.mnemonic.as_str())
             .collect();
         assert_eq!(pairs, ["ARS", "GBP", "USD"]);
-        // Exchange rates aren't fetched from Yahoo up front.
-        assert!(symbols.all_symbols.is_empty());
+        // Exchange rates aren't fetched from Yahoo up front as securities.
+        assert!(symbols.candidates_by_commodity.is_empty());
     }
 
     #[test]
@@ -1767,11 +1893,272 @@ mod tests {
         };
         let (result, pending) = assemble_result(pre, symbols, outcome, utils::iso_now());
         let failed: Vec<&str> = result.errors.iter().map(|e| e.mnemonic.as_str()).collect();
-        assert!(failed.contains(&"AAPL"), "{failed:?}");
-        assert!(!failed.contains(&"PENSION"), "{failed:?}");
+        assert_eq!(failed, ["AAPL"]);
         assert!(pending.writes.is_empty());
         // Symbol overrides still list it.
         let listed = fetch_symbol_overrides_inner(&conn).unwrap();
         assert!(listed.iter().any(|o| o.commodity_guid == "c-fund"));
+    }
+
+    /// Regression: `assemble_result` used to push every failed commodity's
+    /// error twice (once in the main loop and once in a duplicate trailing loop).
+    #[test]
+    fn assemble_result_reports_each_failed_commodity_once() {
+        let pre = PriceFetchPlan {
+            commodities: vec![CommodityInfo {
+                guid: "c-bad".to_string(),
+                mnemonic: "BAD".to_string(),
+                namespace: "NASDAQ".to_string(),
+                full_name: None,
+            }],
+            already_fetched: HashSet::new(),
+            latest_dates: HashMap::new(),
+            report_currency_guid: Some("c-eur".to_string()),
+            report_currency: Some("EUR".to_string()),
+            currencies: vec![],
+            currency_guid_map: HashMap::from([("EUR".to_string(), "c-eur".to_string())]),
+            existing_live_prices: vec![],
+            overrides: HashMap::new(),
+        };
+        let symbols = plan_symbols(&pre).unwrap();
+        let outcome = FetchOutcome {
+            yahoo_history: HashMap::new(),
+            yahoo_errors: HashMap::from([("BAD".to_string(), "Yahoo hiccupped".to_string())]),
+            ecb_fx: HashMap::new(),
+        };
+        let (result, pending) = assemble_result(pre, symbols, outcome, "now".to_string());
+        assert_eq!(result.errors.len(), 1);
+        assert_eq!(result.errors[0].mnemonic, "BAD");
+        assert_eq!(result.errors[0].error, "Yahoo hiccupped");
+        assert!(pending.writes.is_empty());
+    }
+
+    /// Regression: `None` in `register_symbol` means full 10-year history and
+    /// must dominate any incremental `Some(period1)` regardless of registration order.
+    #[test]
+    fn register_symbol_period1_merge_prefers_full_history_and_earliest_start() {
+        let mut candidates = HashMap::new();
+        let mut period1 = HashMap::new();
+
+        // Incremental first, then full history -> None wins.
+        register_symbol(
+            &mut candidates,
+            &mut period1,
+            "c1",
+            "SYM".to_string(),
+            Some(200),
+        );
+        register_symbol(&mut candidates, &mut period1, "c2", "SYM".to_string(), None);
+        assert_eq!(period1["SYM"], None);
+
+        // Full history first, then incremental -> None stays.
+        register_symbol(
+            &mut candidates,
+            &mut period1,
+            "c3",
+            "FULL".to_string(),
+            None,
+        );
+        register_symbol(
+            &mut candidates,
+            &mut period1,
+            "c4",
+            "FULL".to_string(),
+            Some(100),
+        );
+        assert_eq!(period1["FULL"], None);
+
+        // Two incrementals -> earliest timestamp wins regardless of order.
+        register_symbol(
+            &mut candidates,
+            &mut period1,
+            "c5",
+            "INC".to_string(),
+            Some(200),
+        );
+        register_symbol(
+            &mut candidates,
+            &mut period1,
+            "c6",
+            "INC".to_string(),
+            Some(100),
+        );
+        register_symbol(
+            &mut candidates,
+            &mut period1,
+            "c7",
+            "INC".to_string(),
+            Some(300),
+        );
+        assert_eq!(period1["INC"], Some(100));
+    }
+
+    /// Regression: a bad/zero/NaN response must never delete existing cached
+    /// prices in its date range.
+    #[test]
+    fn write_history_prices_does_not_delete_cached_rows_for_invalid_quotes() {
+        let conn = setup_commodities();
+        let initial = [(ts("2024-03-01"), 100.0), (ts("2024-03-02"), 105.0)];
+        assert!(
+            write_history_prices(&conn, "c-aapl", "c-eur", &initial, PriceOrigin::Yahoo).unwrap()
+        );
+
+        // All invalid quotes: returns false and leaves both cached days intact.
+        let all_bad = [(ts("2024-03-01"), 0.0), (ts("2024-03-02"), f64::NAN)];
+        assert!(
+            !write_history_prices(&conn, "c-aapl", "c-eur", &all_bad, PriceOrigin::Yahoo).unwrap()
+        );
+        let hist = get_price_history(&conn, "c-aapl").unwrap();
+        assert_eq!(hist.len(), 2);
+        assert!((hist[0].price - 100.0).abs() < 1e-9);
+        assert!((hist[1].price - 105.0).abs() < 1e-9);
+
+        // One bad day + one valid day: only the valid day is replaced; the bad
+        // day's cached row is untouched.
+        let mixed = [(ts("2024-03-01"), 0.0), (ts("2024-03-02"), 110.0)];
+        assert!(
+            write_history_prices(&conn, "c-aapl", "c-eur", &mixed, PriceOrigin::Yahoo).unwrap()
+        );
+        let hist = get_price_history(&conn, "c-aapl").unwrap();
+        assert_eq!(hist.len(), 2);
+        assert!((hist[0].price - 100.0).abs() < 1e-9);
+        assert!((hist[1].price - 110.0).abs() < 1e-9);
+    }
+
+    /// Regression: low-unit FX pairs (like VND/EUR ~ 0.000036) and sub-penny
+    /// quotes used to quantize to 0 under fixed `PRICE_SCALE = 10_000`.
+    #[test]
+    fn write_history_prices_preserves_low_unit_fx_precision() {
+        let conn = setup_commodities();
+        conn.execute_batch(
+            "INSERT INTO commodities (guid, mnemonic, namespace) VALUES ('c-vnd', 'VND', 'CURRENCY');
+             INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('root', 'Root', 'ROOT', NULL, 0, 'c-eur');",
+        )
+        .unwrap();
+        let vnd_rate = 0.0000361234;
+        let history = [(ts("2024-03-10"), vnd_rate), (ts("2024-03-11"), 1e-25)];
+        assert!(
+            write_history_prices(&conn, "c-vnd", "c-eur", &history, PriceOrigin::Yahoo).unwrap()
+        );
+
+        let entries = get_price_history(&conn, "c-vnd").unwrap();
+        // 1e-25 rounds to 0 even at 10^18 and is skipped; VND/EUR survives with >= 7 sig digits.
+        assert_eq!(entries.len(), 1);
+        let rel_err = (entries[0].price - vnd_rate).abs() / vnd_rate;
+        assert!(
+            rel_err < 1e-7,
+            "got {}, rel_err {rel_err}",
+            entries[0].price
+        );
+
+        let fx = fx::get_fx_map(&conn, None).unwrap();
+        assert!((fx["VND"] - vnd_rate).abs() / vnd_rate < 1e-7);
+    }
+
+    /// Regression: indexed latest+prev lookup must preserve exact `DAY_PRICES`
+    /// tie-breaking (manual beats fetched on the same day, timed rows on the
+    /// latest day do not leak into `prev`).
+    #[test]
+    fn cached_price_maps_preserve_day_prices_tie_breaking_and_prev_day() {
+        let conn = setup_commodities();
+        conn.execute_batch(
+            "INSERT INTO prices (guid, commodity_guid, currency_guid, value_num, value_denom, date, source) VALUES
+             ('p-d1-fetched', 'c-aapl', 'c-eur', 100, 1, '2024-03-01 16:00:00', 'yahoo'),
+             ('p-d1-manual',  'c-aapl', 'c-eur', 105, 1, '2024-03-01', 'manual'),
+             ('p-d2-early',   'c-aapl', 'c-eur', 110, 1, '2024-03-02 09:00:00', 'yahoo'),
+             ('p-d2-late',    'c-aapl', 'c-eur', 112, 1, '2024-03-02 16:00:00', 'yahoo'),
+             ('p-d2-manual',  'c-aapl', 'c-eur', 120, 1, '2024-03-02', 'manual');",
+        )
+        .unwrap();
+
+        let (latest, prev) = get_cached_price_maps(&conn).unwrap();
+        assert_eq!(latest["c-aapl"].0, 120.0);
+        assert_eq!(prev["c-aapl"].0, 105.0);
+    }
+
+    /// Regression: `PriceHistory::load` / `price_as_of` must not drop timed
+    /// `prices.date` rows (`"2024-03-31 16:00:00"`) when queried on `"2024-03-31"`.
+    #[test]
+    fn price_history_matches_timed_prices_on_same_day() {
+        let conn = setup_commodities();
+        conn.execute_batch(
+            "INSERT INTO commodities (guid, mnemonic, namespace) VALUES ('c-usd', 'USD', 'CURRENCY');
+             INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('root', 'Root', 'ROOT', NULL, 0, 'c-eur');
+             INSERT INTO prices (guid, commodity_guid, currency_guid, value_num, value_denom, date) VALUES
+             ('p-aapl-timed', 'c-aapl', 'c-usd', 200, 1, '2024-03-31 16:00:00'),
+             ('p-usd-timed',  'c-usd',  'c-eur', 90, 100, '2024-03-31 16:00:00');",
+        )
+        .unwrap();
+
+        let prices = PriceHistory::load(&conn).unwrap();
+        let fx_history = fx::FxHistory::load(&conn).unwrap();
+        let val = prices
+            .price_as_of("c-aapl", "2024-03-31", "EUR", &fx_history)
+            .unwrap();
+        assert!((val - 180.0).abs() < 1e-9, "got {val}");
+    }
+
+    #[tokio::test]
+    async fn candidate_probing_stops_on_first_hit_and_deduplicates_shared_symbols() {
+        #[derive(Clone)]
+        struct MockSource {
+            calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        }
+
+        impl PriceSource for MockSource {
+            fn name(&self) -> &'static str {
+                "Mock"
+            }
+
+            async fn fetch_history(
+                &self,
+                symbol: &str,
+                _period1: Option<i64>,
+                _period2: i64,
+            ) -> Result<FetchedHistory, String> {
+                db::lock(&self.calls).push(symbol.to_string());
+                match symbol {
+                    "HIT.L" | "SHARED" => Ok(FetchedHistory {
+                        prices: vec![(1_700_000_000, 42.0)],
+                        currency: Some("EUR".to_string()),
+                    }),
+                    _ => Err(format!("not found: {symbol}")),
+                }
+            }
+        }
+
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let source = MockSource {
+            calls: std::sync::Arc::clone(&calls),
+        };
+        let groups = vec![
+            vec![
+                ("MISS.AS".to_string(), None),
+                ("HIT.L".to_string(), None),
+                ("SKIP.DE".to_string(), None),
+                ("SKIP.PA".to_string(), None),
+            ],
+            vec![("SHARED".to_string(), None), ("NEVER".to_string(), None)],
+            vec![("SHARED".to_string(), None)],
+        ];
+
+        let (histories, errors) = fetch_candidate_groups(source, groups, 0).await;
+        assert!(histories.contains_key("HIT.L"));
+        assert!(histories.contains_key("SHARED"));
+        assert!(errors.contains_key("MISS.AS"));
+        assert!(!histories.contains_key("SKIP.DE") && !errors.contains_key("SKIP.DE"));
+        assert!(!histories.contains_key("SKIP.PA") && !errors.contains_key("SKIP.PA"));
+        assert!(!histories.contains_key("NEVER") && !errors.contains_key("NEVER"));
+
+        let recorded = db::lock(&calls);
+        assert!(!recorded
+            .iter()
+            .any(|s| s == "SKIP.DE" || s == "SKIP.PA" || s == "NEVER"));
+        assert_eq!(
+            recorded.iter().filter(|s| s.as_str() == "SHARED").count(),
+            1
+        );
     }
 }

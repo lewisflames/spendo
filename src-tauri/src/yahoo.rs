@@ -5,6 +5,7 @@ use crate::price_source::{FetchedHistory, PriceSource};
 static HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
+const HTTP_CONNECT_TIMEOUT_SECS: u64 = 10;
 const HTTP_TIMEOUT_SECS: u64 = 15;
 
 fn http_client() -> Result<&'static reqwest::Client, String> {
@@ -12,6 +13,7 @@ fn http_client() -> Result<&'static reqwest::Client, String> {
         return Ok(client);
     }
     let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
         .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
         .user_agent(USER_AGENT)
         .build()
@@ -118,7 +120,8 @@ struct YahooChartResponse {
 
 #[derive(Debug, Deserialize)]
 struct YahooChart {
-    result: Vec<YahooChartResult>,
+    #[serde(default)]
+    result: Option<Vec<YahooChartResult>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -135,12 +138,14 @@ struct YahooMeta {
 
 #[derive(Debug, Deserialize)]
 struct YahooIndicators {
-    quote: Vec<YahooQuote>,
+    #[serde(default)]
+    quote: Option<Vec<YahooQuote>>,
 }
 
 #[derive(Debug, Deserialize)]
 struct YahooQuote {
-    close: Vec<Option<f64>>,
+    #[serde(default)]
+    close: Option<Vec<Option<f64>>>,
 }
 
 /// RFC 3986 percent-encoding for Yahoo path segments (unreserved set kept
@@ -229,7 +234,7 @@ async fn fetch_single_yahoo_history(
         .await
         .map_err(|e| format!("Yahoo sent something odd: {}", e))?;
 
-    if let Some(result) = data.chart.result.first() {
+    if let Some(result) = data.chart.result.as_deref().and_then(<[_]>::first) {
         let currency = result
             .meta
             .as_ref()
@@ -239,8 +244,9 @@ async fn fetch_single_yahoo_history(
         let closes = result
             .indicators
             .as_ref()
-            .and_then(|i| i.quote.first())
-            .map(|q| q.close.as_slice())
+            .and_then(|i| i.quote.as_deref())
+            .and_then(<[_]>::first)
+            .and_then(|q| q.close.as_deref())
             .unwrap_or(&[]);
 
         let prices: Vec<(i64, f64)> = timestamps
@@ -320,5 +326,43 @@ mod tests {
         assert_eq!(quote_currency_for_symbol("BTC-EUR", "CRYPTO", "USD"), "EUR");
         // No signal at all -> report currency.
         assert_eq!(quote_currency_for_symbol("WEIRD", "OTHER", "CHF"), "CHF");
+    }
+
+    #[test]
+    fn chart_response_tolerates_null_or_missing_result_and_close() {
+        let null_result: YahooChartResponse =
+            serde_json::from_str(r#"{"chart":{"result":null,"error":{"code":"Not Found"}}}"#)
+                .unwrap();
+        assert!(null_result.chart.result.is_none());
+
+        let missing_result: YahooChartResponse = serde_json::from_str(r#"{"chart":{}}"#).unwrap();
+        assert!(missing_result.chart.result.is_none());
+
+        let missing_close: YahooChartResponse =
+            serde_json::from_str(r#"{"chart":{"result":[{"indicators":{"quote":[{}]}}]}}"#)
+                .unwrap();
+        let results = missing_close.chart.result.unwrap();
+        let quotes = results[0]
+            .indicators
+            .as_ref()
+            .unwrap()
+            .quote
+            .as_ref()
+            .unwrap();
+        assert!(quotes[0].close.is_none());
+
+        let null_close: YahooChartResponse = serde_json::from_str(
+            r#"{"chart":{"result":[{"indicators":{"quote":[{"close":null}]}}]}}"#,
+        )
+        .unwrap();
+        let results = null_close.chart.result.unwrap();
+        let quotes = results[0]
+            .indicators
+            .as_ref()
+            .unwrap()
+            .quote
+            .as_ref()
+            .unwrap();
+        assert!(quotes[0].close.is_none());
     }
 }

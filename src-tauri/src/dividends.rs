@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use tauri::State;
 
 use crate::db::{run_blocking, with_tx_err, AppError, AppState};
+use crate::sql;
 use crate::utils;
 
 /// Share amounts below this are treated as zero.
@@ -67,7 +68,6 @@ struct IncomeTx {
 /// events netted per (transaction, commodity), as the portfolio loads them.
 pub fn detect(conn: &Connection, legs: &[TradeLeg]) -> Result<Vec<DividendEvent>, AppError> {
     let income = load_income_txs(conn)?;
-    let expenses = load_income_tx_expenses(conn)?;
     let links = load_links(conn)?;
 
     let mut legs_by_tx: HashMap<&str, Vec<&TradeLeg>> = HashMap::new();
@@ -75,10 +75,19 @@ pub fn detect(conn: &Connection, legs: &[TradeLeg]) -> Result<Vec<DividendEvent>
         legs_by_tx.entry(&leg.tx_guid).or_default().push(leg);
     }
 
-    let mut out = Vec::new();
+    struct DividendCandidate<'a> {
+        tx_guid: &'a str,
+        tx: &'a IncomeTx,
+        total_income: f64,
+        shares: Vec<(String, f64)>,
+    }
+
+    // Resolve dividend candidates before querying EXPENSE splits so withholding
+    // lookups only touch candidate dividend transactions instead of scanning
+    // every EXPENSE split in the book.
+    let mut candidates: Vec<DividendCandidate<'_>> = Vec::new();
     for (tx_guid, tx) in &income {
         let total_income: f64 = tx.by_account.iter().map(|(_, a)| a).sum();
-        let expense = expenses.get(tx_guid).copied().unwrap_or(0.0);
         // Commodity → share of the transaction's income it receives.
         let shares: Vec<(String, f64)> = match legs_by_tx.get(tx_guid.as_str()) {
             Some(tx_legs) => {
@@ -111,10 +120,26 @@ pub fn detect(conn: &Connection, legs: &[TradeLeg]) -> Result<Vec<DividendEvent>
                     .collect()
             }
         };
-        for (commodity_guid, gross) in shares {
+        if !shares.is_empty() {
+            candidates.push(DividendCandidate {
+                tx_guid: tx_guid.as_str(),
+                tx,
+                total_income,
+                shares,
+            });
+        }
+    }
+
+    let candidate_guids: Vec<&str> = candidates.iter().map(|c| c.tx_guid).collect();
+    let expenses = load_income_tx_expenses(conn, &candidate_guids)?;
+
+    let mut out = Vec::new();
+    for c in candidates {
+        let expense = expenses.get(c.tx_guid).copied().unwrap_or(0.0);
+        for (commodity_guid, gross) in c.shares {
             // Withholding shared in proportion to the income it applies to.
-            let withheld = if total_income.abs() >= VALUE_EPS {
-                expense * gross / total_income
+            let withheld = if c.total_income.abs() >= VALUE_EPS {
+                expense * gross / c.total_income
             } else {
                 0.0
             };
@@ -124,9 +149,9 @@ pub fn detect(conn: &Connection, legs: &[TradeLeg]) -> Result<Vec<DividendEvent>
             }
             out.push(DividendEvent {
                 commodity_guid,
-                tx_guid: tx_guid.clone(),
-                post_date: tx.post_date.clone(),
-                description: tx.description.clone(),
+                tx_guid: c.tx_guid.to_string(),
+                post_date: c.tx.post_date.clone(),
+                description: c.tx.description.clone(),
                 amount,
             });
         }
@@ -177,26 +202,36 @@ fn load_income_txs(conn: &Connection) -> Result<HashMap<String, IncomeTx>, AppEr
     Ok(out)
 }
 
-/// EXPENSE totals of transactions that carry income (withholding tax).
-fn load_income_tx_expenses(conn: &Connection) -> Result<HashMap<String, f64>, AppError> {
-    let sql = format!(
-        "SELECT s.tx_guid, SUM({})
-		 FROM splits s
-		 JOIN accounts a ON a.guid = s.account_guid
-		 WHERE a.account_type = 'EXPENSE'
-		   AND s.tx_guid IN (
-		     SELECT s2.tx_guid FROM splits s2
-		     JOIN accounts a2 ON a2.guid = s2.account_guid
-		     WHERE a2.account_type = 'INCOME'
-		   )
-		 GROUP BY s.tx_guid",
-        utils::RAW_AMOUNT
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<Result<HashMap<_, _>, _>>()?;
-    Ok(rows)
+/// EXPENSE totals of the given candidate dividend transactions (withholding
+/// tax), chunked by `sql::MAX_IN_PARAMS` to stay well under SQLite's variable
+/// limit without scanning unrelated EXPENSE splits.
+fn load_income_tx_expenses(
+    conn: &Connection,
+    tx_guids: &[&str],
+) -> Result<HashMap<String, f64>, AppError> {
+    let mut out = HashMap::new();
+    for chunk in tx_guids.chunks(sql::MAX_IN_PARAMS) {
+        let placeholders = sql::in_clause(chunk.len());
+        let query = format!(
+            "SELECT s.tx_guid, SUM({})
+             FROM splits s
+             JOIN accounts a ON a.guid = s.account_guid
+             WHERE s.tx_guid IN ({placeholders})
+               AND a.account_type = 'EXPENSE'
+             GROUP BY s.tx_guid",
+            utils::RAW_AMOUNT
+        );
+        let mut stmt = conn.prepare(&query)?;
+        let params: Vec<&dyn rusqlite::ToSql> =
+            chunk.iter().map(|g| g as &dyn rusqlite::ToSql).collect();
+        for row in stmt.query_map(params.as_slice(), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+        })? {
+            let (tx_guid, amount) = row?;
+            out.insert(tx_guid, amount);
+        }
+    }
+    Ok(out)
 }
 
 /// Income account → linked commodity.
@@ -255,13 +290,17 @@ fn set_dividend_links_inner(
         .iter()
         .filter(|g| seen.insert(g.as_str()))
         .collect();
+    let mut account_stmt = conn.prepare_cached(
+        "SELECT name, account_type, COALESCE(placeholder, 0) FROM accounts WHERE guid = ?1",
+    )?;
+    let mut other_stmt = conn.prepare_cached(
+        "SELECT c.mnemonic FROM dividend_links l
+         JOIN commodities c ON c.guid = l.commodity_guid
+         WHERE l.account_guid = ?1 AND l.commodity_guid <> ?2",
+    )?;
     for guid in &guids {
-        let account: Option<(String, String, i64)> = conn
-            .query_row(
-                "SELECT name, account_type, COALESCE(placeholder, 0) FROM accounts WHERE guid = ?1",
-                [guid],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
+        let account: Option<(String, String, i64)> = account_stmt
+            .query_row([guid], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .optional()?;
         let Some((name, account_type, placeholder)) = account else {
             return Err(AppError::NotFound(
@@ -273,14 +312,8 @@ fn set_dividend_links_inner(
                 "{name} isn't an income account that holds transactions"
             )));
         }
-        let other: Option<String> = conn
-            .query_row(
-                "SELECT c.mnemonic FROM dividend_links l
-				 JOIN commodities c ON c.guid = l.commodity_guid
-				 WHERE l.account_guid = ?1 AND l.commodity_guid <> ?2",
-                params![guid, input.commodity_guid],
-                |row| row.get(0),
-            )
+        let other: Option<String> = other_stmt
+            .query_row(params![guid, input.commodity_guid], |row| row.get(0))
             .optional()?;
         if let Some(mnemonic) = other {
             return Err(AppError::Validation(format!(
@@ -290,15 +323,13 @@ fn set_dividend_links_inner(
     }
 
     with_tx_err(conn, || -> Result<(), AppError> {
-        conn.execute(
-            "DELETE FROM dividend_links WHERE commodity_guid = ?1",
-            [&input.commodity_guid],
+        conn.prepare_cached("DELETE FROM dividend_links WHERE commodity_guid = ?1")?
+            .execute([&input.commodity_guid])?;
+        let mut insert = conn.prepare_cached(
+            "INSERT INTO dividend_links (account_guid, commodity_guid) VALUES (?1, ?2)",
         )?;
         for guid in &guids {
-            conn.execute(
-                "INSERT INTO dividend_links (account_guid, commodity_guid) VALUES (?1, ?2)",
-                params![guid, input.commodity_guid],
-            )?;
+            insert.execute(params![guid, input.commodity_guid])?;
         }
         Ok(())
     })?;
@@ -498,5 +529,35 @@ mod tests {
         // Replacing a commodity's own links is fine, and empty clears them.
         assert_eq!(set("c-aapl", &["div", "div-vwce"]).unwrap().len(), 2);
         assert!(set("c-aapl", &[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn chunked_withholding_lookup_handles_more_than_max_in_params() {
+        let conn = setup();
+        let count = sql::MAX_IN_PARAMS + 5;
+        let mut legs = Vec::with_capacity(count);
+        with_tx_err(&conn, || -> Result<(), AppError> {
+            for i in 0..count {
+                let tx = format!("d-{i:04}");
+                add_tx(
+                    &conn,
+                    &tx,
+                    "2024-03-01",
+                    &[
+                        ("broker", 0, 0),
+                        ("div", -10, -10),
+                        ("tax", 2, 2),
+                        ("cash", 8, 8),
+                    ],
+                );
+                legs.push(leg(&tx, "c-aapl", 0.0, 0.0));
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let divs = detect(&conn, &legs).unwrap();
+        assert_eq!(divs.len(), count);
+        assert!(divs.iter().all(|d| (d.amount - 8.0).abs() < 1e-9));
     }
 }
