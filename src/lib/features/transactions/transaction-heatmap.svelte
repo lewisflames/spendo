@@ -1,6 +1,5 @@
 <script lang="ts">
   import { tooltip } from '$lib/attachments/tooltip';
-  import { SvelteDate } from 'svelte/reactivity';
   import { dbSession } from '$lib/stores/db.svelte';
   import { fetchTransactionHeatmap } from '$lib/tauri';
   import type { Filters, HeatmapPoint } from '$lib/tauri';
@@ -67,7 +66,11 @@
     const snapshot: Filters = {
       ...(filters.search ? { search: filters.search } : {}),
       ...(filters.dateFrom ? { dateFrom: filters.dateFrom } : {}),
-      ...(filters.dateTo ? { dateTo: filters.dateTo } : {})
+      ...(filters.dateTo ? { dateTo: filters.dateTo } : {}),
+      ...(filters.tagGuid ? { tagGuid: filters.tagGuid } : {}),
+      ...(filters.payeeGuid ? { payeeGuid: filters.payeeGuid } : {}),
+      ...(filters.accountGuid ? { accountGuid: filters.accountGuid } : {}),
+      ...(filters.categoryGuid ? { categoryGuid: filters.categoryGuid } : {})
     };
     const key = JSON.stringify(snapshot);
     if (!filtersCommitted) {
@@ -161,17 +164,21 @@
   let columns = $derived.by((): WeekColumn[] => {
     const { start, end, empty } = range;
     if (empty) return [];
-    const gridStart = new SvelteDate(start);
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local scratch cursor, not reactive state
+    const gridStart = new Date(start);
     gridStart.setDate(gridStart.getDate() - gridStart.getDay());
-    const lastDay = new SvelteDate(end);
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local scratch cursor, not reactive state
+    const lastDay = new Date(end);
     lastDay.setDate(lastDay.getDate() - 1);
-    const gridEnd = new SvelteDate(lastDay);
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local scratch cursor, not reactive state
+    const gridEnd = new Date(lastDay);
     gridEnd.setDate(gridEnd.getDate() + (6 - gridEnd.getDay()) + 1);
 
     const weekCols: WeekColumn[] = [];
     let current: DayCell[] = [];
     let prevMonth = -1;
-    const cursor = new SvelteDate(gridStart);
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local scratch cursor, not reactive state
+    const cursor = new Date(gridStart);
     while (cursor.getTime() < gridEnd.getTime()) {
       const inRange = cursor.getTime() >= start.getTime() && cursor.getTime() < end.getTime();
       const key = toKey(cursor);

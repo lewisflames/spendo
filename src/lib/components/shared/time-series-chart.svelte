@@ -1,6 +1,15 @@
 <script lang="ts" module>
   const ALL_RANGES = ['1M', '3M', '6M', '1Y', '5Y', 'All'] as const;
   export type ChartRange = (typeof ALL_RANGES)[number];
+
+  const CHART_PADDING = { top: 0, right: 10, bottom: 20, left: 50 };
+  const RANGE_MS: Record<Exclude<ChartRange, 'All'>, number> = {
+    '1M': 30 * 24 * 60 * 60 * 1000,
+    '3M': 90 * 24 * 60 * 60 * 1000,
+    '6M': 180 * 24 * 60 * 60 * 1000,
+    '1Y': 365 * 24 * 60 * 60 * 1000,
+    '5Y': 5 * 365 * 24 * 60 * 60 * 1000
+  };
 </script>
 
 <script lang="ts" generics="T">
@@ -77,27 +86,42 @@
     action?: Snippet;
   } = $props();
 
-  let dateRange = $state('All');
+  let dateRange = $state<ChartRange>('All');
 
   let rangeThreshold = $derived.by(() => {
     if (dateRange === 'All') return 0;
-    const ms = {
-      '1M': 30 * 24 * 60 * 60 * 1000,
-      '3M': 90 * 24 * 60 * 60 * 1000,
-      '6M': 180 * 24 * 60 * 60 * 1000,
-      '1Y': 365 * 24 * 60 * 60 * 1000,
-      '5Y': 5 * 365 * 24 * 60 * 60 * 1000
-    }[dateRange]!;
-    return Date.now() - ms;
+    return Date.now() - RANGE_MS[dateRange];
   });
 
-  // Oldest first: step curves and lines join points in data order.
-  let filteredData = $derived(
-    (showRangeFilter && dateRange !== 'All'
-      ? data.filter((d) => getX(d).getTime() >= rangeThreshold)
-      : [...data]
-    ).sort((a, b) => getX(a).getTime() - getX(b).getTime())
+  // Precompute each point's Date and timestamp once in O(N), sort oldest-first
+  // by numeric timestamp (step curves and lines join points in data order), and
+  // keep a WeakMap so LayerChart's `x` accessor is an O(1) lookup on hover.
+  let parsedData = $derived.by(() => {
+    const cache = new WeakMap<object, Date>();
+    const items = data.map((raw) => {
+      const date = getX(raw);
+      if (raw !== null && typeof raw === 'object') cache.set(raw as object, date);
+      return { raw, date, time: date.getTime() };
+    });
+    items.sort((a, b) => a.time - b.time);
+    return { items, cache };
+  });
+
+  let filteredEntries = $derived(
+    showRangeFilter && dateRange !== 'All'
+      ? parsedData.items.filter((e) => e.time >= rangeThreshold)
+      : parsedData.items
   );
+
+  let filteredData = $derived(filteredEntries.map((e) => e.raw));
+
+  function cachedGetX(d: T): Date {
+    if (d !== null && typeof d === 'object') {
+      const cached = parsedData.cache.get(d as object);
+      if (cached) return cached;
+    }
+    return getX(d);
+  }
 
   let visibleSeries = $derived.by(() => {
     const filtered = series.filter((s) =>
@@ -115,6 +139,20 @@
 
   const chartConfig = $derived(
     Object.fromEntries(visibleSeries.map((s) => [s.key, { label: s.label, color: s.color }]))
+  );
+
+  let barSeries = $derived(
+    visibleSeries.map((s) => ({ key: s.key, label: s.label, color: s.color }))
+  );
+
+  let areaSeries = $derived(
+    visibleSeries.map((s) => ({
+      key: s.key,
+      label: s.label,
+      color: s.color,
+      // Later series draw on top, so a line reads over an earlier area.
+      props: s.kind === 'line' ? { fillOpacity: 0, line: { 'stroke-width': 2 } } : undefined
+    }))
   );
 
   // Locale-aware axis ticks: layerchart defaults to English month names, so
@@ -141,7 +179,7 @@
   function xBarTickFormatter(v: unknown): string {
     const d = v instanceof Date ? v : new Date(v as string | number);
     if (Number.isNaN(d.getTime())) return `${v ?? ''}`;
-    const first = filteredData.length > 0 ? getX(filteredData[0]) : null;
+    const first = filteredEntries.length > 0 ? filteredEntries[0].date : null;
     const isFirst =
       first !== null &&
       first.getFullYear() === d.getFullYear() &&
@@ -156,6 +194,41 @@
     // only round to integers once the magnitude makes fractions noise.
     return Math.abs(v) >= 100 ? formatInteger(v) : formatNumber(v);
   }
+
+  function formatTooltipLabel(v: unknown): string {
+    return formatDate(v as string | Date);
+  }
+
+  function formatTooltipValue(v: unknown): string {
+    return formatCurrency(v as number, currency);
+  }
+
+  const barChartProps = {
+    // layerchart outlines bars in black; a card-coloured edge only
+    // separates stacked segments.
+    bars: { stroke: 'var(--color-card)' },
+    xAxis: { format: xBarTickFormatter },
+    yAxis: { format: yTickFormatter }
+  };
+
+  const areaChartProps = {
+    area: {
+      curve: curveStepAfter
+    },
+    // d3 snaps the tick count to a time interval and has nothing
+    // between 3 months and a year, so ticks can land at half the
+    // spacing: 140px keeps "Mon Year" labels (~52px) evenly apart.
+    // Occlusion is the fallback for long month names; it measures
+    // at `fontSize`, which must match the container's text-xs
+    // (layerchart assumes 10px).
+    xAxis: {
+      format: xTickFormatter,
+      tickSpacing: 140,
+      tickOcclusion: { padding: 8 },
+      tickLabelProps: { fontSize: 12 }
+    },
+    yAxis: { format: yTickFormatter }
+  };
 
   let rangeOptions = $derived(ranges.map((value) => ({ value, label: value })));
 </script>
@@ -221,27 +294,21 @@
         {#if variant === 'bar'}
           <BarChart
             data={filteredData}
-            x={getX}
+            x={cachedGetX}
             y={yField}
             seriesLayout={stacked ? 'stack' : 'group'}
             yNice={false}
             axis
-            series={visibleSeries.map((s) => ({ key: s.key, label: s.label, color: s.color }))}
-            padding={{ top: 0, right: 10, bottom: 20, left: 50 }}
+            series={barSeries}
+            padding={CHART_PADDING}
             bandPadding={0.4}
             groupPadding={0.15}
-            props={{
-              // layerchart outlines bars in black; a card-coloured edge only
-              // separates stacked segments.
-              bars: { stroke: 'var(--color-card)' },
-              xAxis: { format: xBarTickFormatter },
-              yAxis: { format: yTickFormatter }
-            }}
+            props={barChartProps}
           >
             {#snippet tooltip()}
               <Chart.Tooltip
-                labelFormatter={(v) => formatDate(v as string | Date)}
-                valueFormatter={(v) => formatCurrency(v as number, currency)}
+                labelFormatter={formatTooltipLabel}
+                valueFormatter={formatTooltipValue}
                 footer={tooltipTotals ? tooltipFooter : undefined}
               />
             {/snippet}
@@ -249,44 +316,21 @@
         {:else}
           <AreaChart
             data={filteredData}
-            x={getX}
+            x={cachedGetX}
             y={yField}
             seriesLayout="overlap"
             yBaseline={null}
             yNice={false}
             yPadding={linesOnly ? [12, 12] : undefined}
             axis
-            series={visibleSeries.map((s) => ({
-              key: s.key,
-              label: s.label,
-              color: s.color,
-              // Later series draw on top, so a line reads over an earlier area.
-              props: s.kind === 'line' ? { fillOpacity: 0, line: { 'stroke-width': 2 } } : undefined
-            }))}
-            padding={{ top: 0, right: 10, bottom: 20, left: 50 }}
-            props={{
-              area: {
-                curve: curveStepAfter
-              },
-              // d3 snaps the tick count to a time interval and has nothing
-              // between 3 months and a year, so ticks can land at half the
-              // spacing: 140px keeps "Mon Year" labels (~52px) evenly apart.
-              // Occlusion is the fallback for long month names; it measures
-              // at `fontSize`, which must match the container's text-xs
-              // (layerchart assumes 10px).
-              xAxis: {
-                format: xTickFormatter,
-                tickSpacing: 140,
-                tickOcclusion: { padding: 8 },
-                tickLabelProps: { fontSize: 12 }
-              },
-              yAxis: { format: yTickFormatter }
-            }}
+            series={areaSeries}
+            padding={CHART_PADDING}
+            props={areaChartProps}
           >
             {#snippet tooltip()}
               <Chart.Tooltip
-                labelFormatter={(v) => formatDate(v as string | Date)}
-                valueFormatter={(v) => formatCurrency(v as number, currency)}
+                labelFormatter={formatTooltipLabel}
+                valueFormatter={formatTooltipValue}
                 footer={tooltipTotals ? tooltipFooter : undefined}
               />
             {/snippet}

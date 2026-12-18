@@ -29,25 +29,42 @@ const DEFAULT_BOOK_SETTINGS: BookSettings = {
   devicePresence: 'on'
 };
 
-export const bookSettings = $state<{ value: BookSettings }>({
-  value: { ...DEFAULT_BOOK_SETTINGS }
-});
+let settingsValue = $state.raw<BookSettings>({ ...DEFAULT_BOOK_SETTINGS });
+export const bookSettings: { value: BookSettings } = {
+  get value() {
+    return settingsValue;
+  },
+  set value(v) {
+    settingsValue = v;
+  }
+};
 
-let loaded = false;
+let loaded = $state(false);
 let inflight: Promise<BookSettings> | null = null;
+/** Bumped on every settings load, save, or reset so stale responses from a previous book are dropped. */
+let requestSeq = 0;
+
+/** Whether `bookSettings.value` holds a loaded snapshot for the current book. */
+export const bookSettingsLoaded = {
+  get value(): boolean {
+    return loaded;
+  }
+};
 
 /** Fetch the active book’s settings (placeholder returns defaults). */
 export function loadBookSettings(force = false): Promise<BookSettings> {
   if (inflight && !force) return inflight;
   if (!force && loaded) return Promise.resolve(bookSettings.value);
+  const seq = ++requestSeq;
   const p = getBookSettings()
     .then((settings) => {
+      if (seq !== requestSeq) return bookSettings.value;
       bookSettings.value = settings;
       loaded = true;
       return settings;
     })
     .catch((e) => {
-      loaded = false;
+      if (seq === requestSeq) loaded = false;
       throw e;
     });
   const q = p.finally(() => {
@@ -62,14 +79,19 @@ export async function saveBookSetting<K extends BookSettingField>(
   field: K,
   value: BookSettings[K]
 ): Promise<BookSettings> {
+  const seq = ++requestSeq;
   const updated = await setBookSetting(FIELD_TO_KEY[field], String(value));
-  bookSettings.value = updated;
-  loaded = true;
+  if (seq === requestSeq) {
+    bookSettings.value = updated;
+    loaded = true;
+  }
   return updated;
 }
 
 /** Return to defaults when book-less or after Clear (empty book stays open). */
 export function resetBookSettings() {
+  requestSeq += 1;
+  inflight = null;
   bookSettings.value = { ...DEFAULT_BOOK_SETTINGS };
   loaded = false;
 }

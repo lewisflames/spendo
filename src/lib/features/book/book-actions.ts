@@ -1,5 +1,6 @@
 import { goto } from '$app/navigation';
 import { resolve } from '$app/paths';
+import { page } from '$app/state';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { basename } from '@tauri-apps/api/path';
@@ -8,6 +9,7 @@ import { toast } from '$lib/components/ui/sonner';
 import {
   activeBookPath,
   bookRevision,
+  bookSwitching,
   dbSession,
   setActiveBookPath,
   setDbSession
@@ -52,16 +54,32 @@ async function reloadBookSettings() {
   }
 }
 
-/** Shared success tail of every book switch: adopt the session, refetch a
- * page that stays mounted, sync book-scoped settings, announce. The
- * `switching` guard is the caller’s job. */
-async function activateBook(path: string, book: OpenedBook, message: string): Promise<void> {
-  resetNav();
-  setDbSession(book);
-  setActiveBookPath(path);
-  bookRevision.value += 1;
-  rememberBook(path);
+/** Shared success tail of every book switch: load the new book’s settings,
+ * adopt the session, bump `bookRevision` (so layout-mounted components drop
+ * cached book data), navigate home when requested while pausing `useAsyncData`
+ * so the outgoing route fires no doomed queries, and announce. The `switching`
+ * guard is the caller’s job. */
+async function activateBook(
+  path: string,
+  book: OpenedBook,
+  message: string,
+  { goHome = false }: { goHome?: boolean } = {}
+): Promise<void> {
   await reloadBookSettings();
+  const home = resolve('/');
+  bookSwitching.value = true;
+  try {
+    resetNav();
+    setDbSession(book);
+    setActiveBookPath(path);
+    bookRevision.value += 1;
+    rememberBook(path);
+    if (goHome && (page.url.pathname !== home || page.url.search)) {
+      await goto(home, { replaceState: true });
+    }
+  } finally {
+    bookSwitching.value = false;
+  }
   toast.success(message);
 }
 
@@ -92,8 +110,7 @@ async function openBookAtPath(path: string): Promise<boolean> {
   switching = true;
   try {
     const result = await openBook(path);
-    await activateBook(path, result, `Opened ${await basename(path)}`);
-    await goto(resolve('/'), { replaceState: true });
+    await activateBook(path, result, `Opened ${await basename(path)}`, { goHome: true });
     return true;
   } catch (e: unknown) {
     toast.error(errMsg(e, 'We couldn’t open that book'));
@@ -161,8 +178,7 @@ export async function createBookViaDialog(currency?: string): Promise<boolean> {
     switching = true;
     try {
       const result = await createBookAt(file, base);
-      await activateBook(file, result, `Book created (${base})`);
-      await goto(resolve('/'), { replaceState: true });
+      await activateBook(file, result, `Book created (${base})`, { goHome: true });
       return true;
     } catch (e: unknown) {
       toast.error(errMsg(e, 'We couldn’t create that book'));
@@ -236,8 +252,7 @@ export async function restoreBackupFile(fileName: string): Promise<boolean> {
     switching = true;
     try {
       const result = await restoreBackup(fileName);
-      await activateBook(path, result, 'Backup restored');
-      await goto(resolve('/'), { replaceState: true });
+      await activateBook(path, result, 'Backup restored', { goHome: true });
       return true;
     } catch (e: unknown) {
       toast.error(errMsg(e, 'We couldn’t restore that backup'));
@@ -248,7 +263,7 @@ export async function restoreBackupFile(fileName: string): Promise<boolean> {
   });
 }
 
-let reloading: Promise<void> | null = null;
+let reloading: Promise<boolean> | null = null;
 
 /**
  * Reopen the book when another device replaced its file (sync tools rename a
@@ -256,18 +271,19 @@ let reloading: Promise<void> | null = null;
  * `bookChanged`; concurrent callers share one attempt. Unlike a switch it
  * stays on the current page and keeps form edits: the old file is gone, so
  * there is nothing to discard, and mounted pages refetch via `bookRevision`.
+ * Returns `true` when the book was reloaded.
  */
-export function reloadBookIfChanged(): Promise<void> {
-  if (switching || !activeBookPath.value) return Promise.resolve();
+export function reloadBookIfChanged(): Promise<boolean> {
+  if (switching || !activeBookPath.value) return Promise.resolve(false);
   reloading ??= (async () => {
     try {
       const wasReadOnly = dbSession.value?.summary.readOnly ?? false;
       const result = await reloadChangedBook();
-      if (!result) return;
+      if (!result) return false;
+      await reloadBookSettings();
       resetNav();
       setDbSession(result);
       bookRevision.value += 1;
-      await reloadBookSettings();
       // A reload also follows who holds the book (device presence).
       if (result.summary.readOnly && !wasReadOnly) {
         toast.info('This book is now open on another device, so it’s read-only here');
@@ -276,8 +292,10 @@ export function reloadBookIfChanged(): Promise<void> {
       } else {
         toast.success('This book was updated on another device. Reloaded.');
       }
+      return true;
     } catch (e: unknown) {
       toast.error(errMsg(e, 'We couldn’t reload the book'));
+      return false;
     } finally {
       reloading = null;
     }
@@ -296,10 +314,10 @@ export async function takeOverActiveBook(): Promise<boolean> {
   switching = true;
   try {
     const result = await takeOverBook();
+    await reloadBookSettings();
     resetNav();
     setDbSession(result);
     bookRevision.value += 1;
-    await reloadBookSettings();
     toast.success('You can edit this book here now');
     return true;
   } catch (e: unknown) {

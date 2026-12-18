@@ -1,4 +1,5 @@
 import type { AccountNode } from '$lib/tauri';
+import { accountTypeLabel } from './account-types';
 
 export interface PickerAccount {
   guid: string;
@@ -15,6 +16,96 @@ export interface PickerAccount {
   accountType: string;
   placeholder: boolean;
   commodity: string | null;
+  /** Precomputed lowercase search haystack (label, name, description, code, type, commodity). */
+  searchText?: string;
+}
+
+export const PICKER_RENDER_CAP = 80;
+
+export interface FilteredPickerAccounts {
+  items: PickerAccount[];
+  /** Total matches before applying the render cap. */
+  totalMatches: number;
+  /** Matches omitted because of the render cap. */
+  truncatedCount: number;
+}
+
+/** Build the lowercase search string for one account option. */
+export function buildPickerSearchText(
+  opt: Pick<
+    PickerAccount,
+    'label' | 'display' | 'description' | 'code' | 'accountType' | 'commodity'
+  >
+): string {
+  return [
+    opt.label,
+    opt.display,
+    opt.description ?? '',
+    opt.code ?? '',
+    accountTypeLabel(opt.accountType),
+    opt.commodity ?? ''
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+}
+
+/**
+ * Filter and rank picker accounts in JS so `<Command.Root shouldFilter={false}>`
+ * never detaches and re-appends DOM nodes on each keystroke.
+ *
+ * Every whitespace-separated token must match the precomputed `searchText`
+ * (case-insensitive). Matches rank by exact leaf name, prefix, leaf substring,
+ * full path substring, then other metadata, preserving input order on ties.
+ * When unfiltered and capped, the currently selected account stays visible.
+ */
+export function filterPickerAccounts(
+  options: readonly PickerAccount[],
+  query: string,
+  opts?: { selectedGuid?: string; cap?: number }
+): FilteredPickerAccounts {
+  const cap = opts?.cap ?? PICKER_RENDER_CAP;
+  const q = query.trim().toLowerCase();
+  if (!q) {
+    const totalMatches = options.length;
+    if (totalMatches <= cap) {
+      return { items: [...options], totalMatches, truncatedCount: 0 };
+    }
+    const items = options.slice(0, cap);
+    if (opts?.selectedGuid && !items.some((o) => o.guid === opts.selectedGuid)) {
+      const selected = options.find((o) => o.guid === opts.selectedGuid);
+      if (selected) items.splice(0, 0, selected);
+      if (items.length > cap) items.length = cap;
+    }
+    return { items, totalMatches, truncatedCount: totalMatches - items.length };
+  }
+
+  const tokens = q.split(/\s+/);
+  const hits: { opt: PickerAccount; score: number }[] = [];
+  for (const opt of options) {
+    const haystack = opt.searchText ?? buildPickerSearchText(opt);
+    const matched =
+      tokens.length === 1
+        ? haystack.includes(q)
+        : tokens.every((token) => haystack.includes(token));
+    if (!matched) continue;
+    const displayLower = opt.display.toLowerCase();
+    const score =
+      displayLower === q
+        ? 4
+        : displayLower.startsWith(q)
+          ? 3
+          : displayLower.includes(q)
+            ? 2
+            : opt.label.toLowerCase().includes(q)
+              ? 1
+              : 0;
+    hits.push({ opt, score });
+  }
+  hits.sort((a, b) => b.score - a.score);
+  const totalMatches = hits.length;
+  const items = hits.slice(0, cap).map((h) => h.opt);
+  return { items, totalMatches, truncatedCount: totalMatches - items.length };
 }
 
 /** Null out `parentPath` entries whose `display` is unique among `rows`. */
@@ -42,7 +133,7 @@ export function flattenAccountsForPicker(
       const display = n.name;
       const path = [...ancestors, display];
       if (!excluded.has(n.guid) && !(hidePlaceholders && n.placeholder)) {
-        out.push({
+        const entry: PickerAccount = {
           guid: n.guid,
           label: path.join(' › '),
           display,
@@ -52,7 +143,9 @@ export function flattenAccountsForPicker(
           accountType: n.accountType,
           placeholder: n.placeholder,
           commodity: n.commodity
-        });
+        };
+        entry.searchText = buildPickerSearchText(entry);
+        out.push(entry);
       }
       if (n.children.length > 0) walk(n.children, path);
     }

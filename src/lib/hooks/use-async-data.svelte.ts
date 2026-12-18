@@ -1,6 +1,6 @@
 import type { BackendErrorKind } from '$lib/tauri';
 import { untrack } from 'svelte';
-import { bookRevision, dataRevision } from '$lib/stores/db.svelte';
+import { bookRevision, bookSwitching, dataRevision } from '$lib/stores/db.svelte';
 import { errKind, errMsg } from '$lib/utils/error';
 
 interface AsyncDataConfig<T> {
@@ -39,7 +39,7 @@ interface AsyncDataConfig<T> {
  * `loading` alone (which dims the page and drops focus).
  */
 export function useAsyncData<T>({ enabled, fetch, onSuccess, onError, label }: AsyncDataConfig<T>) {
-  let data = $state<T | null>(null);
+  let data = $state.raw<T | null>(null);
   let loading = $state(false);
   let error = $state<string | null>(null);
   let errorKind = $state<BackendErrorKind | null>(null);
@@ -57,6 +57,7 @@ export function useAsyncData<T>({ enabled, fetch, onSuccess, onError, label }: A
       errorKind = null;
       return;
     }
+    if (bookSwitching.value) return;
 
     let cancelled = false;
     void reloadSeq;

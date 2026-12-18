@@ -3,6 +3,8 @@
   import { Check } from '@lucide/svelte';
   import { cn } from '$lib/utils.js';
 
+  const RENDER_CAP = 80;
+
   let {
     options,
     selected = '',
@@ -26,6 +28,52 @@
   let input = $state<HTMLInputElement | null>(null);
   let query = $state('');
 
+  let indexed = $derived(
+    options.map((opt) => ({
+      opt,
+      labelLower: opt.label.toLowerCase(),
+      haystack: [opt.label, ...(opt.keywords ?? [])].join(' ').toLowerCase()
+    }))
+  );
+
+  let filtered = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) {
+      const total = options.length;
+      if (total <= RENDER_CAP) return { items: options, total, truncated: 0 };
+      const items = options.slice(0, RENDER_CAP);
+      if (selected && !items.some((o) => o.value === selected)) {
+        const current = options.find((o) => o.value === selected);
+        if (current) {
+          items.unshift(current);
+          items.length = RENDER_CAP;
+        }
+      }
+      return { items, total, truncated: total - items.length };
+    }
+    const tokens = q.split(/\s+/);
+    const hits: { opt: (typeof options)[number]; score: number }[] = [];
+    for (const entry of indexed) {
+      const matched =
+        tokens.length === 1
+          ? entry.haystack.includes(q)
+          : tokens.every((token) => entry.haystack.includes(token));
+      if (!matched) continue;
+      const score =
+        entry.labelLower === q
+          ? 3
+          : entry.labelLower.startsWith(q)
+            ? 2
+            : entry.labelLower.includes(q)
+              ? 1
+              : 0;
+      hits.push({ opt: entry.opt, score });
+    }
+    hits.sort((a, b) => b.score - a.score);
+    const items = hits.slice(0, RENDER_CAP).map((h) => h.opt);
+    return { items, total: hits.length, truncated: hits.length - items.length };
+  });
+
   // The Filter menu swaps this list in place of its kind buttons, which takes
   // focus away with them: put it back in the search field.
   $effect(() => {
@@ -34,7 +82,7 @@
 </script>
 
 <!-- A searchable single-pick list for a filter's picker (see ToolbarFilter). -->
-<Command.Root {label} class="max-h-80">
+<Command.Root {label} shouldFilter={false} class="max-h-80">
   <Command.Input
     bind:ref={input}
     bind:value={query}
@@ -44,20 +92,23 @@
   />
   <Command.List id={listId}>
     <Command.Empty>{emptyText}</Command.Empty>
-    <Command.Group>
-      {#each options as opt (opt.value)}
-        <Command.Item
-          value={opt.value}
-          keywords={[opt.label, ...(opt.keywords ?? [])]}
-          onSelect={() => onSelect(opt.value)}
-        >
-          <Check
-            aria-hidden="true"
-            class={cn('size-4', selected === opt.value ? 'opacity-100' : 'opacity-0')}
-          />
-          <span class="min-w-0 flex-1 truncate">{opt.label}</span>
-        </Command.Item>
-      {/each}
-    </Command.Group>
+    {#if filtered.items.length > 0}
+      <Command.Group>
+        {#each filtered.items as opt (opt.value)}
+          <Command.Item value={opt.value} onSelect={() => onSelect(opt.value)}>
+            <Check
+              aria-hidden="true"
+              class={cn('size-4', selected === opt.value ? 'opacity-100' : 'opacity-0')}
+            />
+            <span class="min-w-0 flex-1 truncate">{opt.label}</span>
+          </Command.Item>
+        {/each}
+      </Command.Group>
+    {/if}
   </Command.List>
+  {#if filtered.truncated > 0}
+    <p class="border-t px-3 py-1.5 text-center text-xs text-muted-foreground">
+      Showing {filtered.items.length} of {filtered.total} — keep typing to narrow
+    </p>
+  {/if}
 </Command.Root>

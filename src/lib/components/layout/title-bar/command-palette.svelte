@@ -70,7 +70,10 @@
       commandPalette.value = false;
     };
     const onKeydown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') commandPalette.value = false;
+      if (e.key === 'Escape') {
+        commandPalette.value = false;
+        inputEl?.blur();
+      }
     };
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeydown);
@@ -183,6 +186,8 @@
       aria-label="Search or jump to"
       class="h-full w-full min-w-0 rounded-lg border border-input bg-transparent pr-14 pl-8 text-sm text-foreground transition-colors outline-none select-text placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
       onfocus={() => (commandPalette.value = true)}
+      onclick={() => (commandPalette.value = true)}
+      oninput={() => (commandPalette.value = true)}
     >
       {#snippet child({ props })}
         <!-- bits-ui always says expanded, and names no list: here it only exists while the palette is open. -->

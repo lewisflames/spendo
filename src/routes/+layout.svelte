@@ -18,6 +18,7 @@
     bookRevision,
     dataRevision
   } from '$lib/stores/db.svelte';
+  import { loadBookSettings } from '$lib/stores/book-settings.svelte';
   import { NAV_CHORD_TARGETS } from '$lib/features/nav/nav-items';
   import { refreshNav } from '$lib/stores/nav.svelte';
   import { toggleSidebar } from '$lib/stores/sidebar.svelte';
@@ -90,21 +91,19 @@
     });
   });
 
-  // Bootstrap DB state once so deep-linked/refreshed pages see real data
-  // (e.g. Settings' "Clear all data" gate) instead of a stale null session.
-  // The rejection is deliberately swallowed here: the store resets its
-  // bootstrap flag, so a later navigation retries; pages that need the
-  // session surface their own errors. The path loads afterwards: setting the
-  // session bumps its sequence, which would discard a path fetched in parallel.
-  // A book another launch asked to open waits until then, so it doesn't race
-  // the bootstrap.
+  // Bootstrap DB state and active book path in parallel, then preload book
+  // settings only when a book is actually open (skipping placeholder reads on
+  // book-less startup). Rejections are deliberately swallowed here: `db` resets
+  // its bootstrap flag so a later navigation retries, and pages surface their
+  // own errors. A book another launch asked to open waits until bootstrap
+  // settles so it sees the active path and doesn't race startup.
   $effect(() => {
-    ensureDbSessionLoaded()
-      .catch(() => {})
-      .then(() => loadActiveBook())
-      .then(() => {
-        if (isTauri()) void openRequestedBook();
-      });
+    const sessionAndSettings = ensureDbSessionLoaded().then(() =>
+      dbSession.value ? loadBookSettings() : undefined
+    );
+    void Promise.allSettled([sessionAndSettings, loadActiveBook()]).then(() => {
+      if (isTauri()) void openRequestedBook();
+    });
   });
 
   // Whether this window has the desktop's decorations or Spendo's own bar
@@ -202,8 +201,12 @@
     return list;
   });
 
-  function onWindowFocus() {
-    void reloadBookIfChanged().then(() => refreshBookHolder(!!dbSession.value?.summary.readOnly));
+  async function onWindowFocus() {
+    const reloaded = await reloadBookIfChanged();
+    // A reload already bumped `dbSession` and `bookRevision`, whose effects
+    // refresh the book holder, sync conflicts, and `.stignore` warning.
+    if (reloaded) return;
+    void refreshBookHolder(!!dbSession.value?.summary.readOnly);
     void refreshSyncConflicts(conflictBookPath);
     void refreshJournalIgnore(conflictBookPath);
   }
@@ -218,7 +221,7 @@
   // Keep the sidebar badges current: they refresh on navigation, when a book
   // opens, and after every swap or write.
   $effect(() => {
-    void showSidebar;
+    if (!showSidebar) return;
     void bookRevision.value;
     void dataRevision.value;
     void page.url.pathname;
@@ -241,7 +244,7 @@
   const booklessRoutes = new Set(['/', '/about']);
   $effect(() => {
     if (!dbBootstrapping.value && !dbSession.value && !booklessRoutes.has(page.url.pathname)) {
-      goto(resolve('/'), { replaceState: true });
+      void goto(resolve('/'), { replaceState: true });
     }
   });
 
@@ -266,27 +269,41 @@
   // unmodified key resolves it (e.g. `g t` → Transactions).
   let pendingChord: ReturnType<typeof setTimeout> | null = null;
 
+  function hasOpenModal(): boolean {
+    return document.querySelector('[role="dialog"], [role="alertdialog"]') !== null;
+  }
+
+  function clearPendingChord() {
+    if (pendingChord !== null) {
+      clearTimeout(pendingChord);
+      pendingChord = null;
+    }
+  }
+
   function handleKeydown(e: KeyboardEvent) {
-    // The palette must open from anywhere — including inside inputs — so
-    // this chord is checked before the input guard below.
+    // The palette must open from anywhere — including inside inputs — unless a
+    // modal dialog is on top of the page.
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if (hasOpenModal()) return;
       e.preventDefault();
       // No book, no search bar to open (the welcome screen has its actions).
       if (dbSession.value) commandPalette.value = !commandPalette.value;
       return;
     }
-    // Typing in a field, or a key a control already handled (an account
-    // picker opening its search on a letter), is never a shortcut.
+    // Typing in a field, a key a control already handled (an account picker
+    // opening its search on a letter), or an open modal dialog blocks global
+    // shortcuts so keys never fire behind the modal.
     if (
       e.defaultPrevented ||
+      hasOpenModal() ||
       (e.target instanceof HTMLElement && e.target.closest('input, textarea, [contenteditable]'))
     ) {
+      clearPendingChord();
       return;
     }
     if (pendingChord !== null) {
-      clearTimeout(pendingChord);
-      pendingChord = null;
-      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      clearPendingChord();
+      if (dbSession.value && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const target = NAV_CHORD_TARGETS[e.key.toLowerCase() as keyof typeof NAV_CHORD_TARGETS];
         if (target) {
           e.preventDefault();
@@ -294,7 +311,13 @@
           return;
         }
       }
-    } else if (e.key.toLowerCase() === 'g' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    } else if (
+      dbSession.value &&
+      e.key.toLowerCase() === 'g' &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey
+    ) {
       e.preventDefault();
       pendingChord = setTimeout(() => (pendingChord = null), 800);
       return;

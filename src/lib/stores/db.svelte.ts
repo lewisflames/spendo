@@ -7,7 +7,15 @@ interface DbSession {
   bookGeneration: number;
 }
 
-export const dbSession = $state<{ value: DbSession | null }>({ value: null });
+let sessionValue = $state.raw<DbSession | null>(null);
+export const dbSession: { value: DbSession | null } = {
+  get value() {
+    return sessionValue;
+  },
+  set value(v) {
+    sessionValue = v;
+  }
+};
 
 /** Active `.spendo` file, or `null` while book-less (fresh install). */
 export const activeBookPath = $state<{ value: string | null }>({ value: null });
@@ -34,6 +42,14 @@ export const dataRevision = $state<{ value: number }>({ value: 0 });
 export const dbBootstrapping = $state<{ value: boolean }>({ value: true });
 
 /**
+ * True while `book-actions.ts` is adopting a swapped book and navigating home.
+ * `useAsyncData` skips firing while set so outgoing routes don’t launch doomed
+ * queries before unmounting, while `bookRevision` still bumps for layout-level
+ * components (e.g. `AccountDialog`) that stay mounted across the switch.
+ */
+export const bookSwitching = $state<{ value: boolean }>({ value: false });
+
+/**
  * Single write path for the session so every flow (bootstrap, refresh,
  * open/new/save, reload) goes through one place. Pass `null` to return to the empty
  * state. Bumps the sequence so in-flight refreshes from the previous book are
@@ -48,6 +64,8 @@ let bootstrapped = false;
 let inflight: Promise<void> | null = null;
 /** Bumped by every `setDbSession`; stale async results compare against it. */
 let sessionSeq = 0;
+/** Bumped by every `setActiveBookPath`; keeps `loadActiveBook` independent of session loads. */
+let pathSeq = 0;
 
 /**
  * Populate `dbSession` from the backend. Called by the layout once at startup
@@ -115,10 +133,10 @@ export function refreshSession() {
 /** Refresh `activeBookPath` from the backend. Failures keep the previous
  * value; pages that need the path surface their own errors. */
 export async function loadActiveBook(): Promise<void> {
-  const seq = sessionSeq;
+  const seq = pathSeq;
   try {
     const path = (await fetchActiveBook()).path;
-    if (seq !== sessionSeq) return;
+    if (seq !== pathSeq) return;
     activeBookPath.value = path;
     // The last book reopens on startup without a switch; list it too.
     if (path) rememberBook(path);
@@ -128,5 +146,6 @@ export async function loadActiveBook(): Promise<void> {
 }
 
 export function setActiveBookPath(path: string | null) {
+  pathSeq += 1;
   activeBookPath.value = path;
 }

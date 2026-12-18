@@ -10,6 +10,8 @@
    * couldn’t show that context. The list opens only once the user types or
    * presses ArrowDown, never on focus, and closes on any click outside.
    */
+  const MAX_SUGGESTIONS = 50;
+
   let {
     value = $bindable(''),
     options = [],
@@ -17,6 +19,8 @@
     placeholder = '',
     maxlength = undefined,
     autofocus = false,
+    invalid = false,
+    describedBy = undefined,
     onPick
   }: {
     value?: string;
@@ -25,6 +29,8 @@
     placeholder?: string;
     maxlength?: number;
     autofocus?: boolean;
+    invalid?: boolean;
+    describedBy?: string | undefined;
     /** Called after a suggestion is chosen (to restore the remembered splits). */
     onPick?: (description: string) => void;
   } = $props();
@@ -36,9 +42,16 @@
   let highlight = $state(-1);
 
   let query = $derived(value.trim().toLowerCase());
-  let filtered = $derived(
-    query ? options.filter((o) => o.description.toLowerCase().includes(query)) : options
-  );
+  let filtered = $derived.by(() => {
+    const out: { description: string; hint?: string }[] = [];
+    for (const o of options) {
+      if (!query || o.description.toLowerCase().includes(query)) {
+        out.push(o);
+        if (out.length >= MAX_SUGGESTIONS) break;
+      }
+    }
+    return out;
+  });
   // Nothing to suggest means nothing to show: no "no matches" popover.
   let visible = $derived(open && filtered.length > 0);
 
@@ -140,6 +153,8 @@
     aria-controls={visible ? listId : undefined}
     aria-activedescendant={visible && highlight >= 0 ? `${listId}-${highlight}` : undefined}
     aria-autocomplete="list"
+    aria-invalid={invalid || undefined}
+    aria-describedby={describedBy || undefined}
     oninput={handleInput}
     onkeydown={handleKeydown}
     onblur={closeOnFocusOut}

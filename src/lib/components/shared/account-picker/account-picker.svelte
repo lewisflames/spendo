@@ -7,8 +7,10 @@
   import { Badge } from '$lib/components/ui/badge';
   import { Check, ChevronsUpDown } from '@lucide/svelte';
   import { cn } from '$lib/utils.js';
-  import type { PickerAccount } from '$lib/features/accounts/account-picker-utils';
-  import AccountLabel from '$lib/features/accounts/account-label.svelte';
+  import {
+    filterPickerAccounts,
+    type PickerAccount
+  } from '$lib/features/accounts/account-picker-utils';
   import { accountTypeLabel } from '$lib/features/accounts/account-types';
 
   let {
@@ -45,12 +47,22 @@
   let open = $state(false);
   let search = $state('');
   let searchInput = $state<HTMLInputElement | null>(null);
+  let contentEl = $state<HTMLElement | null>(null);
+  let picked = false;
 
   let selected = $derived(options.find((o) => o.guid === value) ?? null);
+  let filtered = $derived(
+    filterPickerAccounts(options, search, { selectedGuid: value || undefined })
+  );
+  let showNone = $derived(
+    noneLabel !== null &&
+      (!search.trim() || noneLabel.toLowerCase().includes(search.trim().toLowerCase()))
+  );
 
   // Fresh query on every open so a previous search never leaks through.
   $effect(() => {
     if (!open) search = '';
+    else picked = false;
   });
 
   // Typing on the trigger opens the search with that character, so a
@@ -73,8 +85,20 @@
     searchInput.focus({ preventScroll: true });
   }
 
+  function handleCloseAutoFocus(e: Event) {
+    if (!picked) return;
+    picked = false;
+    // Keep focus where `onSelect` moved it (e.g. the amount field) instead of
+    // letting Popover's close transition yank it back to the trigger.
+    const active = document.activeElement;
+    if (active && active !== document.body && !contentEl?.contains(active)) {
+      e.preventDefault();
+    }
+  }
+
   function select(guid: string) {
     value = guid;
+    picked = Boolean(onSelect);
     open = false;
     onSelect?.(guid);
   }
@@ -113,11 +137,13 @@
     {/snippet}
   </Popover.Trigger>
   <Popover.Content
+    bind:ref={contentEl}
     class="w-(--bits-popover-anchor-width) p-0"
     align="start"
     onOpenAutoFocus={focusSearch}
+    onCloseAutoFocus={handleCloseAutoFocus}
   >
-    <Command.Root label="Select an account">
+    <Command.Root label="Select an account" shouldFilter={false}>
       <Command.Input
         bind:ref={searchInput}
         bind:value={search}
@@ -126,53 +152,62 @@
       />
       <Command.List id={listId}>
         <Command.Empty>{emptyText}</Command.Empty>
-        <Command.Group>
-          {#if noneLabel !== null}
-            <Command.Item value="__none__" keywords={[noneLabel]} onSelect={() => select('')}>
-              <Check
-                aria-hidden="true"
-                class={cn('mr-1 size-4', value === '' ? 'opacity-100' : 'opacity-0')}
-              />
-              <span class="min-w-0 flex-1 truncate">{noneLabel}</span>
-            </Command.Item>
-          {/if}
-          {#each options as opt (opt.guid)}
-            <Command.Item
-              value={opt.guid}
-              keywords={[
-                opt.label,
-                opt.display,
-                opt.description ?? '',
-                opt.code ?? '',
-                accountTypeLabel(opt.accountType),
-                opt.commodity ?? ''
-              ]}
-              onSelect={() => select(opt.guid)}
-            >
-              <Check
-                aria-hidden="true"
-                class={cn('mr-1 size-4', value === opt.guid ? 'opacity-100' : 'opacity-0')}
-              />
-              <span class="flex min-w-0 flex-1 items-start gap-1">
-                <AccountLabel
-                  name={opt.display}
-                  nameHint={opt.label}
-                  description={opt.description}
-                  code={opt.code}
+        {#if showNone || filtered.items.length > 0}
+          <Command.Group>
+            {#if showNone && noneLabel !== null}
+              <Command.Item value="__none__" onSelect={() => select('')}>
+                <Check
+                  aria-hidden="true"
+                  class={cn('mr-1 size-4', value === '' ? 'opacity-100' : 'opacity-0')}
                 />
-                {#if opt.parentPath}
-                  <span class="min-w-0 truncate pt-0.5 text-xs text-muted-foreground">
-                    · {opt.parentPath}
+                <span class="min-w-0 flex-1 truncate">{noneLabel}</span>
+              </Command.Item>
+            {/if}
+            {#each filtered.items as opt (opt.guid)}
+              <Command.Item value={opt.guid} onSelect={() => select(opt.guid)}>
+                <Check
+                  aria-hidden="true"
+                  class={cn('mr-1 size-4', value === opt.guid ? 'opacity-100' : 'opacity-0')}
+                />
+                <span class="flex min-w-0 flex-1 items-start gap-1">
+                  <span class="flex min-w-0 flex-col">
+                    <span class="flex min-w-0 items-center gap-1.5">
+                      <span class="min-w-0 truncate font-medium" data-slot="account-name">
+                        {opt.display}
+                      </span>
+                      {#if opt.code}
+                        <span
+                          class="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] leading-none font-normal text-muted-foreground tabular-nums"
+                        >
+                          {opt.code}
+                        </span>
+                      {/if}
+                    </span>
+                    {#if opt.description && opt.description !== opt.display}
+                      <span class="min-w-0 truncate text-xs text-muted-foreground">
+                        {opt.description}
+                      </span>
+                    {/if}
                   </span>
-                {/if}
-              </span>
-              <Badge variant="outline" class="shrink-0 text-[10px] leading-none">
-                {accountTypeLabel(opt.accountType)}
-              </Badge>
-            </Command.Item>
-          {/each}
-        </Command.Group>
+                  {#if opt.parentPath}
+                    <span class="min-w-0 truncate pt-0.5 text-xs text-muted-foreground">
+                      · {opt.parentPath}
+                    </span>
+                  {/if}
+                </span>
+                <Badge variant="outline" class="shrink-0 text-[10px] leading-none">
+                  {accountTypeLabel(opt.accountType)}
+                </Badge>
+              </Command.Item>
+            {/each}
+          </Command.Group>
+        {/if}
       </Command.List>
+      {#if filtered.truncatedCount > 0}
+        <p class="border-t px-3 py-1.5 text-center text-xs text-muted-foreground">
+          Showing {filtered.items.length} of {filtered.totalMatches} — keep typing to narrow
+        </p>
+      {/if}
     </Command.Root>
   </Popover.Content>
 </Popover.Root>
