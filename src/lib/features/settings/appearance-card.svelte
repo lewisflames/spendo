@@ -13,6 +13,12 @@
     type Theme
   } from '$lib/stores/settings.svelte';
   import { SunMoon, Palette } from '@lucide/svelte';
+  import { relaunch } from '@tauri-apps/plugin-process';
+  import { toast } from '$lib/components/ui/sonner';
+  import { Button } from '$lib/components/ui/button';
+  import { saveTitleBarStyle, titleBar } from '$lib/stores/title-bar.svelte';
+  import type { TitleBarStyle } from '$lib/tauri';
+  import { errMsg } from '$lib/utils/error';
   import { cn } from '$lib/utils';
   import { modKeyLabel } from '$lib/utils/platform';
   import SettingSelectRow from './setting-select-row.svelte';
@@ -41,6 +47,29 @@
     { value: 'expanded', label: 'Expanded' },
     { value: 'collapsed', label: 'Collapsed' }
   ];
+
+  const titleBarStyles: { value: TitleBarStyle; label: string }[] = [
+    { value: 'native', label: 'System' },
+    { value: 'custom', label: 'Spendo' }
+  ];
+
+  async function handleTitleBarSelect(value: string) {
+    const choice = titleBarStyles.find((s) => s.value === value);
+    if (!choice || choice.value === titleBar.value?.style) return;
+    try {
+      await saveTitleBarStyle(choice.value);
+    } catch (e) {
+      toast.error(errMsg(e, 'We couldn’t save the title bar. Please try again.'));
+    }
+  }
+
+  async function restart() {
+    try {
+      await relaunch();
+    } catch (e) {
+      toast.error(errMsg(e, 'We couldn’t restart Spendo. Please quit and open it again.'));
+    }
+  }
 
   const accents: { value: AccentId; label: string; swatch: string }[] = [
     { value: 'zinc', label: 'Zinc', swatch: '#71717a' },
@@ -218,5 +247,35 @@
         </Select.Content>
       </Select.Root>
     </SettingSelectRow>
+    {#if titleBar.value?.configurable}
+      {@const pendingRestart = titleBar.value.style !== titleBar.value.current}
+      <SettingSelectRow
+        label="Title bar"
+        labelFor="setting-title-bar"
+        description="System uses your desktop’s window frame. Applies after a restart"
+      >
+        <Select.Root
+          type="single"
+          value={titleBar.value.style}
+          onValueChange={handleTitleBarSelect}
+          items={titleBarStyles}
+        >
+          <Select.Trigger id="setting-title-bar" class="w-36">
+            <SelectPrimitive.Value placeholder="Select title bar" />
+          </Select.Trigger>
+          <Select.Content>
+            {#each titleBarStyles as s (s.value)}
+              <Select.Item value={s.value}>{s.label}</Select.Item>
+            {/each}
+          </Select.Content>
+        </Select.Root>
+      </SettingSelectRow>
+      {#if pendingRestart}
+        <div class="flex items-center justify-between gap-4" aria-live="polite">
+          <p class="text-xs text-muted-foreground">Restart Spendo to change the title bar.</p>
+          <Button variant="outline" size="sm" onclick={restart}>Restart now</Button>
+        </div>
+      {/if}
+    {/if}
   </Card.Content>
 </Card.Root>

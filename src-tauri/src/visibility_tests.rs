@@ -154,6 +154,8 @@ const NOT_CURRENT_STATE: &[&str] = &[
     "set_dividend_links",
     "open_logs_folder",
     "fetch_install_kind",
+    "fetch_title_bar",
+    "set_title_bar_style",
 ];
 
 /// Snapshots a today-dated row can't move, though a future one would:
@@ -840,6 +842,7 @@ const NOT_BOOK_READS: &[&str] = &[
     "list_sync_conflicts",
     "check_journal_ignore",
     "fetch_install_kind",
+    "fetch_title_bar",
 ];
 
 /// A write emits `book-mutated`, which makes every mounted page refetch
