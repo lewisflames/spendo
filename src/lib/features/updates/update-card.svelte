@@ -1,6 +1,8 @@
 <script lang="ts">
   import { openUrl } from '@tauri-apps/plugin-opener';
-  import { ExternalLink, LoaderCircle, RefreshCw } from '@lucide/svelte';
+  import ExternalLink from '@lucide/svelte/icons/external-link';
+  import LoaderCircle from '@lucide/svelte/icons/loader-circle';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import * as Card from '$lib/components/ui/card';
   import { Button } from '$lib/components/ui/button';
   import { Progress } from '$lib/components/ui/progress';

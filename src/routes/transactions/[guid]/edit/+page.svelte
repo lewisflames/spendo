@@ -3,7 +3,8 @@
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
-  import { ArrowLeft, Receipt } from '@lucide/svelte';
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import Receipt from '@lucide/svelte/icons/receipt';
   import { Button } from '$lib/components/ui/button';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { fetchTransaction, type UndoEntry } from '$lib/tauri';

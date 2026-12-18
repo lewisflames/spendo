@@ -7,7 +7,10 @@
   import Amount from '$lib/components/shared/amount.svelte';
   import EmptyValue from '$lib/components/shared/empty-value.svelte';
   import TableShell from '$lib/components/shared/table-shell.svelte';
-  import { ChevronRight, Plus, Settings2, X } from '@lucide/svelte';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Settings2 from '@lucide/svelte/icons/settings-2';
+  import X from '@lucide/svelte/icons/x';
   import type { ReconcileCandidate } from '$lib/tauri';
   import { formatDate, formatSignedCurrency, plural } from '$lib/utils/format.svelte';
   import type { StatementLine, StatementMatch } from './statement-match';

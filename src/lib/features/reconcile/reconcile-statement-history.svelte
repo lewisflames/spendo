@@ -3,9 +3,13 @@
   import * as Card from '$lib/components/ui/card';
   import { Button } from '$lib/components/ui/button';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
+  import InlineDeleteConfirm from '$lib/components/shared/inline-delete-confirm.svelte';
   import { toast } from '$lib/components/ui/sonner';
   import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
-  import { FileText, History, Image, Plus, Trash2 } from '@lucide/svelte';
+  import FileText from '@lucide/svelte/icons/file-text';
+  import History from '@lucide/svelte/icons/rotate-ccw-clock';
+  import Image from '@lucide/svelte/icons/image';
+  import Plus from '@lucide/svelte/icons/plus';
   import {
     addReconcileStatementFiles,
     deleteReconcileStatementFile,
@@ -123,24 +127,18 @@
     <span class="shrink-0 text-xs text-muted-foreground tabular-nums">
       {formatBytes(file.byteSize)}
     </span>
-    {#if writable && confirmDelete === file.guid}
-      <Button variant="destructive" size="sm" disabled={busy} onclick={() => deleteFile(file)}>
-        Delete
-      </Button>
-      <Button variant="ghost" size="sm" disabled={busy} onclick={() => (confirmDelete = null)}>
-        Cancel
-      </Button>
-    {:else if writable}
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label="Delete {file.filename}"
-        {@attach tooltip('Delete file')}
+    {#if writable}
+      <InlineDeleteConfirm
+        confirming={confirmDelete === file.guid}
+        deleting={busy && confirmDelete === file.guid}
         disabled={busy}
-        onclick={() => (confirmDelete = file.guid)}
-      >
-        <Trash2 aria-hidden="true" class="size-4" />
-      </Button>
+        label="Delete {file.filename}"
+        hint="Delete file"
+        confirmLabel="Delete"
+        onRequest={() => (confirmDelete = file.guid)}
+        onConfirm={() => void deleteFile(file)}
+        onCancel={() => (confirmDelete = null)}
+      />
     {/if}
   </li>
 {/snippet}

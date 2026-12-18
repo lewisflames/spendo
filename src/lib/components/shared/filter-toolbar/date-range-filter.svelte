@@ -3,8 +3,11 @@
   import { Button } from '$lib/components/ui/button';
   import { Separator } from '$lib/components/ui/separator';
   import { DatePicker } from '$lib/components/shared/date-picker';
-  import { CalendarIcon, Check, ChevronDown } from '@lucide/svelte';
+  import CalendarIcon from '@lucide/svelte/icons/calendar';
+  import Check from '@lucide/svelte/icons/check';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import { today } from '$lib/utils/date-utils.svelte';
+  import { bookSettings } from '$lib/stores/book-settings.svelte';
   import {
     DATE_RANGE_PRESETS,
     dateRangeLabel,
@@ -26,13 +29,14 @@
   } = $props();
 
   let open = $state(false);
+  let fyStartMonth = $derived(bookSettings.value.fiscalYearStartMonth);
 
-  let label = $derived(dateRangeLabel({ from, to }, today.value));
-  let active = $derived(matchDateRangePreset({ from, to }, today.value)?.id ?? null);
+  let label = $derived(dateRangeLabel({ from, to }, today.value, fyStartMonth));
+  let active = $derived(matchDateRangePreset({ from, to }, today.value, fyStartMonth)?.id ?? null);
   let any = $derived(!from && !to);
 
   function pick(preset: DateRangePreset | null) {
-    const range = preset?.range(today.value) ?? { from: '', to: '' };
+    const range = preset?.range(today.value, fyStartMonth) ?? { from: '', to: '' };
     from = range.from;
     to = range.to;
     open = false;

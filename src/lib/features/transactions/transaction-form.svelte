@@ -7,7 +7,10 @@
   import * as Tabs from '$lib/components/ui/tabs';
   import { Skeleton } from '$lib/components/ui/skeleton';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
-  import { ChevronLeft, CopyPlus, Info, Trash2 } from '@lucide/svelte';
+  import ChevronLeft from '@lucide/svelte/icons/chevron-left';
+  import CopyPlus from '@lucide/svelte/icons/copy-plus';
+  import Info from '@lucide/svelte/icons/info';
+  import Trash2 from '@lucide/svelte/icons/trash';
   import { DatePicker } from '$lib/components/shared/date-picker';
   import PageHeader, { type Breadcrumb } from '$lib/components/layout/page-header.svelte';
   import OverflowMenu, { type OverflowAction } from '$lib/components/shared/overflow-menu.svelte';
@@ -32,13 +35,11 @@
     addAttachments,
     createTransaction,
     deleteTransaction,
-    fetchAccounts,
-    fetchPayees,
-    fetchTags,
     updateTransaction,
     type TransactionDetail,
     type UndoEntry
   } from '$lib/tauri';
+  import { loadAccountList, loadPayees, loadTags } from '$lib/stores/catalog.svelte';
   import { errMsg } from '$lib/utils/error';
   import { modKeyLabel } from '$lib/utils/platform';
   import { formatDate, plural } from '$lib/utils/format.svelte';
@@ -116,20 +117,20 @@
 
   const accountsRes = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: fetchAccounts,
+    fetch: loadAccountList,
     label: 'We couldn’t load your accounts'
   });
 
   const tagsRes = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: fetchTags,
+    fetch: loadTags,
     label: 'We couldn’t load your tags'
   });
   let knownTags = $derived((tagsRes.data ?? []).map((t) => t.name));
 
   const payeesRes = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: fetchPayees,
+    fetch: loadPayees,
     label: 'We couldn’t load your payees'
   });
   let payeeSuggestions = $derived(payeeOptions(payeesRes.data ?? []));
@@ -531,9 +532,13 @@
             placeholder="A shop, a person, an employer"
             maxlength={MAX_PAYEE_LEN + 20}
             autofocus
+            invalid={!!draft.payeeError}
+            describedBy={draft.payeeError ? 'tx-payee-error' : undefined}
           />
           {#if draft.payeeError}
-            <p role="alert" class="text-xs text-destructive">{draft.payeeError}</p>
+            <p id="tx-payee-error" role="alert" class="text-xs text-destructive">
+              {draft.payeeError}
+            </p>
           {:else if assist.payeeFill && assist.payeeFillActive}
             <p role="status" class="text-xs text-muted-foreground">
               {draft.entryMode === 'simple' ? 'Filled' : 'Splits filled'} from {formatDate(

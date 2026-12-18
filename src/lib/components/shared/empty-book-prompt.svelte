@@ -2,7 +2,8 @@
   import EmptyState from '$lib/components/shared/empty-state.svelte';
   import { Button } from '$lib/components/ui/button';
   import { resolve } from '$app/paths';
-  import { FileUp, Settings } from '@lucide/svelte';
+  import FileUp from '@lucide/svelte/icons/file-up';
+  import Settings from '@lucide/svelte/icons/settings';
   import { modKeyLabel } from '$lib/utils/platform';
   import { readOnlyReason } from '$lib/features/book/read-only';
 

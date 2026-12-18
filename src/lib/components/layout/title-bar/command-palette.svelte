@@ -15,7 +15,11 @@
   import { openAccount, openBudget, openHolding, openTransaction } from '$lib/utils/navigation';
   import { formatDate } from '$lib/utils/format.svelte';
   import { modKeyLabel } from '$lib/utils/platform';
-  import { ArrowLeftRight, Briefcase, FolderTree, PiggyBank, Search } from '@lucide/svelte';
+  import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
+  import Briefcase from '@lucide/svelte/icons/briefcase';
+  import FolderTree from '@lucide/svelte/icons/folder-tree';
+  import PiggyBank from '@lucide/svelte/icons/piggy-bank';
+  import Search from '@lucide/svelte/icons/search';
   import { Command as CommandPrimitive } from 'bits-ui';
 
   /** The layout accepts Cmd on macOS; show the chord users actually press. */

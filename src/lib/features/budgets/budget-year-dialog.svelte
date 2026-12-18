@@ -7,7 +7,7 @@
 
   import { fetchBudgetYears, setBudgetYearAmount } from '$lib/tauri';
   import { errMsg } from '$lib/utils/error';
-  import type { AccountsResult, BudgetDateRange } from '$lib/tauri';
+  import type { AccountListResult, AccountsResult, BudgetDateRange } from '$lib/tauri';
   import { budgetAmountError, flattenExpenseAccounts } from './budget-utils';
   import { toUnits } from '$lib/utils/units';
   import AccountLabel from '$lib/features/accounts/account-label.svelte';
@@ -25,7 +25,7 @@
   }: {
     open: boolean;
     accountGuid?: string | null;
-    accountsData?: AccountsResult | null;
+    accountsData?: AccountListResult | AccountsResult | null;
     currency?: string;
     dateRange?: BudgetDateRange | null;
     initialYear?: number | null;

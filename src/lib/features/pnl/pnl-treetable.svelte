@@ -42,7 +42,7 @@
 
   // Default to the first non-empty side when a new report arrives so users
   // don’t land on an empty tab when only the other side has activity.
-  let lastPnlData = $state<ProfitLossReport | null>(null);
+  let lastPnlData: ProfitLossReport | null = null;
   $effect(() => {
     if (pnlData && pnlData !== lastPnlData) {
       lastPnlData = pnlData;

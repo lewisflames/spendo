@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { Lock } from '@lucide/svelte';
+  import Lock from '@lucide/svelte/icons/lock';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { readOnlyReason } from '$lib/features/book/read-only';
   import PageHeader from '$lib/components/layout/page-header.svelte';

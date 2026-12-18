@@ -3,7 +3,11 @@
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
-  import { ArrowLeftRight, ChevronDown, Pencil, Plus, CircleCheck } from '@lucide/svelte';
+  import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import Plus from '@lucide/svelte/icons/plus';
+  import CircleCheck from '@lucide/svelte/icons/circle-check';
   import { tooltip } from '$lib/attachments/tooltip';
   import { cn } from '$lib/utils';
   import { isBoolean, usePersistedState } from '$lib/hooks/use-persisted-state.svelte';

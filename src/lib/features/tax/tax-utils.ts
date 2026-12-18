@@ -1,4 +1,5 @@
-import type { AccountNode, TaxRole, TaxRoleAssignment, TaxSummary } from '$lib/tauri';
+import type { AccountTreeNode } from '$lib/features/accounts/account-picker-utils';
+import type { TaxRole, TaxRoleAssignment, TaxSummary } from '$lib/tauri';
 
 interface RoleMeta {
   label: string;
@@ -58,9 +59,9 @@ export interface RoleRow {
 }
 
 /** Income and expense accounts in tree order, depth relative to their top level. */
-export function roleRows(trees: AccountNode[] | null | undefined): RoleRow[] {
+export function roleRows(trees: readonly AccountTreeNode[] | null | undefined): RoleRow[] {
   const out: RoleRow[] = [];
-  function walk(nodes: AccountNode[], parentGuid: string | null, depth: number) {
+  function walk(nodes: readonly AccountTreeNode[], parentGuid: string | null, depth: number) {
     for (const n of nodes) {
       const typed = n.accountType === 'INCOME' || n.accountType === 'EXPENSE';
       if (typed) {

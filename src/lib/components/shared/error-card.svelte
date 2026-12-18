@@ -1,7 +1,8 @@
 <script lang="ts">
   import * as Card from '$lib/components/ui/card';
   import { Button } from '$lib/components/ui/button';
-  import { CircleAlert, RefreshCw } from '@lucide/svelte';
+  import CircleAlert from '@lucide/svelte/icons/circle-alert';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 
   let {
     message,

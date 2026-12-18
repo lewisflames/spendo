@@ -5,7 +5,8 @@
   import * as Dialog from '$lib/components/ui/dialog';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import SettingSelectRow from './setting-select-row.svelte';
-  import { Trash2, RotateCcw } from '@lucide/svelte';
+  import Trash2 from '@lucide/svelte/icons/trash';
+  import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import { dbSession } from '$lib/stores/db.svelte';
   import { resetBookSettings } from '$lib/stores/book-settings.svelte';
   import { clearAppDb } from '$lib/tauri';

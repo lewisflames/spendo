@@ -44,7 +44,8 @@
   import { clampZero, formatCurrency, formatSignedCurrency } from '$lib/utils/format.svelte';
   import NavRow from '$lib/components/shared/nav-row.svelte';
   import { openBudget } from '$lib/utils/navigation';
-  import { PiggyBank, Plus } from '@lucide/svelte';
+  import PiggyBank from '@lucide/svelte/icons/piggy-bank';
+  import Plus from '@lucide/svelte/icons/plus';
   import type { BudgetActualRow } from '$lib/tauri';
   import type { ColumnVisibility } from '$lib/hooks/use-column-visibility.svelte';
   import PacingBar from './pacing-bar.svelte';

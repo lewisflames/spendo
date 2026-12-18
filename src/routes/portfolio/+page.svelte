@@ -3,7 +3,11 @@
   import { resolve } from '$app/paths';
   import { tooltip } from '$lib/attachments/tooltip';
   import { PAGE_META } from '$lib/features/nav/page-meta';
-  import { HandCoins, TrendingDown, TrendingUp, RefreshCw, Pencil } from '@lucide/svelte';
+  import HandCoins from '@lucide/svelte/icons/hand-coins';
+  import TrendingDown from '@lucide/svelte/icons/trending-down';
+  import TrendingUp from '@lucide/svelte/icons/trending-up';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import Pencil from '@lucide/svelte/icons/pencil';
   import { SvelteMap } from 'svelte/reactivity';
   import { dbBootstrapping, dbSession, activeBookPath, bookRevision } from '$lib/stores/db.svelte';
   import { fetchPortfolioData, fetchAllocationTargets } from '$lib/tauri';

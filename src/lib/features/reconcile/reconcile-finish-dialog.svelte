@@ -2,7 +2,11 @@
   import { tooltip } from '$lib/attachments/tooltip';
   import { Button } from '$lib/components/ui/button';
   import * as Dialog from '$lib/components/ui/dialog';
-  import { FileText, Image, Paperclip, Trash2, X } from '@lucide/svelte';
+  import FileText from '@lucide/svelte/icons/file-text';
+  import Image from '@lucide/svelte/icons/image';
+  import Paperclip from '@lucide/svelte/icons/paperclip';
+  import Trash2 from '@lucide/svelte/icons/trash';
+  import X from '@lucide/svelte/icons/x';
   import type { AttachmentInfo } from '$lib/tauri';
   import { attachmentFileName } from '$lib/features/transactions/attachment-utils';
   import { MAX_STATEMENT_FILES, isImagePath } from './statement-files';

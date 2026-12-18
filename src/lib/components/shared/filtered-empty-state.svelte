@@ -1,7 +1,7 @@
 <script lang="ts">
   import EmptyState from '$lib/components/shared/empty-state.svelte';
   import { Button } from '$lib/components/ui/button';
-  import { SearchX } from '@lucide/svelte';
+  import SearchX from '@lucide/svelte/icons/search-x';
 
   /**
    * Standard filtered-empty state: SearchX icon, "No matching …" title,

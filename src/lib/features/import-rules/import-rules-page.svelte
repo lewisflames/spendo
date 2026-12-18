@@ -28,17 +28,16 @@
   import { debouncedSearchParam, pageParam, useUrlParams } from '$lib/hooks/use-url-params.svelte';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { appSettings, applyPageSize } from '$lib/stores/settings.svelte';
-  import {
-    deleteImportRule,
-    fetchAccounts,
-    fetchImportRules,
-    moveImportRule,
-    type ImportRule
-  } from '$lib/tauri';
+  import { deleteImportRule, fetchImportRules, moveImportRule, type ImportRule } from '$lib/tauri';
+  import { loadAccountList } from '$lib/stores/catalog.svelte';
   import { errMsg } from '$lib/utils/error';
   import { plural } from '$lib/utils/format.svelte';
   import { foldForSearch, matchesFolded } from '$lib/utils/search';
-  import { ArrowDown, ArrowUp, ListFilter, Pencil, Plus } from '@lucide/svelte';
+  import ArrowDown from '@lucide/svelte/icons/arrow-down';
+  import ArrowUp from '@lucide/svelte/icons/arrow-up';
+  import ListFilter from '@lucide/svelte/icons/list-filter';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import Plus from '@lucide/svelte/icons/plus';
   import ImportRuleDialog from './import-rule-dialog.svelte';
   import { ruleListHref } from './import-rule-utils';
 
@@ -75,7 +74,7 @@
   });
   const accountsRes = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: fetchAccounts,
+    fetch: loadAccountList,
     label: 'We couldn’t load your accounts'
   });
 

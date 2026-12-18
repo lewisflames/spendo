@@ -6,7 +6,7 @@
   import NavRow from '$lib/components/shared/nav-row.svelte';
   import Amount from '$lib/components/shared/amount.svelte';
   import { fmtPct, formatAllocPct, resultColor } from '$lib/utils/format.svelte';
-  import { ChevronRight } from '@lucide/svelte';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import type { SpendingCategory } from '$lib/tauri';
   import type { Units } from '$lib/utils/units';
   import { categoryLabel, OTHER_COLOR, sharePct } from './spending-utils';

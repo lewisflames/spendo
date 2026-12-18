@@ -2,14 +2,8 @@
   import { untrack } from 'svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import DimWrapper from '$lib/components/shared/dim-wrapper.svelte';
-  import {
-    fetchAccounts,
-    fetchPayees,
-    fetchTags,
-    fetchTransactions,
-    type BulkAction,
-    type BulkEditResult
-  } from '$lib/tauri';
+  import { fetchTransactions, type BulkAction, type BulkEditResult } from '$lib/tauri';
+  import { loadAccountList, loadPayees, loadTags } from '$lib/stores/catalog.svelte';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { appSettings, applyPageSize } from '$lib/stores/settings.svelte';
   import TransactionFilters from '$lib/features/transactions/transaction-filters.svelte';
@@ -25,7 +19,8 @@
   import { flattenAccountsForPicker } from '$lib/features/accounts/account-picker-utils';
   import { toast } from '$lib/components/ui/sonner';
   import { toastUndoable } from '$lib/features/undo/undo-actions';
-  import { Plus, ArrowLeftRight } from '@lucide/svelte';
+  import Plus from '@lucide/svelte/icons/plus';
+  import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
   import { resolve } from '$app/paths';
   import { PaginationNav } from '$lib/components/shared/pagination-nav';
   import PageHeader from '$lib/components/layout/page-header.svelte';
@@ -202,7 +197,7 @@
   // Tags for the filter and the bulk dialog; refreshed via book-mutated after writes.
   const tagsRes = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: fetchTags,
+    fetch: loadTags,
     label: 'We couldn’t load your tags'
   });
   let allTags = $derived(tagsRes.data ?? []);
@@ -210,7 +205,7 @@
   // Payees for the filter chip and the bulk dialog; refreshed via book-mutated after writes.
   const payeesRes = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: fetchPayees,
+    fetch: loadPayees,
     label: 'We couldn’t load your payees'
   });
   let allPayees = $derived(payeesRes.data ?? []);
@@ -229,7 +224,7 @@
   // Accounts for the account and category filters and the bulk dialog.
   const accountsRes = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: fetchAccounts,
+    fetch: loadAccountList,
     label: 'We couldn’t load your accounts'
   });
   let pickerAccounts = $derived(flattenAccountsForPicker(accountsRes.data?.trees));

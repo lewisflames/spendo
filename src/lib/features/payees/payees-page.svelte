@@ -5,16 +5,17 @@
   import { PAGE_META } from '$lib/features/nav/page-meta';
   import SettingSelectRow from '$lib/features/settings/setting-select-row.svelte';
   import { appSettings, saveSettings } from '$lib/stores/settings.svelte';
-  import { deletePayee, fetchPayees, renamePayee } from '$lib/tauri';
+  import { loadPayees } from '$lib/stores/catalog.svelte';
+  import { deletePayee, renamePayee } from '$lib/tauri';
   import { MAX_PAYEE_LEN, normalizePayeeName, payeeListHref, payeeNameError } from './payee-utils';
-  import { Store } from '@lucide/svelte';
+  import Store from '@lucide/svelte/icons/store';
 </script>
 
 <NamedListPage
   meta={PAGE_META.payees}
   noun="payee"
   icon={Store}
-  fetch={fetchPayees}
+  fetch={loadPayees}
   rename={renamePayee}
   remove={deletePayee}
   normalize={normalizePayeeName}

@@ -1,10 +1,10 @@
 <script lang="ts">
   import { Button } from '$lib/components/ui/button';
   import * as Select from '$lib/components/ui/select';
-  import { Select as SelectPrimitive } from 'bits-ui';
   import { PAGE_SIZE_OPTIONS } from '$lib/stores/settings.svelte';
   import { formatNumber } from '$lib/utils/format.svelte';
-  import { ArrowLeft, ArrowRight } from '@lucide/svelte';
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import ArrowRight from '@lucide/svelte/icons/arrow-right';
 
   let {
     page = $bindable(1),
@@ -50,7 +50,7 @@
         items={PAGE_SIZE_OPTIONS.map((opt) => ({ value: String(opt), label: String(opt) }))}
       >
         <Select.Trigger size="sm" class="w-16" aria-label="Rows per page: {pageSize}">
-          <SelectPrimitive.Value />
+          <Select.Value />
         </Select.Trigger>
         <Select.Content>
           {#each PAGE_SIZE_OPTIONS as opt (opt)}

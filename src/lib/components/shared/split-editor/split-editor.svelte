@@ -7,19 +7,17 @@
   import * as Card from '$lib/components/ui/card';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import { AccountPicker } from '$lib/components/shared/account-picker';
-  import {
-    ArrowLeftRight,
-    ArrowRightLeft,
-    Check,
-    ChevronDown,
-    ChevronUp,
-    Copy,
-    Ellipsis,
-    Plus,
-    Scale,
-    Trash2,
-    X
-  } from '@lucide/svelte';
+  import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
+  import ArrowRightLeft from '@lucide/svelte/icons/arrow-right-left';
+  import Check from '@lucide/svelte/icons/check';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ChevronUp from '@lucide/svelte/icons/chevron-up';
+  import Copy from '@lucide/svelte/icons/copy';
+  import Ellipsis from '@lucide/svelte/icons/ellipsis';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Scale from '@lucide/svelte/icons/scale';
+  import Trash2 from '@lucide/svelte/icons/trash';
+  import X from '@lucide/svelte/icons/x';
   import type { PickerAccount } from '$lib/features/accounts/account-picker-utils';
   import { formatSessionCurrency } from '$lib/utils/format.svelte';
   import { fromUnits, negUnits, type Units } from '$lib/utils/units';

@@ -5,7 +5,8 @@
   import * as Command from '$lib/components/ui/command';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
-  import { Check, ChevronsUpDown } from '@lucide/svelte';
+  import Check from '@lucide/svelte/icons/check';
+  import ChevronsUpDown from '@lucide/svelte/icons/chevrons-up-down';
   import { cn } from '$lib/utils.js';
   import {
     filterPickerAccounts,

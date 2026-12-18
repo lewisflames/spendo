@@ -2,10 +2,9 @@
   import { bookWritable } from '$lib/features/book/read-only';
   import * as Card from '$lib/components/ui/card';
   import * as Select from '$lib/components/ui/select';
-  import { Select as SelectPrimitive } from 'bits-ui';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import SettingSelectRow from './setting-select-row.svelte';
-  import { ArrowLeftRight } from '@lucide/svelte';
+  import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
   import { dbSession } from '$lib/stores/db.svelte';
   import { bookSettings, saveBookSetting } from '$lib/stores/book-settings.svelte';
   import { errMsg } from '$lib/utils/error';
@@ -65,7 +64,7 @@
         disabled={!bookWritable() || savingPref}
       >
         <Select.Trigger id="setting-csv-delimiter" class="w-44">
-          <SelectPrimitive.Value placeholder="Select delimiter" />
+          <Select.Value placeholder="Select delimiter" />
         </Select.Trigger>
         <Select.Content>
           {#each delimiters as d (d.value)}
@@ -89,7 +88,7 @@
         disabled={!bookWritable() || savingPref}
       >
         <Select.Trigger id="setting-csv-date-format" class="w-44">
-          <SelectPrimitive.Value placeholder="Select format" />
+          <Select.Value placeholder="Select format" />
         </Select.Trigger>
         <Select.Content>
           {#each dateFormats as f (f.value)}

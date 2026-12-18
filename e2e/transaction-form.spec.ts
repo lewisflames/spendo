@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
-import { toUnits, ZERO_UNITS } from '../src/lib/utils/units';
-import { accountsResult, type BackendMocks, expect, mockBackend, test } from './fixtures';
+import { toUnits } from '../src/lib/utils/units';
+import { accountListResult, type BackendMocks, expect, mockBackend, test } from './fixtures';
 
 const account = (guid: string, name: string, accountType: string) => ({
   guid,
@@ -11,8 +11,6 @@ const account = (guid: string, name: string, accountType: string) => ({
   placeholder: false,
   commodity: 'EUR',
   commodityGuid: 'eur',
-  balance: ZERO_UNITS,
-  txCount: 0,
   children: []
 });
 
@@ -34,18 +32,14 @@ const OPEN_BOOK: BackendMocks = {
     }
   },
   fetch_nav_badges: { dueSchedules: 0, unclearedTransactions: 0 },
-  fetch_accounts: accountsResult({
+  fetch_account_list: accountListResult({
     trees: [
       account('bank', 'Bank', 'BANK'),
       account('savings', 'Savings', 'BANK'),
       account('food', 'Groceries', 'EXPENSE'),
       account('salary', 'Salary', 'INCOME')
     ],
-    byType: {},
-    totalAccounts: 4,
-    reportCurrency: 'EUR',
-    retainedEarnings: ZERO_UNITS,
-    unrealizedGains: ZERO_UNITS
+    totalAccounts: 4
   })
 };
 

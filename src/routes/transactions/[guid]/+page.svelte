@@ -7,15 +7,13 @@
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
   import * as ButtonGroup from '$lib/components/ui/button-group';
-  import {
-    ArrowLeft,
-    ChevronLeft,
-    ChevronRight,
-    Copy,
-    CopyPlus,
-    Pencil,
-    Receipt
-  } from '@lucide/svelte';
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import ChevronLeft from '@lucide/svelte/icons/chevron-left';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import Copy from '@lucide/svelte/icons/copy';
+  import CopyPlus from '@lucide/svelte/icons/copy-plus';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import Receipt from '@lucide/svelte/icons/receipt';
   import { toast } from '$lib/components/ui/sonner';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { fetchTransaction } from '$lib/tauri';

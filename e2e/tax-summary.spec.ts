@@ -1,6 +1,6 @@
 import type { TaxSummary } from '../src/lib/tauri';
 import { sumUnits, toUnits, ZERO_UNITS } from '../src/lib/utils/units';
-import { accountsResult, type BackendMocks, expect, mockBackend, test } from './fixtures';
+import { accountListResult, type BackendMocks, expect, mockBackend, test } from './fixtures';
 
 const BASE: BackendMocks = {
   fetch_active_book: { path: '/tmp/test.spendo' },
@@ -98,7 +98,7 @@ test('offers to set up roles when nothing is tagged yet', async ({ page }) => {
       deductible: null
     },
     fetch_tax_roles: [],
-    fetch_accounts: accountsResult({
+    fetch_account_list: accountListResult({
       trees: [
         {
           guid: 'income',
@@ -109,8 +109,6 @@ test('offers to set up roles when nothing is tagged yet', async ({ page }) => {
           placeholder: true,
           commodity: 'EUR',
           commodityGuid: 'eur',
-          balance: ZERO_UNITS,
-          txCount: 0,
           children: [
             {
               guid: 'payroll',
@@ -121,18 +119,12 @@ test('offers to set up roles when nothing is tagged yet', async ({ page }) => {
               placeholder: false,
               commodity: 'EUR',
               commodityGuid: 'eur',
-              balance: ZERO_UNITS,
-              txCount: 0,
               children: []
             }
           ]
         }
       ],
-      byType: {},
-      totalAccounts: 2,
-      reportCurrency: 'EUR',
-      retainedEarnings: ZERO_UNITS,
-      unrealizedGains: ZERO_UNITS
+      totalAccounts: 2
     }),
     save_tax_roles: [{ accountGuid: 'payroll', role: 'employment_income' }]
   });

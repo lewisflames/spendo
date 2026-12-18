@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as Command from '$lib/components/ui/command';
-  import { Check } from '@lucide/svelte';
+  import Check from '@lucide/svelte/icons/check';
   import { cn } from '$lib/utils.js';
 
   const RENDER_CAP = 80;

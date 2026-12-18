@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { accountsResult, type BackendMocks, expect, mockBackend, test } from './fixtures';
+import { accountListResult, type BackendMocks, expect, mockBackend, test } from './fixtures';
 
 const HOLDING = {
   commodityGuid: 'c-fund',
@@ -61,7 +61,7 @@ function mocks(detail: Partial<HoldingDetail>, readOnly = false): BackendMocks {
       totalPages: 1,
       ...detail
     },
-    fetch_accounts: accountsResult({ trees: [] }),
+    fetch_account_list: accountListResult({ trees: [] }),
     save_manual_price: {
       guid: 'c-fund-2024-06-02-manual',
       date: '2024-06-02',

@@ -1,7 +1,8 @@
 <script lang="ts">
   import { tooltip } from '$lib/attachments/tooltip';
   import * as Popover from '$lib/components/ui/popover';
-  import { ChevronDown, X } from '@lucide/svelte';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import X from '@lucide/svelte/icons/x';
   import type { ToolbarFilter } from './types';
 
   let {

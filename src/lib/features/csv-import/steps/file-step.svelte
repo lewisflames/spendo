@@ -2,7 +2,8 @@
   import * as Card from '$lib/components/ui/card';
   import { Button } from '$lib/components/ui/button';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
-  import { FileUp, LoaderCircle } from '@lucide/svelte';
+  import FileUp from '@lucide/svelte/icons/file-up';
+  import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 
   let {
     detectError,

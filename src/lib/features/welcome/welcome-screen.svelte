@@ -3,7 +3,11 @@
   import { resolve } from '$app/paths';
   import { onMount } from 'svelte';
   import { isTauri } from '@tauri-apps/api/core';
-  import { ChartLine, FileDown, FileWarning, Import, TrendingUp } from '@lucide/svelte';
+  import ChartLine from '@lucide/svelte/icons/chart-line';
+  import FileDown from '@lucide/svelte/icons/file-down';
+  import FileWarning from '@lucide/svelte/icons/file-exclamation-point';
+  import Import from '@lucide/svelte/icons/import';
+  import TrendingUp from '@lucide/svelte/icons/trending-up';
   import {
     createBookViaDialog,
     openBookAt,

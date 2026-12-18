@@ -1,7 +1,7 @@
 <script lang="ts">
   import { resolve } from '$app/paths';
   import type { Snippet } from 'svelte';
-  import { Lock } from '@lucide/svelte';
+  import Lock from '@lucide/svelte/icons/lock';
   import { Button } from '$lib/components/ui/button';
 
   // Shown while the open book was saved by a newer Spendo that this one can't

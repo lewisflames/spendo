@@ -3,21 +3,19 @@
   import { page } from '$app/state';
   import { resolve } from '$app/paths';
 
-  import {
-    ChevronsUpDown,
-    CircleHelp,
-    Database,
-    FileDown,
-    FileSpreadsheet,
-    FolderOpen,
-    FolderSearch,
-    Info,
-    LogOut,
-    Plus,
-    Save,
-    Settings,
-    Upload
-  } from '@lucide/svelte';
+  import ChevronsUpDown from '@lucide/svelte/icons/chevrons-up-down';
+  import CircleHelp from '@lucide/svelte/icons/circle-question-mark';
+  import Database from '@lucide/svelte/icons/database';
+  import FileDown from '@lucide/svelte/icons/file-down';
+  import FileSpreadsheet from '@lucide/svelte/icons/file-spreadsheet';
+  import FolderOpen from '@lucide/svelte/icons/folder-open';
+  import FolderSearch from '@lucide/svelte/icons/folder-search';
+  import Info from '@lucide/svelte/icons/info';
+  import LogOut from '@lucide/svelte/icons/log-out';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Save from '@lucide/svelte/icons/save';
+  import Settings from '@lucide/svelte/icons/settings';
+  import Upload from '@lucide/svelte/icons/upload';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
   import * as Sidebar from '$lib/components/ui/sidebar/index.js';
   import {

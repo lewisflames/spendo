@@ -1,4 +1,4 @@
-import { accountsResult, type BackendMocks, expect, mockBackend, test } from './fixtures';
+import { accountListResult, type BackendMocks, expect, mockBackend, test } from './fixtures';
 
 const HOLDING = {
   commodityGuid: 'c-aapl',
@@ -60,7 +60,7 @@ const MOCKS: BackendMocks = {
     pageSize: 25,
     totalPages: 1
   },
-  fetch_accounts: accountsResult({ trees: [] })
+  fetch_account_list: accountListResult({ trees: [] })
 };
 
 test('lists dividends and the linked income accounts', async ({ page }) => {

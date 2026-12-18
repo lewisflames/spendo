@@ -1,7 +1,7 @@
 <script lang="ts">
   import * as Table from '$lib/components/ui/table';
   import { resolve } from '$app/paths';
-  import { Briefcase } from '@lucide/svelte';
+  import Briefcase from '@lucide/svelte/icons/briefcase';
   import TableShell from '$lib/components/shared/table-shell.svelte';
   import EmptyState from '$lib/components/shared/empty-state.svelte';
   import EmptyValue from '$lib/components/shared/empty-value.svelte';

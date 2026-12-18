@@ -1,7 +1,7 @@
 <script lang="ts" generics="Id extends string">
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import { Button } from '$lib/components/ui/button';
-  import { Columns3 } from '@lucide/svelte';
+  import Columns3 from '@lucide/svelte/icons/columns-3';
   import type { ColumnVisibility } from '$lib/hooks/use-column-visibility.svelte';
 
   let {

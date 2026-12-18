@@ -11,7 +11,8 @@
     type Density,
     type Theme
   } from '$lib/stores/settings.svelte';
-  import { SunMoon, Palette } from '@lucide/svelte';
+  import SunMoon from '@lucide/svelte/icons/sun-moon';
+  import Palette from '@lucide/svelte/icons/palette';
   import { relaunch } from '@tauri-apps/plugin-process';
   import { toast } from '$lib/components/ui/sonner';
   import { Button } from '$lib/components/ui/button';

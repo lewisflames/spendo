@@ -132,7 +132,7 @@ export function useUrlParams(specs: UrlParamSpec[]) {
     // Reconstructs the current route’s URL (query-only sync), so resolve()
     // doesn’t apply.
     // eslint-disable-next-line svelte/no-navigation-without-resolve
-    goto(url, {
+    void goto(url, {
       replaceState: changedSpecs.every((s) => s.replace === true),
       noScroll: true,
       keepFocus: true

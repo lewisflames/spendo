@@ -5,22 +5,20 @@
   import { Button } from '$lib/components/ui/button';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
+  import InlineDeleteConfirm from '$lib/components/shared/inline-delete-confirm.svelte';
   import { toast } from '$lib/components/ui/sonner';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { useFileDrop } from '$lib/hooks/use-file-drop.svelte';
   import { open, save } from '@tauri-apps/plugin-dialog';
   import { basename } from '@tauri-apps/api/path';
-  import {
-    Download,
-    ExternalLink,
-    FileText,
-    Image,
-    LoaderCircle,
-    Paperclip,
-    Plus,
-    Trash2,
-    X
-  } from '@lucide/svelte';
+  import Download from '@lucide/svelte/icons/download';
+  import ExternalLink from '@lucide/svelte/icons/external-link';
+  import FileText from '@lucide/svelte/icons/file-text';
+  import Image from '@lucide/svelte/icons/image';
+  import LoaderCircle from '@lucide/svelte/icons/loader-circle';
+  import Paperclip from '@lucide/svelte/icons/paperclip';
+  import Plus from '@lucide/svelte/icons/plus';
+  import X from '@lucide/svelte/icons/x';
   import {
     addAttachments,
     deleteAttachment,
@@ -171,10 +169,6 @@
 
   async function handleDelete(item: AttachmentInfo) {
     if (deleting) return;
-    if (confirmDeleteGuid !== item.guid) {
-      confirmDeleteGuid = item.guid;
-      return;
-    }
     deleting = true;
     try {
       await deleteAttachment(item.guid);
@@ -269,25 +263,7 @@
                 </span>
               </span>
             </span>
-            {#if confirmDeleteGuid === item.guid}
-              <span class="text-xs text-destructive">Delete?</span>
-              <Button
-                variant="destructive"
-                size="sm"
-                onclick={() => handleDelete(item)}
-                disabled={deleting}
-              >
-                Delete
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onclick={() => (confirmDeleteGuid = null)}
-                disabled={deleting}
-              >
-                Cancel
-              </Button>
-            {:else}
+            {#if confirmDeleteGuid !== item.guid}
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -308,18 +284,20 @@
               >
                 <Download aria-hidden="true" class="size-4" />
               </Button>
-              {#if writable}
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="Delete attachment"
-                  {@attach tooltip('Delete attachment')}
-                  onclick={() => handleDelete(item)}
-                  disabled={openBusy || saveBusy || deleting}
-                >
-                  <Trash2 aria-hidden="true" class="size-4" />
-                </Button>
-              {/if}
+            {/if}
+            {#if writable}
+              <InlineDeleteConfirm
+                confirming={confirmDeleteGuid === item.guid}
+                {deleting}
+                disabled={openBusy || saveBusy}
+                label="Delete attachment"
+                hint="Delete attachment"
+                confirmLabel="Delete"
+                prompt="Delete?"
+                onRequest={() => (confirmDeleteGuid = item.guid)}
+                onConfirm={() => void handleDelete(item)}
+                onCancel={() => (confirmDeleteGuid = null)}
+              />
             {/if}
           </li>
         {/each}

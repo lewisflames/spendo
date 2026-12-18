@@ -3,7 +3,9 @@
   import type { CalendarDate } from '@internationalized/date';
   import * as Popover from '$lib/components/ui/popover';
   import { Button } from '$lib/components/ui/button';
-  import { CalendarIcon, ChevronLeft, ChevronRight } from '@lucide/svelte';
+  import CalendarIcon from '@lucide/svelte/icons/calendar';
+  import ChevronLeft from '@lucide/svelte/icons/chevron-left';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import type { DateRange } from 'bits-ui';
   import type { DatePreset } from '$lib/utils/date-utils.svelte';
   import { getMonthRange, getMonthRangeSpan } from '$lib/utils/date-utils.svelte';

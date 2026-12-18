@@ -7,7 +7,8 @@
   import AccountLabel from '$lib/features/accounts/account-label.svelte';
   import { useDialogReset } from '$lib/hooks/use-dialog-reset.svelte';
   import { bookRevision } from '$lib/stores/db.svelte';
-  import { fetchAccounts, fetchTaxRoles, saveTaxRoles, type TaxRole } from '$lib/tauri';
+  import { loadAccountList } from '$lib/stores/catalog.svelte';
+  import { fetchTaxRoles, saveTaxRoles, type TaxRole } from '$lib/tauri';
   import { errMsg } from '$lib/utils/error';
   import {
     inheritedRole,
@@ -55,7 +56,7 @@
     loading = true;
     loadError = '';
     try {
-      const [accounts, assigned] = await Promise.all([fetchAccounts(), fetchTaxRoles()]);
+      const [accounts, assigned] = await Promise.all([loadAccountList(), fetchTaxRoles()]);
       if (seq !== loadSeq || !open) return;
       rows = roleRows(accounts.trees);
       roles.clear();

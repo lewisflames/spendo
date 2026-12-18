@@ -6,7 +6,6 @@
   import { AccountPicker } from '$lib/components/shared/account-picker';
   import * as Select from '$lib/components/ui/select';
   import * as Tabs from '$lib/components/ui/tabs';
-  import { Select as SelectPrimitive } from 'bits-ui';
   import DescriptionCombobox from './description-combobox.svelte';
   import { normalizeTagName, tagNameError } from '$lib/features/tags/tag-utils';
   import {
@@ -254,9 +253,11 @@
               options={tagOptions}
               placeholder="Pick one or type a new tag"
               maxlength={60}
+              invalid={!!tagError}
+              describedBy={tagError ? 'bulk-tag-error' : undefined}
             />
             {#if tagError}
-              <p role="alert" class="text-xs text-destructive">{tagError}</p>
+              <p id="bulk-tag-error" role="alert" class="text-xs text-destructive">{tagError}</p>
             {/if}
           </div>
         {:else}
@@ -268,7 +269,7 @@
               items={removable.map((t) => ({ value: t.guid, label: t.name }))}
             >
               <Select.Trigger id="bulk-untag" class="w-full">
-                <SelectPrimitive.Value placeholder="Pick a tag" />
+                <Select.Value placeholder="Pick a tag" />
               </Select.Trigger>
               <Select.Content>
                 {#each removable as t (t.guid)}
@@ -287,9 +288,11 @@
             options={payeeOptions(allPayees)}
             placeholder="Pick one or type a new payee"
             maxlength={MAX_PAYEE_LEN + 20}
+            invalid={!!payeeError}
+            describedBy={payeeError ? 'bulk-payee-error' : undefined}
           />
           {#if payeeError}
-            <p role="alert" class="text-xs text-destructive">{payeeError}</p>
+            <p id="bulk-payee-error" role="alert" class="text-xs text-destructive">{payeeError}</p>
           {/if}
         </div>
       {:else if kind === 'setDescription'}

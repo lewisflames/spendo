@@ -2,7 +2,8 @@
   import * as Card from '$lib/components/ui/card';
   import { Button } from '$lib/components/ui/button';
   import { resolve } from '$app/paths';
-  import { ArrowRight, CheckCircle2 } from '@lucide/svelte';
+  import ArrowRight from '@lucide/svelte/icons/arrow-right';
+  import CheckCircle2 from '@lucide/svelte/icons/circle-check';
   import type { CsvCommitResult } from '$lib/tauri';
   import { plural } from '$lib/utils/format.svelte';
 

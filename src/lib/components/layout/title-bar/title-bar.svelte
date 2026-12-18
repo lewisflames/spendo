@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tooltip } from '$lib/attachments/tooltip';
-  import { ArrowLeft, ArrowRight } from '@lucide/svelte';
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import { Button } from '$lib/components/ui/button';
   import { SidebarTrigger } from '$lib/components/ui/sidebar/index.js';
   import { goBack, goForward, navHistory } from '$lib/stores/nav-history.svelte';

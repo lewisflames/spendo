@@ -2,7 +2,11 @@
   import { resolve } from '$app/paths';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { ArrowLeft, CircleCheck, EyeOff, FileWarning, FolderOpen } from '@lucide/svelte';
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import CircleCheck from '@lucide/svelte/icons/circle-check';
+  import EyeOff from '@lucide/svelte/icons/eye-off';
+  import FileWarning from '@lucide/svelte/icons/file-exclamation-point';
+  import FolderOpen from '@lucide/svelte/icons/folder-open';
   import { revealItemInDir } from '@tauri-apps/plugin-opener';
   import * as Table from '$lib/components/ui/table';
   import { Badge } from '$lib/components/ui/badge';

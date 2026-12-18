@@ -1,6 +1,9 @@
 <script lang="ts">
   import { KPI_GRID } from '$lib/components/shared/kpi-grid';
-  import { TrendingUp, TrendingDown, HandCoins, Coins } from '@lucide/svelte';
+  import TrendingUp from '@lucide/svelte/icons/trending-up';
+  import TrendingDown from '@lucide/svelte/icons/trending-down';
+  import HandCoins from '@lucide/svelte/icons/hand-coins';
+  import Coins from '@lucide/svelte/icons/coins';
   import KpiCard from '$lib/components/shared/kpi-card.svelte';
   import { formatSessionCurrency as fmt } from '$lib/utils/format.svelte';
   import type { PortfolioHolding } from '$lib/tauri';

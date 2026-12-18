@@ -3,7 +3,11 @@
   import { PAGE_META } from '$lib/features/nav/page-meta';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { fetchRealizedGains } from '$lib/tauri';
-  import { Download, HandCoins, TrendingDown, TrendingUp, Coins } from '@lucide/svelte';
+  import Download from '@lucide/svelte/icons/download';
+  import HandCoins from '@lucide/svelte/icons/hand-coins';
+  import TrendingDown from '@lucide/svelte/icons/trending-down';
+  import TrendingUp from '@lucide/svelte/icons/trending-up';
+  import Coins from '@lucide/svelte/icons/coins';
   import BookGate from '$lib/components/shared/book-gate.svelte';
   import DimWrapper from '$lib/components/shared/dim-wrapper.svelte';
   import EmptyState from '$lib/components/shared/empty-state.svelte';

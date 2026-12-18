@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
-import { toUnits, ZERO_UNITS } from '../src/lib/utils/units';
+import { toUnits } from '../src/lib/utils/units';
 import {
-  accountsResult,
+  accountListResult,
   type BackendMocks,
   bookSettings,
   expect,
@@ -18,8 +18,6 @@ const account = (guid: string, name: string, accountType: string) => ({
   placeholder: false,
   commodity: 'EUR',
   commodityGuid: 'eur',
-  balance: ZERO_UNITS,
-  txCount: 0,
   children: []
 });
 
@@ -101,7 +99,7 @@ const BOOK: BackendMocks = {
   },
   fetch_nav_badges: { dueSchedules: 0, unclearedTransactions: 3 },
   get_book_settings: bookSettings(),
-  fetch_accounts: accountsResult({
+  fetch_account_list: accountListResult({
     trees: [
       account('bank', 'Checking', 'BANK'),
       account('food', 'Groceries', 'EXPENSE'),
@@ -162,8 +160,11 @@ type Call = { cmd: string; args: Record<string, unknown> };
  */
 async function desktopShell(page: Page, afterCreate: ReconcileInfo) {
   await page.addInitScript((afterCreate: ReconcileInfo) => {
-    type Invoke = (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
-    const internals = (window as unknown as Record<string, { invoke: Invoke }>).__TAURI_INTERNALS__;
+    type Internals = {
+      invoke: (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
+      runCallback: (id: number, data: unknown) => void;
+    };
+    const internals = (window as unknown as Record<string, Internals>).__TAURI_INTERNALS__;
     const invoke = internals.invoke;
     const calls: { cmd: string; args: unknown }[] = [];
     const listeners: Record<string, number[]> = {};
@@ -177,7 +178,17 @@ async function desktopShell(page: Page, afterCreate: ReconcileInfo) {
       if (cmd.startsWith('plugin:')) return null;
       if (cmd === 'fetch_reconcile_info' && calls.some((c) => c.cmd === 'create_transaction'))
         return structuredClone(afterCreate);
-      return invoke(cmd, args);
+      const result = await invoke(cmd, args);
+      if (cmd === 'create_transaction') {
+        for (const id of listeners['book-mutated'] ?? []) {
+          internals.runCallback(id, {
+            event: 'book-mutated',
+            id: 0,
+            payload: { bookGeneration: 0 }
+          });
+        }
+      }
+      return result;
     };
   }, afterCreate);
 }

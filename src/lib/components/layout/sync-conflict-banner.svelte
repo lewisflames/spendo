@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { FileWarning, X } from '@lucide/svelte';
+  import FileWarning from '@lucide/svelte/icons/file-exclamation-point';
+  import X from '@lucide/svelte/icons/x';
   import { Button } from '$lib/components/ui/button';
   import { tooltip } from '$lib/attachments/tooltip';
   import { openBookAt } from '$lib/features/book/book-actions';

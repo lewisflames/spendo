@@ -2,7 +2,7 @@
   import { tick, type Snippet } from 'svelte';
   import FilterBar from '$lib/components/shared/filter-bar.svelte';
   import { Button } from '$lib/components/ui/button';
-  import { X } from '@lucide/svelte';
+  import X from '@lucide/svelte/icons/x';
   import { SearchInput } from '$lib/components/shared/search-input';
   import DateRangeFilter from './date-range-filter.svelte';
   import FilterAddMenu from './filter-add-menu.svelte';

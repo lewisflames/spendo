@@ -1,24 +1,22 @@
 import { resolve } from '$app/paths';
 import type { Pathname, ResolvedPathname } from '$app/types';
 import type { Component } from 'svelte';
-import {
-  ArrowLeftRight,
-  BadgePercent,
-  Briefcase,
-  ChartColumnStacked,
-  CalendarClock,
-  CircleArrowUp,
-  HandCoins,
-  Landmark,
-  LayoutDashboard,
-  ListFilter,
-  PiggyBank,
-  Receipt,
-  Scale,
-  ScrollText,
-  Store,
-  Tags
-} from '@lucide/svelte';
+import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
+import BadgePercent from '@lucide/svelte/icons/badge-percent';
+import Briefcase from '@lucide/svelte/icons/briefcase';
+import ChartColumnStacked from '@lucide/svelte/icons/chart-column-stacked';
+import CalendarClock from '@lucide/svelte/icons/calendar-clock';
+import CircleArrowUp from '@lucide/svelte/icons/circle-arrow-up';
+import HandCoins from '@lucide/svelte/icons/hand-coins';
+import Landmark from '@lucide/svelte/icons/landmark';
+import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
+import ListFilter from '@lucide/svelte/icons/list-filter';
+import PiggyBank from '@lucide/svelte/icons/piggy-bank';
+import Receipt from '@lucide/svelte/icons/receipt';
+import Scale from '@lucide/svelte/icons/scale';
+import ScrollText from '@lucide/svelte/icons/scroll-text';
+import Store from '@lucide/svelte/icons/store';
+import Tags from '@lucide/svelte/icons/tags';
 import { PAGE_META } from './page-meta';
 
 export type NavBadgeKey = 'reconcile' | 'scheduled';

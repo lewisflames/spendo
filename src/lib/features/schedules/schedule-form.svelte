@@ -1,7 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import * as Select from '$lib/components/ui/select';
-  import { Select as SelectPrimitive } from 'bits-ui';
   import { Input } from '$lib/components/ui/input';
   import { Button } from '$lib/components/ui/button';
   import { Switch } from '$lib/components/ui/switch';
@@ -9,7 +8,9 @@
   import * as Dialog from '$lib/components/ui/dialog';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import DiscardChangesDialog from '$lib/components/shared/discard-changes-dialog.svelte';
-  import { Info, Repeat, Trash2 } from '@lucide/svelte';
+  import Info from '@lucide/svelte/icons/info';
+  import Repeat from '@lucide/svelte/icons/repeat';
+  import Trash2 from '@lucide/svelte/icons/trash';
   import { DatePicker } from '$lib/components/shared/date-picker';
   import PageHeader, { type Breadcrumb } from '$lib/components/layout/page-header.svelte';
   import OverflowMenu from '$lib/components/shared/overflow-menu.svelte';
@@ -27,13 +28,12 @@
   import {
     createSchedule,
     deleteSchedule,
-    fetchAccounts,
-    fetchPayees,
     updateSchedule,
     type Schedule,
     type ScheduleFrequency,
     type ScheduleInput
   } from '$lib/tauri';
+  import { loadAccountList, loadPayees } from '$lib/stores/catalog.svelte';
   import { dbSession } from '$lib/stores/db.svelte';
   import { errMsg } from '$lib/utils/error';
   import { tooltip } from '$lib/attachments/tooltip';
@@ -140,7 +140,7 @@
 
   const accountsRes = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: fetchAccounts,
+    fetch: loadAccountList,
     label: 'We couldn’t load your accounts'
   });
 
@@ -150,7 +150,7 @@
 
   const payeesRes = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: fetchPayees,
+    fetch: loadPayees,
     label: 'We couldn’t load your payees'
   });
   let payeeSuggestions = $derived(payeeOptions(payeesRes.data ?? []));
@@ -366,9 +366,13 @@
           options={payeeSuggestions}
           placeholder="e.g. your landlord"
           maxlength={MAX_PAYEE_LEN + 20}
+          invalid={!!validation.payeeError}
+          describedBy={validation.payeeError ? 'sched-payee-error' : undefined}
         />
         {#if validation.payeeError}
-          <p role="alert" class="text-xs text-destructive">{validation.payeeError}</p>
+          <p id="sched-payee-error" role="alert" class="text-xs text-destructive">
+            {validation.payeeError}
+          </p>
         {/if}
       </div>
     </Card.Content>
@@ -398,7 +402,7 @@
             }}
           >
             <Select.Trigger id="sched-freq" class="w-full">
-              <SelectPrimitive.Value placeholder="Select frequency" />
+              <Select.Value placeholder="Select frequency" />
             </Select.Trigger>
             <Select.Content>
               {#each FREQUENCY_OPTIONS as o (o.value)}

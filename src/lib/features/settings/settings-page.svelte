@@ -20,7 +20,7 @@
   import { errMsg } from '$lib/utils/error';
   import { cn } from '$lib/utils';
   import { toast } from '$lib/components/ui/sonner';
-  import { ListFilter } from '@lucide/svelte';
+  import ListFilter from '@lucide/svelte/icons/list-filter';
 
   let { section }: { section: SettingsSectionId } = $props();
 

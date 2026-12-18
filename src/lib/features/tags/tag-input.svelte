@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as Popover from '$lib/components/ui/popover';
-  import { X } from '@lucide/svelte';
+  import X from '@lucide/svelte/icons/x';
   import { cn } from '$lib/utils';
   import { addTagName, commitDelimitedTags, MAX_TAG_LEN, tagSuggestions } from './tag-utils';
 

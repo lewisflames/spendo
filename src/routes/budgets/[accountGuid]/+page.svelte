@@ -5,11 +5,14 @@
   import { resolve } from '$app/paths';
   import { dbSession, dbBootstrapping } from '$lib/stores/db.svelte';
   import { sessionCurrency } from '$lib/utils/format.svelte';
-  import { fetchBudgetDetail, fetchBudgetDateRange, fetchAccounts } from '$lib/tauri';
+  import { fetchBudgetDetail, fetchBudgetDateRange } from '$lib/tauri';
+  import { loadAccountList } from '$lib/stores/catalog.svelte';
   import { ZERO_UNITS } from '$lib/utils/units';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { useUrlParams, yearParam } from '$lib/hooks/use-url-params.svelte';
-  import { Pencil, PiggyBank, Plus } from '@lucide/svelte';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import PiggyBank from '@lucide/svelte/icons/piggy-bank';
+  import Plus from '@lucide/svelte/icons/plus';
   import { toast } from '$lib/components/ui/sonner';
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import DimWrapper from '$lib/components/shared/dim-wrapper.svelte';
@@ -44,7 +47,7 @@
   const metaRes = useAsyncData({
     enabled: () => !!dbSession.value,
     fetch: async () => {
-      const [range, accounts] = await Promise.all([fetchBudgetDateRange(), fetchAccounts()]);
+      const [range, accounts] = await Promise.all([fetchBudgetDateRange(), loadAccountList()]);
       return { range, accounts };
     },
     onSuccess: () => by.clampSelection(),

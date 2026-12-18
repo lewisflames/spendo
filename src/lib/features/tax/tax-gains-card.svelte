@@ -3,7 +3,7 @@
   import * as Card from '$lib/components/ui/card';
   import Amount from '$lib/components/shared/amount.svelte';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
-  import { HandCoins } from '@lucide/svelte';
+  import HandCoins from '@lucide/svelte/icons/hand-coins';
   import { plural } from '$lib/utils/format.svelte';
   import type { TaxSummary } from '$lib/tauri';
 

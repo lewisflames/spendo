@@ -1,6 +1,6 @@
 <script lang="ts">
   import { resolve } from '$app/paths';
-  import { TriangleAlert } from '@lucide/svelte';
+  import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import type { MissingPrice } from '$lib/tauri';
   import { plural } from '$lib/utils/format.svelte';
 

@@ -4,7 +4,6 @@
   import * as Card from '$lib/components/ui/card';
   import { Button } from '$lib/components/ui/button';
   import * as Select from '$lib/components/ui/select';
-  import { Select as SelectPrimitive } from 'bits-ui';
   import * as Dialog from '$lib/components/ui/dialog';
   import { Switch } from '$lib/components/ui/switch';
   import { bookSettings, saveBookSetting } from '$lib/stores/book-settings.svelte';
@@ -14,7 +13,9 @@
   import { errMsg } from '$lib/utils/error';
   import { toast } from '$lib/components/ui/sonner';
   import { resolve } from '$app/paths';
-  import { HardDrive, Copy, Check } from '@lucide/svelte';
+  import HardDrive from '@lucide/svelte/icons/hard-drive';
+  import Copy from '@lucide/svelte/icons/copy';
+  import Check from '@lucide/svelte/icons/check';
   import { dbSession, activeBookPath, setDbSession } from '$lib/stores/db.svelte';
   import { setBaseCurrency } from '$lib/tauri';
   import { copyActiveBookPath } from '$lib/features/book/book-actions';
@@ -108,7 +109,7 @@
           disabled={savingCurrency || !bookWritable()}
         >
           <Select.Trigger class="w-36">
-            <SelectPrimitive.Value placeholder="Select currency" />
+            <Select.Value placeholder="Select currency" />
           </Select.Trigger>
           <Select.Content>
             {#each BOOK_CURRENCIES as c (c)}

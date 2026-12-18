@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { Select as SelectPrimitive } from 'bits-ui';
   import { PAGE_META } from '$lib/features/nav/page-meta';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { fetchBalanceSheet } from '$lib/tauri';
@@ -93,7 +92,7 @@
       <DatePicker bind:value={asOf} placeholder="Today" max={today.value} clearable />
       <Select.Root type="single" bind:value={compare} items={compareItems}>
         <Select.Trigger aria-label="Comparison: {compareLabel}" class="min-w-44">
-          <SelectPrimitive.Value />
+          <Select.Value />
         </Select.Trigger>
         <Select.Content>
           {#each compareItems as item (item.value)}

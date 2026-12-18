@@ -9,7 +9,7 @@
   import { Skeleton } from '$lib/components/ui/skeleton';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import { Button } from '$lib/components/ui/button';
-  import { ChevronDown } from '@lucide/svelte';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import { cn } from '$lib/utils';
   import { isBoolean, usePersistedState } from '$lib/hooks/use-persisted-state.svelte';
 

@@ -11,14 +11,18 @@
     clampZero,
     plural
   } from '$lib/utils/format.svelte';
-  import { fetchBudgetVsActual, fetchAccounts, fetchBudgetDateRange } from '$lib/tauri';
+  import { fetchBudgetVsActual, fetchBudgetDateRange } from '$lib/tauri';
   import type { BudgetActualRow } from '$lib/tauri';
+  import { loadAccountList } from '$lib/stores/catalog.svelte';
   import { fromUnits, sumUnits, type Units } from '$lib/utils/units';
   import { openBudget } from '$lib/utils/navigation';
   import { useUrlParams, yearParam, debouncedSearchParam } from '$lib/hooks/use-url-params.svelte';
   import { useDebouncedSearch } from '$lib/hooks/use-debounced-search.svelte';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
-  import { Plus, PiggyBank, Wallet, TrendingDown } from '@lucide/svelte';
+  import Plus from '@lucide/svelte/icons/plus';
+  import PiggyBank from '@lucide/svelte/icons/piggy-bank';
+  import Wallet from '@lucide/svelte/icons/wallet';
+  import TrendingDown from '@lucide/svelte/icons/trending-down';
   import { toast } from '$lib/components/ui/sonner';
   import WriteButton from '$lib/components/shared/write-button.svelte';
   import BookGate from '$lib/components/shared/book-gate.svelte';
@@ -72,7 +76,7 @@
   const metaRes = useAsyncData({
     enabled: () => !!dbSession.value,
     fetch: async () => {
-      const [accounts, range] = await Promise.all([fetchAccounts(), fetchBudgetDateRange()]);
+      const [accounts, range] = await Promise.all([loadAccountList(), fetchBudgetDateRange()]);
       return { accounts, range };
     },
     // Keep the selection within the transaction date range once the range
@@ -121,7 +125,7 @@
   function handleSaveSuccess(accountGuid: string, createdYear: number) {
     formError = null;
     toast.success('Budget saved');
-    openBudget(accountGuid, createdYear);
+    void openBudget(accountGuid, createdYear);
   }
 
   let currency = $derived(sessionCurrency());

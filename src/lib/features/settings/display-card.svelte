@@ -1,7 +1,6 @@
 <script lang="ts">
   import * as Card from '$lib/components/ui/card';
   import * as Select from '$lib/components/ui/select';
-  import { Select as SelectPrimitive } from 'bits-ui';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import {
     appSettings,
@@ -9,7 +8,7 @@
     PAGE_SIZE_OPTIONS,
     type Locale
   } from '$lib/stores/settings.svelte';
-  import { ListOrdered } from '@lucide/svelte';
+  import ListOrdered from '@lucide/svelte/icons/list-ordered';
   import SettingSelectRow from './setting-select-row.svelte';
 
   const locales: { value: Locale; label: string }[] = [
@@ -43,7 +42,7 @@
         items={locales}
       >
         <Select.Trigger id="setting-locale" class="w-48">
-          <SelectPrimitive.Value placeholder="Select locale" />
+          <Select.Value placeholder="Select locale" />
         </Select.Trigger>
         <Select.Content>
           {#each locales as l (l.value)}
@@ -64,7 +63,7 @@
         items={PAGE_SIZE_OPTIONS.map((opt) => ({ value: String(opt), label: `${opt} per page` }))}
       >
         <Select.Trigger id="setting-page-size" class="w-36">
-          <SelectPrimitive.Value placeholder="Select size" />
+          <Select.Value placeholder="Select size" />
         </Select.Trigger>
         <Select.Content>
           {#each PAGE_SIZE_OPTIONS as opt (opt)}

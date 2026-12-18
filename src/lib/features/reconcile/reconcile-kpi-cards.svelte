@@ -1,7 +1,10 @@
 <script lang="ts">
   import { KPI_GRID } from '$lib/components/shared/kpi-grid';
   import { tooltip } from '$lib/attachments/tooltip';
-  import { CircleCheck, Scale, Target, Wallet } from '@lucide/svelte';
+  import CircleCheck from '@lucide/svelte/icons/circle-check';
+  import Scale from '@lucide/svelte/icons/scale';
+  import Target from '@lucide/svelte/icons/target';
+  import Wallet from '@lucide/svelte/icons/wallet';
   import KpiCard from '$lib/components/shared/kpi-card.svelte';
   import { EMPTY_DASH, formatCurrency, withSign } from '$lib/utils/format.svelte';
   import { fromUnits, type Units } from '$lib/utils/units';

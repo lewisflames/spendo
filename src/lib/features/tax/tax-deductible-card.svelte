@@ -5,7 +5,7 @@
   import Amount from '$lib/components/shared/amount.svelte';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import { toast } from '$lib/components/ui/sonner';
-  import { ReceiptText } from '@lucide/svelte';
+  import ReceiptText from '@lucide/svelte/icons/receipt-text';
   import { saveBookSetting } from '$lib/stores/book-settings.svelte';
   import { bookWritable } from '$lib/features/book/read-only';
   import { errMsg } from '$lib/utils/error';

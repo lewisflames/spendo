@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { Receipt } from '@lucide/svelte';
+  import Receipt from '@lucide/svelte/icons/receipt';
   import { ColumnsMenu } from '$lib/components/shared/columns-menu';
   import { PaginationNav } from '$lib/components/shared/pagination-nav';
   import { appSettings } from '$lib/stores/settings.svelte';

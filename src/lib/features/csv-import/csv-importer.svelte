@@ -9,11 +9,11 @@
     csvDetect,
     csvPreview,
     deleteCsvPreset,
-    fetchAccounts,
     type CsvCommitResult,
     type CsvDetectResult,
     type CsvPreviewResult
   } from '$lib/tauri';
+  import { loadAccountList } from '$lib/stores/catalog.svelte';
   import { dbSession } from '$lib/stores/db.svelte';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { errMsg } from '$lib/utils/error';
@@ -83,7 +83,7 @@
   // Preview looks inexplicably disabled.
   const accountsRes = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: fetchAccounts,
+    fetch: loadAccountList,
     label: 'We couldn’t load your accounts'
   });
 

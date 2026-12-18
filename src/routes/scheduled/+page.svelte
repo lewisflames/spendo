@@ -11,7 +11,8 @@
   } from '$lib/tauri';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import ScheduleTable from '$lib/features/schedules/schedule-table.svelte';
-  import { Plus, CalendarClock } from '@lucide/svelte';
+  import Plus from '@lucide/svelte/icons/plus';
+  import CalendarClock from '@lucide/svelte/icons/calendar-clock';
   import { resolve } from '$app/paths';
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import PageSkeleton from '$lib/components/shared/page-skeleton.svelte';

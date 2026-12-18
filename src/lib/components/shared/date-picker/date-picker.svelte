@@ -1,7 +1,8 @@
 <script lang="ts">
   import { tooltip } from '$lib/attachments/tooltip';
   import { parseDate, type DateValue } from '@internationalized/date';
-  import { CalendarIcon, X } from '@lucide/svelte';
+  import CalendarIcon from '@lucide/svelte/icons/calendar';
+  import X from '@lucide/svelte/icons/x';
   import * as Popover from '$lib/components/ui/popover';
   import { Button } from '$lib/components/ui/button';
   import { Calendar } from '$lib/components/ui/calendar';

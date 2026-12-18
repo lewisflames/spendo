@@ -36,7 +36,9 @@
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { errMsg } from '$lib/utils/error';
   import { formatDate, formatNumber, plural } from '$lib/utils/format.svelte';
-  import { Check, Pencil, X } from '@lucide/svelte';
+  import Check from '@lucide/svelte/icons/check';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import X from '@lucide/svelte/icons/x';
   import { foldForSearch } from '$lib/utils/search';
   import { bookWritable } from '$lib/features/book/read-only';
 

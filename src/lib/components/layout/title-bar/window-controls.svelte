@@ -1,7 +1,10 @@
 <script lang="ts">
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { isTauri } from '@tauri-apps/api/core';
-  import { Minus, Square, Copy, X } from '@lucide/svelte';
+  import Minus from '@lucide/svelte/icons/minus';
+  import Square from '@lucide/svelte/icons/square';
+  import Copy from '@lucide/svelte/icons/copy';
+  import X from '@lucide/svelte/icons/x';
 
   // Synchronous runtime check (prerender-safe). getCurrentWindow() never
   // throws, so try/catch can’t tell plain-browser dev apart from Tauri —
@@ -49,15 +52,15 @@
   });
 
   function minimize() {
-    getCurrentWindow().minimize();
+    void getCurrentWindow().minimize();
   }
 
   function toggleMaximize() {
-    getCurrentWindow().toggleMaximize();
+    void getCurrentWindow().toggleMaximize();
   }
 
   function closeWindow() {
-    getCurrentWindow().close();
+    void getCurrentWindow().close();
   }
 </script>
 

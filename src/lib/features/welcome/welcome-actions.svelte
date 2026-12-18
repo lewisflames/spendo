@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { FolderOpen, FolderPlus, LoaderCircle } from '@lucide/svelte';
+  import FolderOpen from '@lucide/svelte/icons/folder-open';
+  import FolderPlus from '@lucide/svelte/icons/folder-plus';
+  import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import { Button } from '$lib/components/ui/button';
   import Kbd from '$lib/components/shared/kbd.svelte';
   import { modKeyLabel } from '$lib/utils/platform';

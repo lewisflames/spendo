@@ -10,7 +10,11 @@
   import NavRow from '$lib/components/shared/nav-row.svelte';
   import OverflowMenu, { type OverflowAction } from '$lib/components/shared/overflow-menu.svelte';
   import { openSchedule } from '$lib/utils/navigation';
-  import { CalendarCheck, SkipForward, Pencil, Pause, Play } from '@lucide/svelte';
+  import CalendarCheck from '@lucide/svelte/icons/calendar-check';
+  import SkipForward from '@lucide/svelte/icons/skip-forward';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import Pause from '@lucide/svelte/icons/pause';
+  import Play from '@lucide/svelte/icons/play';
   import type { Schedule } from '$lib/tauri';
   import { formatCurrency, formatDate, parseLocalDate, plural } from '$lib/utils/format.svelte';
   import { fromUnits } from '$lib/utils/units';

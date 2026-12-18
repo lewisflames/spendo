@@ -1,5 +1,4 @@
-import { accountsResult, type BackendMocks, expect, mockBackend, test } from './fixtures';
-import { ZERO_UNITS } from '../src/lib/utils/units';
+import { accountListResult, type BackendMocks, expect, mockBackend, test } from './fixtures';
 
 const account = (guid: string, name: string, accountType: string, commodityGuid = 'eur') => ({
   guid,
@@ -10,8 +9,6 @@ const account = (guid: string, name: string, accountType: string, commodityGuid 
   placeholder: false,
   commodity: commodityGuid === 'eur' ? 'EUR' : 'AAPL',
   commodityGuid,
-  balance: ZERO_UNITS,
-  txCount: 0,
   children: []
 });
 
@@ -32,17 +29,13 @@ const MOCKS: BackendMocks = {
     }
   },
   fetch_nav_badges: { dueSchedules: 0, unclearedTransactions: 0 },
-  fetch_accounts: accountsResult({
+  fetch_account_list: accountListResult({
     trees: [
       account('broker', 'Broker', 'STOCK', 'c-aapl'),
       account('div', 'Dividends', 'INCOME'),
       account('bank', 'Bank', 'BANK')
     ],
-    byType: {},
-    totalAccounts: 3,
-    reportCurrency: 'EUR',
-    retainedEarnings: ZERO_UNITS,
-    unrealizedGains: ZERO_UNITS
+    totalAccounts: 3
   }),
   fetch_holding_detail: {
     holding: {

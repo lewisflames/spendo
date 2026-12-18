@@ -8,7 +8,10 @@
   import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
   import { untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
-  import { CalendarDays, CircleCheck, FileUp, Undo2 } from '@lucide/svelte';
+  import CalendarDays from '@lucide/svelte/icons/calendar-days';
+  import CircleCheck from '@lucide/svelte/icons/circle-check';
+  import FileUp from '@lucide/svelte/icons/file-up';
+  import Undo2 from '@lucide/svelte/icons/undo-2';
   import { toast } from '$lib/components/ui/sonner';
   import { Button } from '$lib/components/ui/button';
   import { dbSession, dbBootstrapping } from '$lib/stores/db.svelte';

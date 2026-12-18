@@ -2,9 +2,14 @@
   import { KPI_GRID } from '$lib/components/shared/kpi-grid';
   import { PAGE_META } from '$lib/features/nav/page-meta';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
+  import { bookSettings } from '$lib/stores/book-settings.svelte';
   import { fetchPnlReport, fetchPnlTrend } from '$lib/tauri';
   import { formatSessionCurrency, formatAllocPct, EMPTY_DASH } from '$lib/utils/format.svelte';
-  import { ArrowLeftRight, History, PiggyBank, TrendingDown, TrendingUp } from '@lucide/svelte';
+  import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
+  import History from '@lucide/svelte/icons/rotate-ccw-clock';
+  import PiggyBank from '@lucide/svelte/icons/piggy-bank';
+  import TrendingDown from '@lucide/svelte/icons/trending-down';
+  import TrendingUp from '@lucide/svelte/icons/trending-up';
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import KpiCard from '$lib/components/shared/kpi-card.svelte';
   import PageSkeleton from '$lib/components/shared/page-skeleton.svelte';
@@ -17,7 +22,7 @@
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { useReportDateRange } from '$lib/hooks/use-report-date-range.svelte';
   import { useBookDefaultPeriod } from '$lib/hooks/use-book-default-period.svelte';
-  import { computePrevRange, PNL_PRESETS } from '$lib/utils/date-utils.svelte';
+  import { computePrevRange, getPnlPresets } from '$lib/utils/date-utils.svelte';
   import { ReportPeriodPicker as DateRangePicker } from '$lib/components/shared/report-period-picker';
   import { buildTree, flattenAll } from '$lib/features/reports/report-tree';
   import { savingsRate } from '$lib/features/pnl/pnl-utils';
@@ -30,6 +35,7 @@
   const range = useReportDateRange();
 
   useBookDefaultPeriod(range);
+  let presets = $derived(getPnlPresets(bookSettings.value.fiscalYearStartMonth));
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value && !!range.dateFrom && !!range.dateTo && range.rangeValid,
@@ -78,11 +84,7 @@
 <BookGate title={meta.title} description={meta.description}>
   <div class="page-stack">
     <PageHeader title={meta.title} description={meta.description}>
-      <DateRangePicker
-        bind:value={range.value}
-        presets={PNL_PRESETS}
-        defaultLabel="Select period"
-      />
+      <DateRangePicker bind:value={range.value} {presets} defaultLabel="Select period" />
     </PageHeader>
 
     {#if !range.rangeValid}

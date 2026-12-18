@@ -1,6 +1,11 @@
 <script lang="ts">
   import { Button } from '$lib/components/ui/button';
-  import { ArrowRightLeft, PencilLine, Store, Tag, Trash2, X } from '@lucide/svelte';
+  import ArrowRightLeft from '@lucide/svelte/icons/arrow-right-left';
+  import PencilLine from '@lucide/svelte/icons/pencil-line';
+  import Store from '@lucide/svelte/icons/store';
+  import Tag from '@lucide/svelte/icons/tag';
+  import Trash2 from '@lucide/svelte/icons/trash';
+  import X from '@lucide/svelte/icons/x';
   import { plural } from '$lib/utils/format.svelte';
   import type { BulkAction } from '$lib/tauri';
 

@@ -2,7 +2,7 @@
   import { tooltip } from '$lib/attachments/tooltip';
   import * as Table from '$lib/components/ui/table';
   import { resolve } from '$app/paths';
-  import { HandCoins } from '@lucide/svelte';
+  import HandCoins from '@lucide/svelte/icons/hand-coins';
   import TableShell from '$lib/components/shared/table-shell.svelte';
   import EmptyState from '$lib/components/shared/empty-state.svelte';
   import EmptyValue from '$lib/components/shared/empty-value.svelte';

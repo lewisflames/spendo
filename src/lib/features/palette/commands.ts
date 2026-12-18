@@ -1,24 +1,22 @@
 import { goto } from '$app/navigation';
 import { resolve } from '$app/paths';
 import type { Component } from 'svelte';
-import {
-  ArrowLeft,
-  ArrowRight,
-  CalendarPlus,
-  CircleHelp,
-  FileDown,
-  FileSpreadsheet,
-  FolderOpen,
-  FolderPlus,
-  Info,
-  Landmark,
-  LogOut,
-  PanelLeft,
-  Plus,
-  Save,
-  Settings,
-  SunMoon
-} from '@lucide/svelte';
+import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+import ArrowRight from '@lucide/svelte/icons/arrow-right';
+import CalendarPlus from '@lucide/svelte/icons/calendar-plus';
+import CircleHelp from '@lucide/svelte/icons/circle-question-mark';
+import FileDown from '@lucide/svelte/icons/file-down';
+import FileSpreadsheet from '@lucide/svelte/icons/file-spreadsheet';
+import FolderOpen from '@lucide/svelte/icons/folder-open';
+import FolderPlus from '@lucide/svelte/icons/folder-plus';
+import Info from '@lucide/svelte/icons/info';
+import Landmark from '@lucide/svelte/icons/landmark';
+import LogOut from '@lucide/svelte/icons/log-out';
+import PanelLeft from '@lucide/svelte/icons/panel-left';
+import Plus from '@lucide/svelte/icons/plus';
+import Save from '@lucide/svelte/icons/save';
+import Settings from '@lucide/svelte/icons/settings';
+import SunMoon from '@lucide/svelte/icons/sun-moon';
 import { NAV_GROUPS, navHref } from '$lib/features/nav/nav-items';
 import { appSettings, resolveTheme, saveSettings } from '$lib/stores/settings.svelte';
 import { keyboardShortcutsDialog } from '$lib/stores/ui.svelte';
@@ -61,7 +59,6 @@ const goToCommands: PaletteCommand[] = NAV_GROUPS.flatMap((group) =>
     icon: item.icon,
     keywords: item.keywords,
     when: () => dbSession.value !== null,
-    // eslint-disable-next-line svelte/no-navigation-without-resolve -- navHref resolves the path
     run: () => goto(navHref(item.href))
   }))
 );

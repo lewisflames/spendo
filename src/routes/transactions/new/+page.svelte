@@ -9,7 +9,8 @@
   import PageSkeleton from '$lib/components/shared/page-skeleton.svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import { dbSession } from '$lib/stores/db.svelte';
-  import { fetchAccounts, fetchHoldingDetail, fetchTransaction } from '$lib/tauri';
+  import { loadAccountList } from '$lib/stores/catalog.svelte';
+  import { fetchHoldingDetail, fetchTransaction } from '$lib/tauri';
   import { parseRegisterPrefill, prefillSplits } from '$lib/features/accounts/register-entry';
   import { openAccount, openTransaction } from '$lib/utils/navigation';
   import { todayStr } from '$lib/utils/date-utils.svelte';
@@ -75,10 +76,10 @@
     };
   });
 
-  // Only for the breadcrumb: the form loads its own account list.
+  // Only for the breadcrumb: shares the cached account list with the form.
   const accountsRes = useAsyncData({
     enabled: () => !!dbSession.value && !!registerPrefill,
-    fetch: fetchAccounts,
+    fetch: loadAccountList,
     label: 'We couldn’t load your accounts'
   });
 

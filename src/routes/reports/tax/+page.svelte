@@ -2,16 +2,15 @@
   import { KPI_GRID } from '$lib/components/shared/kpi-grid';
   import { PAGE_META } from '$lib/features/nav/page-meta';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
-  import { fetchTags, fetchTaxSummary } from '$lib/tauri';
-  import {
-    BadgePercent,
-    Download,
-    Landmark,
-    ListChecks,
-    Percent,
-    ReceiptText,
-    Wallet
-  } from '@lucide/svelte';
+  import { loadTags } from '$lib/stores/catalog.svelte';
+  import { fetchTaxSummary } from '$lib/tauri';
+  import BadgePercent from '@lucide/svelte/icons/badge-percent';
+  import Download from '@lucide/svelte/icons/download';
+  import Landmark from '@lucide/svelte/icons/landmark';
+  import ListChecks from '@lucide/svelte/icons/list-checks';
+  import Percent from '@lucide/svelte/icons/percent';
+  import ReceiptText from '@lucide/svelte/icons/receipt-text';
+  import Wallet from '@lucide/svelte/icons/wallet';
   import WriteButton from '$lib/components/shared/write-button.svelte';
   import BookGate from '$lib/components/shared/book-gate.svelte';
   import DimWrapper from '$lib/components/shared/dim-wrapper.svelte';
@@ -60,7 +59,7 @@
 
   const tagsRes = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: fetchTags,
+    fetch: loadTags,
     label: 'We couldn’t load your tags'
   });
 

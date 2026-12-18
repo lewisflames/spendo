@@ -16,7 +16,8 @@
   import FilterBar from '$lib/components/shared/filter-bar.svelte';
   import FilterClearButton from '$lib/components/shared/filter-clear-button.svelte';
   import { Button } from '$lib/components/ui/button';
-  import { Plus, TrendingUp } from '@lucide/svelte';
+  import Plus from '@lucide/svelte/icons/plus';
+  import TrendingUp from '@lucide/svelte/icons/trending-up';
   import type { PortfolioHolding } from '$lib/tauri';
   import { STALE_PRICE_DAYS, priceStaleDays } from './price-utils';
   import { openHolding } from '$lib/utils/navigation';

@@ -10,8 +10,8 @@ export interface DateRangeValue {
 export interface DateRangePreset {
   id: 'thisMonth' | 'lastMonth' | 'thisYear' | 'last12Months';
   label: string;
-  /** The range for the local `today` (`YYYY-MM-DD`). */
-  range: (today: string) => DateRangeValue;
+  /** The range for the local `today` (`YYYY-MM-DD`) and 1-based fiscal year start month. */
+  range: (today: string, fyStartMonth?: number) => DateRangeValue;
 }
 
 function monthStart(d: CalendarDate): CalendarDate {
@@ -53,9 +53,14 @@ export const DATE_RANGE_PRESETS: DateRangePreset[] = [
   {
     id: 'thisYear',
     label: 'This year',
-    range: (today) => {
+    range: (today, fyStartMonth = 1) => {
       const d = parseDate(today);
-      return span(d.set({ month: 1, day: 1 }), d.set({ month: 12, day: 31 }));
+      const m = Math.min(12, Math.max(1, Math.trunc(fyStartMonth) || 1));
+      if (m === 1) return span(d.set({ month: 1, day: 1 }), d.set({ month: 12, day: 31 }));
+      const startYear = d.month >= m ? d.year : d.year - 1;
+      const start = d.set({ year: startYear, month: m, day: 1 });
+      const end = monthEnd(d.set({ year: startYear + 1, month: m - 1, day: 1 }));
+      return span(start, end);
     }
   },
   {
@@ -71,12 +76,13 @@ export const DATE_RANGE_PRESETS: DateRangePreset[] = [
 /** The preset whose range is exactly `from`–`to` today, if any. */
 export function matchDateRangePreset(
   { from, to }: DateRangeValue,
-  today: string
+  today: string,
+  fyStartMonth = 1
 ): DateRangePreset | null {
   if (!from || !to) return null;
   return (
     DATE_RANGE_PRESETS.find((p) => {
-      const r = p.range(today);
+      const r = p.range(today, fyStartMonth);
       return r.from === from && r.to === to;
     }) ?? null
   );
@@ -89,10 +95,10 @@ const DAY_MONTH_YEAR: Intl.DateTimeFormatOptions = { ...DAY_MONTH, year: 'numeri
  * What the date filter's button says: "Any date", a preset's name, or the
  * dates ("Jan 5 – Mar 3, 2026", "From Jan 5, 2026", "Until Mar 3, 2026").
  */
-export function dateRangeLabel(value: DateRangeValue, today: string): string {
+export function dateRangeLabel(value: DateRangeValue, today: string, fyStartMonth = 1): string {
   const { from, to } = value;
   if (!from && !to) return 'Any date';
-  const preset = matchDateRangePreset(value, today);
+  const preset = matchDateRangePreset(value, today, fyStartMonth);
   if (preset) return preset.label;
   if (!to) return `From ${formatDate(from, DAY_MONTH_YEAR)}`;
   if (!from) return `Until ${formatDate(to, DAY_MONTH_YEAR)}`;

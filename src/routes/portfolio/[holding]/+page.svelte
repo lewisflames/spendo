@@ -6,7 +6,10 @@
   import { resolve } from '$app/paths';
   import { Button } from '$lib/components/ui/button';
   import * as Tabs from '$lib/components/ui/tabs';
-  import { ArrowLeft, Plus, TrendingUp, TriangleAlert } from '@lucide/svelte';
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import Plus from '@lucide/svelte/icons/plus';
+  import TrendingUp from '@lucide/svelte/icons/trending-up';
+  import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { Switch } from '$lib/components/ui/switch';
   import { tooltip } from '$lib/attachments/tooltip';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';

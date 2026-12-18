@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { MonitorSmartphone } from '@lucide/svelte';
+  import MonitorSmartphone from '@lucide/svelte/icons/monitor-smartphone';
   import { Button } from '$lib/components/ui/button';
   import { takeOverActiveBook } from '$lib/features/book/book-actions';
   import { formatHolderSince } from '$lib/features/book/book-holder-utils';

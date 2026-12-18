@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tooltip } from '$lib/attachments/tooltip';
   import { Button } from '$lib/components/ui/button';
-  import { Trash2 } from '@lucide/svelte';
+  import Trash2 from '@lucide/svelte/icons/trash';
 
   let {
     confirming,

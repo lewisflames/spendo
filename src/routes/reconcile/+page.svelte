@@ -1,6 +1,7 @@
 <script lang="ts">
   import { PAGE_META } from '$lib/features/nav/page-meta';
-  import { Plus, Scale } from '@lucide/svelte';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Scale from '@lucide/svelte/icons/scale';
   import { dbSession, dbBootstrapping } from '$lib/stores/db.svelte';
   import { fetchAccounts, fetchReconcileSummaries } from '$lib/tauri';
   import { plural } from '$lib/utils/format.svelte';

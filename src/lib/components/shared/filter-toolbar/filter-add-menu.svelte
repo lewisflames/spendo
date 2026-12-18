@@ -1,7 +1,9 @@
 <script lang="ts">
   import * as Popover from '$lib/components/ui/popover';
   import { Button } from '$lib/components/ui/button';
-  import { ChevronLeft, ChevronRight, ListFilter } from '@lucide/svelte';
+  import ChevronLeft from '@lucide/svelte/icons/chevron-left';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import ListFilter from '@lucide/svelte/icons/list-filter';
   import type { ToolbarFilter } from './types';
 
   let {

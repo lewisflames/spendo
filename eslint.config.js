@@ -33,9 +33,19 @@ const NO_REFRESH_AFTER_WRITES = {
   message:
     'Writes refresh the session through book-mutated events (book-mutations.ts); never call refreshSession() after a mutation.'
 };
+const NO_LUCIDE_BARREL = [
+  {
+    name: '@lucide/svelte',
+    message: 'Import icons directly from @lucide/svelte/icons/<kebab-name>.'
+  },
+  {
+    name: '@lucide/svelte/icons',
+    message: 'Import icons directly from @lucide/svelte/icons/<kebab-name>.'
+  }
+];
 const restrictedImports = (...patterns) => [
   'error',
-  { paths: BACKEND_ONLY_THROUGH_TAURI_TS, patterns }
+  { paths: [...BACKEND_ONLY_THROUGH_TAURI_TS, ...NO_LUCIDE_BARREL], patterns }
 ];
 
 export default defineConfig(
@@ -58,7 +68,7 @@ export default defineConfig(
     languageOptions: { globals: { ...globals.node } }
   },
   {
-    files: ['**/*.svelte', '**/*.svelte.ts', '**/*.svelte.js'],
+    files: ['src/**/*.ts', '**/*.svelte', '**/*.svelte.ts', '**/*.svelte.js'],
     languageOptions: {
       parserOptions: {
         projectService: true,
@@ -67,7 +77,8 @@ export default defineConfig(
       }
     },
     rules: {
-      '@typescript-eslint/await-thenable': 'error'
+      '@typescript-eslint/await-thenable': 'error',
+      '@typescript-eslint/no-floating-promises': 'error'
     }
   },
   {
@@ -85,7 +96,12 @@ export default defineConfig(
   {
     // The one module that may call the backend directly.
     files: ['src/lib/tauri.ts'],
-    rules: { 'no-restricted-imports': ['error', { patterns: [NO_REFRESH_AFTER_WRITES] }] }
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        { paths: NO_LUCIDE_BARREL, patterns: [NO_REFRESH_AFTER_WRITES] }
+      ]
+    }
   },
   {
     files: ['src/lib/features/book/book-mutations.ts'],

@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { ZERO_UNITS } from '../src/lib/utils/units';
 import {
-  accountsResult,
+  accountListResult,
   type BackendMocks,
   bookSettings,
   expect,
@@ -18,8 +18,6 @@ const account = (guid: string, name: string, accountType: string) => ({
   placeholder: false,
   commodity: 'EUR',
   commodityGuid: 'eur',
-  balance: ZERO_UNITS,
-  txCount: 0,
   children: []
 });
 
@@ -42,7 +40,8 @@ const BOOK: BackendMocks = {
   },
   fetch_nav_badges: { dueSchedules: 0, unclearedTransactions: 0 },
   get_book_settings: bookSettings(),
-  fetch_accounts: accountsResult({
+  post_due_schedules: { posted: 0, failed: [] },
+  fetch_account_list: accountListResult({
     trees: [
       account('bank', 'Bank', 'BANK'),
       account('food', 'Groceries', 'EXPENSE'),
@@ -88,17 +87,37 @@ const BOOK: BackendMocks = {
 
 type Call = { cmd: string; args: Record<string, unknown> };
 
-/** Record every IPC call in `window.__calls`. */
+/** Record every IPC call in `window.__calls` and emit `book-mutated` on writes
+ * the way `db::with_conn` does in the desktop shell. */
 async function recordCalls(page: Page) {
   await page.addInitScript(() => {
-    type Invoke = (cmd: string, args: unknown) => Promise<unknown>;
-    const internals = (window as unknown as Record<string, { invoke: Invoke }>).__TAURI_INTERNALS__;
+    type Internals = {
+      invoke: (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
+      runCallback: (id: number, data: unknown) => void;
+    };
+    const internals = (window as unknown as Record<string, Internals>).__TAURI_INTERNALS__;
     const invoke = internals.invoke;
     const calls: { cmd: string; args: unknown }[] = [];
-    Object.assign(window, { __calls: calls });
-    internals.invoke = (cmd: string, args: unknown) => {
+    const listeners: Record<string, number[]> = {};
+    Object.assign(window, { isTauri: true, __calls: calls, __listeners: listeners });
+    internals.invoke = async (cmd, args) => {
       calls.push({ cmd, args });
-      return invoke(cmd, args);
+      if (cmd === 'plugin:event|listen') {
+        (listeners[args.event as string] ??= []).push(args.handler as number);
+        return args.handler;
+      }
+      if (cmd.startsWith('plugin:')) return null;
+      const result = await invoke(cmd, args);
+      if (cmd === 'create_transaction') {
+        for (const id of listeners['book-mutated'] ?? []) {
+          internals.runCallback(id, {
+            event: 'book-mutated',
+            id: 0,
+            payload: { bookGeneration: 0 }
+          });
+        }
+      }
+      return result;
     };
   });
 }
@@ -136,6 +155,16 @@ async function openRegister(page: Page) {
   await mockBackend(page, BOOK);
   await recordCalls(page);
   await page.goto('/accounts/bank');
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __listeners: Record<string, number[]> }).__listeners[
+            'book-mutated'
+          ]?.length
+      )
+    )
+    .toBe(1);
   const row = page.getByRole('group', { name: 'New transaction' });
   await expect(row).toBeVisible();
   return row;

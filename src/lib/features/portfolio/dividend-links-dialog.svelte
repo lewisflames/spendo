@@ -1,12 +1,13 @@
 <script lang="ts">
   import * as Dialog from '$lib/components/ui/dialog';
   import { Button } from '$lib/components/ui/button';
-  import { X } from '@lucide/svelte';
+  import X from '@lucide/svelte/icons/x';
   import { AccountPicker } from '$lib/components/shared/account-picker';
   import SaveFooter from '$lib/components/shared/save-footer.svelte';
   import { useDialogReset } from '$lib/hooks/use-dialog-reset.svelte';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
-  import { fetchAccounts, setDividendLinks, type DividendAccount } from '$lib/tauri';
+  import { loadAccountList } from '$lib/stores/catalog.svelte';
+  import { setDividendLinks, type DividendAccount } from '$lib/tauri';
   import { flattenAccountsForPicker } from '$lib/features/accounts/account-picker-utils';
   import { errMsg } from '$lib/utils/error';
 
@@ -26,7 +27,7 @@
 
   const accountsRes = useAsyncData({
     enabled: () => open,
-    fetch: fetchAccounts,
+    fetch: loadAccountList,
     label: 'We couldn’t load your accounts'
   });
 

@@ -36,7 +36,9 @@
   import { payeeListHref } from '$lib/features/payees/payee-utils';
   import { pageSelectionState } from './bulk-edit';
   import { accountFlow, accountFlowText } from './account-flow';
-  import { ArrowRight, CircleCheck, CircleDot } from '@lucide/svelte';
+  import ArrowRight from '@lucide/svelte/icons/arrow-right';
+  import CircleCheck from '@lucide/svelte/icons/circle-check';
+  import CircleDot from '@lucide/svelte/icons/circle-dot';
   import type { DetailTransaction, TransactionRow, TxSortKey } from '$lib/tauri';
   import type { AccountFlow } from './account-flow';
   import { fromUnits } from '$lib/utils/units';

@@ -3,14 +3,15 @@
   import * as Card from '$lib/components/ui/card';
   import * as Select from '$lib/components/ui/select';
   import * as Table from '$lib/components/ui/table';
-  import { Select as SelectPrimitive } from 'bits-ui';
   import { Button } from '$lib/components/ui/button';
   import { Checkbox } from '$lib/components/ui/checkbox';
   import TableShell from '$lib/components/shared/table-shell.svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import EmptyValue from '$lib/components/shared/empty-value.svelte';
   import { AccountPicker } from '$lib/components/shared/account-picker';
-  import { ArrowLeft, ArrowRight, LoaderCircle } from '@lucide/svelte';
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import ArrowRight from '@lucide/svelte/icons/arrow-right';
+  import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import type { CsvDetectResult } from '$lib/tauri';
   import type { PickerAccount } from '$lib/features/accounts/account-picker-utils';
   import type { CsvMappingState } from '$lib/features/csv-import/mapping-state';
@@ -100,7 +101,7 @@
       items={optional ? optionalColumnOptions : columnOptions}
     >
       <Select.Trigger {id}>
-        <SelectPrimitive.Value {placeholder} />
+        <Select.Value {placeholder} />
       </Select.Trigger>
       <Select.Content>
         {#if optional}
@@ -230,7 +231,7 @@
           }}
           items={delimiters}
         >
-          <Select.Trigger id="csv-delimiter"><SelectPrimitive.Value /></Select.Trigger>
+          <Select.Trigger id="csv-delimiter"><Select.Value /></Select.Trigger>
           <Select.Content>
             {#each delimiters as d (d.value)}
               <Select.Item value={d.value} label={d.label}>{d.label}</Select.Item>
@@ -253,7 +254,7 @@
             { value: 'mdy', label: 'Month first (MDY)' }
           ]}
         >
-          <Select.Trigger id="csv-date-preference"><SelectPrimitive.Value /></Select.Trigger>
+          <Select.Trigger id="csv-date-preference"><Select.Value /></Select.Trigger>
           <Select.Content>
             <Select.Item value="dmy" label="Day first (DMY)">Day first (DMY)</Select.Item>
             <Select.Item value="mdy" label="Month first (MDY)">Month first (MDY)</Select.Item>

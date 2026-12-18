@@ -1,5 +1,21 @@
-import type { AccountNode } from '$lib/tauri';
+import type { AccountListNode, AccountNode } from '$lib/tauri';
 import { accountTypeLabel } from './account-types';
+
+/** Structural account tree node satisfied by both `AccountNode` and `AccountListNode`. */
+export type AccountTreeNode =
+  | AccountNode
+  | AccountListNode
+  | {
+      guid: string;
+      name: string;
+      accountType: string;
+      code: string | null;
+      description: string | null;
+      placeholder: boolean;
+      commodity: string | null;
+      commodityGuid: string | null;
+      children: readonly AccountTreeNode[];
+    };
 
 export interface PickerAccount {
   guid: string;
@@ -121,14 +137,14 @@ export function keepDuplicateParentPaths<T extends { display: string; parentPath
 
 /** Flatten account trees into picker options with leaf display names. */
 export function flattenAccountsForPicker(
-  trees: AccountNode[] | null | undefined,
+  trees: readonly AccountTreeNode[] | null | undefined,
   opts?: { excludeGuids?: Set<string> | string[]; hidePlaceholders?: boolean }
 ): PickerAccount[] {
   if (!trees) return [];
   const excluded = new Set(opts?.excludeGuids ?? []);
   const hidePlaceholders = opts?.hidePlaceholders ?? false;
   const out: PickerAccount[] = [];
-  function walk(nodes: AccountNode[], ancestors: string[]) {
+  function walk(nodes: readonly AccountTreeNode[], ancestors: string[]) {
     for (const n of nodes) {
       const display = n.name;
       const path = [...ancestors, display];
@@ -157,9 +173,12 @@ export function flattenAccountsForPicker(
 }
 
 /** Collect a guid plus all descendant guids (for move-parent exclusion). */
-export function subtreeGuids(trees: AccountNode[] | null | undefined, guid: string): Set<string> {
+export function subtreeGuids(
+  trees: readonly AccountTreeNode[] | null | undefined,
+  guid: string
+): Set<string> {
   const found = new Set<string>();
-  function find(nodes: AccountNode[]): AccountNode | null {
+  function find(nodes: readonly AccountTreeNode[]): AccountTreeNode | null {
     for (const n of nodes) {
       if (n.guid === guid) return n;
       const hit = find(n.children);
@@ -169,7 +188,7 @@ export function subtreeGuids(trees: AccountNode[] | null | undefined, guid: stri
   }
   const node = trees ? find(trees) : null;
   if (!node) return new Set([guid]);
-  function collect(n: AccountNode) {
+  function collect(n: AccountTreeNode) {
     found.add(n.guid);
     for (const c of n.children) collect(c);
   }

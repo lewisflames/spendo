@@ -1,7 +1,9 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { openUrl } from '@tauri-apps/plugin-opener';
-  import { Copy, TriangleAlert, X } from '@lucide/svelte';
+  import Copy from '@lucide/svelte/icons/copy';
+  import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
+  import X from '@lucide/svelte/icons/x';
   import { Button } from '$lib/components/ui/button';
   import { toast } from '$lib/components/ui/sonner';
   import { tooltip } from '$lib/attachments/tooltip';

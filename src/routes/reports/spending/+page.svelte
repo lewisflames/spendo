@@ -3,6 +3,7 @@
   import { resolve } from '$app/paths';
   import { PAGE_META } from '$lib/features/nav/page-meta';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
+  import { bookSettings } from '$lib/stores/book-settings.svelte';
   import { fetchSpendingReport, type SpendingCategory } from '$lib/tauri';
   import {
     EMPTY_DASH,
@@ -12,7 +13,11 @@
     formatSignedSessionCurrency,
     resultColor
   } from '$lib/utils/format.svelte';
-  import { CalendarRange, ChartColumnStacked, History, Percent, Wallet } from '@lucide/svelte';
+  import CalendarRange from '@lucide/svelte/icons/calendar-range';
+  import ChartColumnStacked from '@lucide/svelte/icons/chart-column-stacked';
+  import History from '@lucide/svelte/icons/rotate-ccw-clock';
+  import Percent from '@lucide/svelte/icons/percent';
+  import Wallet from '@lucide/svelte/icons/wallet';
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import BookGate from '$lib/components/shared/book-gate.svelte';
   import DimWrapper from '$lib/components/shared/dim-wrapper.svelte';
@@ -31,7 +36,7 @@
   import { useBookDefaultPeriod } from '$lib/hooks/use-book-default-period.svelte';
   import { useReportDateRange } from '$lib/hooks/use-report-date-range.svelte';
   import { useUrlParams } from '$lib/hooks/use-url-params.svelte';
-  import { computePrevRange, PNL_PRESETS } from '$lib/utils/date-utils.svelte';
+  import { computePrevRange, getPnlPresets } from '$lib/utils/date-utils.svelte';
   import { fromUnits, subUnits } from '$lib/utils/units';
 
   const meta = PAGE_META.spending;
@@ -39,6 +44,7 @@
   // Period and category come from the URL before the first fetch.
   const range = useReportDateRange();
   useBookDefaultPeriod(range);
+  let presets = $derived(getPnlPresets(bookSettings.value.fiscalYearStartMonth));
 
   let category = $state('');
   useUrlParams([
@@ -119,11 +125,7 @@
 <BookGate title={meta.title} description={meta.description}>
   <div class="page-stack">
     <PageHeader {title} description={meta.description} {breadcrumbs}>
-      <DateRangePicker
-        bind:value={range.value}
-        presets={PNL_PRESETS}
-        defaultLabel="Select period"
-      />
+      <DateRangePicker bind:value={range.value} {presets} defaultLabel="Select period" />
     </PageHeader>
 
     {#if !range.rangeValid}

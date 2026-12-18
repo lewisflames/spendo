@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
-import { toUnits, ZERO_UNITS } from '../src/lib/utils/units';
-import { accountsResult, type BackendMocks, expect, mockBackend, test } from './fixtures';
+import { toUnits } from '../src/lib/utils/units';
+import { accountListResult, type BackendMocks, expect, mockBackend, test } from './fixtures';
 
 const account = (guid: string, name: string, accountType: string) => ({
   guid,
@@ -11,8 +11,6 @@ const account = (guid: string, name: string, accountType: string) => ({
   placeholder: false,
   commodity: 'EUR',
   commodityGuid: 'eur',
-  balance: ZERO_UNITS,
-  txCount: 0,
   children: []
 });
 
@@ -82,17 +80,13 @@ const LEDGER: BackendMocks = {
     pageSize: 3,
     totalPages: 2
   },
-  fetch_accounts: accountsResult({
+  fetch_account_list: accountListResult({
     trees: [
       account('bank', 'Bank', 'BANK'),
       account('food', 'Groceries', 'EXPENSE'),
       account('dining', 'Dining', 'EXPENSE')
     ],
-    byType: {},
-    totalAccounts: 3,
-    reportCurrency: 'EUR',
-    retainedEarnings: ZERO_UNITS,
-    unrealizedGains: ZERO_UNITS
+    totalAccounts: 3
   }),
   fetch_tags: [
     { guid: 'g-trip', name: 'Summer trip', transactionCount: 4, lastUsed: '2024-01-03' },

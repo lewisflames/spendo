@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { FolderOpen, ScrollText } from '@lucide/svelte';
+  import FolderOpen from '@lucide/svelte/icons/folder-open';
+  import ScrollText from '@lucide/svelte/icons/scroll-text';
   import * as Card from '$lib/components/ui/card';
   import { Button } from '$lib/components/ui/button';
   import { toast } from '$lib/components/ui/sonner';

@@ -23,7 +23,8 @@
     shiftDate,
     type RegisterAccount
   } from './register-entry';
-  import { createTransaction, fetchAccounts, fetchPayees } from '$lib/tauri';
+  import { createTransaction } from '$lib/tauri';
+  import { loadAccountList, loadPayees } from '$lib/stores/catalog.svelte';
   import { dbSession } from '$lib/stores/db.svelte';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { errMsg } from '$lib/utils/error';
@@ -58,12 +59,12 @@
 
   const accountsRes = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: fetchAccounts,
+    fetch: loadAccountList,
     label: 'We couldn’t load your accounts'
   });
   const payeesRes = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: fetchPayees,
+    fetch: loadPayees,
     label: 'We couldn’t load your payees'
   });
 
@@ -204,6 +205,7 @@
         options={payeeSuggestions}
         placeholder="Optional"
         maxlength={MAX_PAYEE_LEN + 20}
+        invalid={showErrors && !!payeeError}
       />
     </div>
     <div class="flex flex-col gap-1">

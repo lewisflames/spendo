@@ -9,7 +9,10 @@
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import EmptyValue from '$lib/components/shared/empty-value.svelte';
   import { PaginationNav } from '$lib/components/shared/pagination-nav';
-  import { ArrowLeft, LoaderCircle, Sparkles, Upload } from '@lucide/svelte';
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import LoaderCircle from '@lucide/svelte/icons/loader-circle';
+  import Sparkles from '@lucide/svelte/icons/sparkles';
+  import Upload from '@lucide/svelte/icons/upload';
   import type { SvelteSet } from 'svelte/reactivity';
   import type { CsvPreviewResult } from '$lib/tauri';
   import { formatCurrency, formatDate, plural, sessionCurrency } from '$lib/utils/format.svelte';

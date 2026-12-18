@@ -1,7 +1,10 @@
 <script lang="ts">
   import { KPI_GRID, KPI_GRID_SHORT_4 } from '$lib/components/shared/kpi-grid';
   import { resolve } from '$app/paths';
-  import { ArrowDownLeft, ArrowUpRight, CircleCheck, Wallet } from '@lucide/svelte';
+  import ArrowDownLeft from '@lucide/svelte/icons/arrow-down-left';
+  import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
+  import CircleCheck from '@lucide/svelte/icons/circle-check';
+  import Wallet from '@lucide/svelte/icons/wallet';
   import KpiCard from '$lib/components/shared/kpi-card.svelte';
   import { clampZero, formatDate, formatSessionCurrency as fmt } from '$lib/utils/format.svelte';
   import type { AccountSummary } from '$lib/tauri';

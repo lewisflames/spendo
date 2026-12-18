@@ -1,4 +1,5 @@
-import type { AccountNode, BudgetActualRow, BudgetDateRange } from '$lib/tauri';
+import type { AccountTreeNode } from '$lib/features/accounts/account-picker-utils';
+import type { BudgetActualRow, BudgetDateRange } from '$lib/tauri';
 import { yearOf } from '$lib/utils/format.svelte';
 import { sumUnits, toUnits, UNIT_SCALE, type Units } from '$lib/utils/units';
 
@@ -42,11 +43,11 @@ export function budgetYearBounds(
 }
 
 export function flattenExpenseAccounts(
-  nodes: AccountNode[]
+  nodes: readonly AccountTreeNode[]
 ): { guid: string; name: string; description: string | null; code: string | null }[] {
   const result: { guid: string; name: string; description: string | null; code: string | null }[] =
     [];
-  function walk(list: AccountNode[]) {
+  function walk(list: readonly AccountTreeNode[]) {
     for (const n of list) {
       if (!n.placeholder && n.accountType === 'EXPENSE') {
         result.push({ guid: n.guid, name: n.name, description: n.description, code: n.code });
@@ -59,10 +60,12 @@ export function flattenExpenseAccounts(
 }
 
 /** Full account path per guid, e.g. `['Expenses','Food']`. */
-export function accountPathMap(trees: AccountNode[] | undefined): Record<string, string[]> {
+export function accountPathMap(
+  trees: readonly AccountTreeNode[] | undefined
+): Record<string, string[]> {
   const map: Record<string, string[]> = {};
   if (!trees) return map;
-  function walk(nodes: AccountNode[], ancestors: string[]) {
+  function walk(nodes: readonly AccountTreeNode[], ancestors: string[]) {
     for (const n of nodes) {
       const path = [...ancestors, n.name];
       map[n.guid] = path;
@@ -74,10 +77,12 @@ export function accountPathMap(trees: AccountNode[] | undefined): Record<string,
 }
 
 /** Account name per guid. */
-export function accountNameMap(trees: AccountNode[] | undefined): Record<string, string> {
+export function accountNameMap(
+  trees: readonly AccountTreeNode[] | undefined
+): Record<string, string> {
   const map: Record<string, string> = {};
   if (!trees) return map;
-  function walk(nodes: AccountNode[]) {
+  function walk(nodes: readonly AccountTreeNode[]) {
     for (const n of nodes) {
       map[n.guid] = n.name;
       walk(n.children);

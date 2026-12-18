@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as Table from '$lib/components/ui/table';
-  import { Layers } from '@lucide/svelte';
+  import Layers from '@lucide/svelte/icons/layers';
   import TableShell from '$lib/components/shared/table-shell.svelte';
   import EmptyState from '$lib/components/shared/empty-state.svelte';
   import EmptyValue from '$lib/components/shared/empty-value.svelte';

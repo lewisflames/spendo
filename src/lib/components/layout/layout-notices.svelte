@@ -10,7 +10,7 @@
 </script>
 
 <script lang="ts">
-  import { ChevronUp } from '@lucide/svelte';
+  import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import { Button } from '$lib/components/ui/button';
   import { tooltip } from '$lib/attachments/tooltip';
   import { plural } from '$lib/utils/format.svelte';

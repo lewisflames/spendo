@@ -7,7 +7,10 @@
   import * as Dialog from '$lib/components/ui/dialog';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import SettingSelectRow from './setting-select-row.svelte';
-  import { ArchiveRestore, FolderOpen, History, Trash2 } from '@lucide/svelte';
+  import ArchiveRestore from '@lucide/svelte/icons/archive-restore';
+  import FolderOpen from '@lucide/svelte/icons/folder-open';
+  import History from '@lucide/svelte/icons/rotate-ccw-clock';
+  import Trash2 from '@lucide/svelte/icons/trash';
   import { join } from '@tauri-apps/api/path';
   import { revealItemInDir } from '@tauri-apps/plugin-opener';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';

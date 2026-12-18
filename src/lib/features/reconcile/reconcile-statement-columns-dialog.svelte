@@ -2,7 +2,6 @@
   import { untrack } from 'svelte';
   import * as Dialog from '$lib/components/ui/dialog';
   import * as Select from '$lib/components/ui/select';
-  import { Select as SelectPrimitive } from 'bits-ui';
   import { Button } from '$lib/components/ui/button';
   import { Checkbox } from '$lib/components/ui/checkbox';
   import type { CsvDetectResult } from '$lib/tauri';
@@ -101,7 +100,7 @@
             {items}
           >
             <Select.Trigger id="statement-{field.key}" class="w-full"
-              ><SelectPrimitive.Value placeholder="Pick a column" /></Select.Trigger
+              ><Select.Value placeholder="Pick a column" /></Select.Trigger
             >
             <Select.Content>
               {#each items as opt (opt.value)}
@@ -126,9 +125,7 @@
             { value: 'mdy', label: 'Month first' }
           ]}
         >
-          <Select.Trigger id="statement-date-order" class="w-full"
-            ><SelectPrimitive.Value /></Select.Trigger
-          >
+          <Select.Trigger id="statement-date-order" class="w-full"><Select.Value /></Select.Trigger>
           <Select.Content>
             <Select.Item value="dmy" label="Day first">Day first</Select.Item>
             <Select.Item value="mdy" label="Month first">Month first</Select.Item>

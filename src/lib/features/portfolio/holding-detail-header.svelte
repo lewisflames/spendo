@@ -2,7 +2,10 @@
   import type { Snippet } from 'svelte';
   import WriteButton from '$lib/components/shared/write-button.svelte';
   import { bookWritable } from '$lib/features/book/read-only';
-  import { Coins, HandCoins, Pencil, RefreshCw } from '@lucide/svelte';
+  import Coins from '@lucide/svelte/icons/coins';
+  import HandCoins from '@lucide/svelte/icons/hand-coins';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import PageHeader, { type Breadcrumb } from '$lib/components/layout/page-header.svelte';
   import OverflowMenu from '$lib/components/shared/overflow-menu.svelte';
   import type { PortfolioHolding } from '$lib/tauri';

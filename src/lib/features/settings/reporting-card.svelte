@@ -3,10 +3,9 @@
   import * as Card from '$lib/components/ui/card';
   import * as Select from '$lib/components/ui/select';
   import { Switch } from '$lib/components/ui/switch';
-  import { Select as SelectPrimitive } from 'bits-ui';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import SettingSelectRow from './setting-select-row.svelte';
-  import { CalendarDays } from '@lucide/svelte';
+  import CalendarDays from '@lucide/svelte/icons/calendar-days';
   import { appSettings } from '$lib/stores/settings.svelte';
   import { bookSettings, saveBookSetting } from '$lib/stores/book-settings.svelte';
   import { dbSession } from '$lib/stores/db.svelte';
@@ -79,7 +78,7 @@
           disabled={savingBookKey || !bookWritable()}
         >
           <Select.Trigger id="setting-fy-start" class="w-36">
-            <SelectPrimitive.Value placeholder="Select month" />
+            <Select.Value placeholder="Select month" />
           </Select.Trigger>
           <Select.Content>
             {#each fyMonths as m (m.value)}
@@ -113,7 +112,7 @@
           disabled={savingBookKey || !bookWritable()}
         >
           <Select.Trigger id="setting-pnl-period" class="w-44">
-            <SelectPrimitive.Value placeholder="Select period" />
+            <Select.Value placeholder="Select period" />
           </Select.Trigger>
           <Select.Content>
             {#each pnlPeriods as p (p.value)}
@@ -141,7 +140,7 @@
           disabled={savingBookKey || !bookWritable()}
         >
           <Select.Trigger id="setting-cost-method" class="w-36">
-            <SelectPrimitive.Value placeholder="Select method" />
+            <Select.Value placeholder="Select method" />
           </Select.Trigger>
           <Select.Content>
             {#each costMethods as m (m.value)}

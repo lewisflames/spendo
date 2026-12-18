@@ -1,7 +1,11 @@
 <script lang="ts">
   import { KPI_GRID } from '$lib/components/shared/kpi-grid';
   import { resolve } from '$app/paths';
-  import { ArrowRight, Scale, TrendingDown, TrendingUp, Wallet } from '@lucide/svelte';
+  import ArrowRight from '@lucide/svelte/icons/arrow-right';
+  import Scale from '@lucide/svelte/icons/scale';
+  import TrendingDown from '@lucide/svelte/icons/trending-down';
+  import TrendingUp from '@lucide/svelte/icons/trending-up';
+  import Wallet from '@lucide/svelte/icons/wallet';
   import { Button } from '$lib/components/ui/button';
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';

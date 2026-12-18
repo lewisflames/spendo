@@ -23,12 +23,12 @@ export function useWindowDrag() {
 
   function onMouseDown(e: MouseEvent): void {
     if (!isMac || !inTauri || e.button !== 0 || isInteractive(e)) return;
-    getCurrentWindow().startDragging();
+    void getCurrentWindow().startDragging();
   }
 
   function onDoubleClick(e: MouseEvent): void {
     if (!isMac || !inTauri || isInteractive(e)) return;
-    getCurrentWindow().toggleMaximize();
+    void getCurrentWindow().toggleMaximize();
   }
 
   return { inTauri, isMac, onMouseDown, onDoubleClick };

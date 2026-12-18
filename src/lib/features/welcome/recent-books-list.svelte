@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { BookOpen, X } from '@lucide/svelte';
+  import BookOpen from '@lucide/svelte/icons/book-open';
+  import X from '@lucide/svelte/icons/x';
   import { tooltip } from '$lib/attachments/tooltip';
   import { Button } from '$lib/components/ui/button';
   import { forgetBook, recentBooks } from '$lib/stores/recent-books.svelte';

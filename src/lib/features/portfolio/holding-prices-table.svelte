@@ -13,7 +13,9 @@
 <script lang="ts">
   import * as Table from '$lib/components/ui/table';
   import { useResetPageOnChange } from '$lib/hooks/use-page-reset.svelte';
-  import { Pencil, Plus, TrendingUp } from '@lucide/svelte';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import Plus from '@lucide/svelte/icons/plus';
+  import TrendingUp from '@lucide/svelte/icons/trending-up';
   import { Button } from '$lib/components/ui/button';
   import Amount from '$lib/components/shared/amount.svelte';
   import TableShell from '$lib/components/shared/table-shell.svelte';

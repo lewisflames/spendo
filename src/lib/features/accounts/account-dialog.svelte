@@ -3,20 +3,19 @@
   import SaveFooter from '$lib/components/shared/save-footer.svelte';
   import { useDialogReset } from '$lib/hooks/use-dialog-reset.svelte';
   import * as Select from '$lib/components/ui/select';
-  import { Select as SelectPrimitive } from 'bits-ui';
   import { Input } from '$lib/components/ui/input';
   import { Switch } from '$lib/components/ui/switch';
   import { AccountPicker } from '$lib/components/shared/account-picker';
   import {
     createAccount,
     deleteAccount,
-    fetchAccounts,
     fetchBookCurrencies,
     updateAccount,
     type AccountInput,
-    type AccountsResult,
+    type AccountListResult,
     type BookCurrency
   } from '$lib/tauri';
+  import { loadAccountList } from '$lib/stores/catalog.svelte';
   import { bookRevision } from '$lib/stores/db.svelte';
   import { errMsg } from '$lib/utils/error';
   import { sessionCurrency } from '$lib/utils/format.svelte';
@@ -70,7 +69,7 @@
   // report-currency default applied once `currencies` arrives.
   let currencyDefaultPending = $state(false);
 
-  let accountsData = $state.raw<AccountsResult | null>(null);
+  let accountsData = $state.raw<AccountListResult | null>(null);
   let currencies = $state.raw<BookCurrency[]>([]);
   let loadedBookRevision = $state(-1);
   let loading = $state(false);
@@ -170,7 +169,7 @@
     const rev = bookRevision.value;
     let cancelled = false;
     loading = true;
-    Promise.all([fetchAccounts(), fetchBookCurrencies()])
+    Promise.all([loadAccountList(), fetchBookCurrencies()])
       .then(([a, c]) => {
         if (cancelled) return;
         accountsData = a;
@@ -295,7 +294,7 @@
               aria-invalid={showErrors && !!typeError}
               aria-describedby={showErrors && typeError ? 'acct-type-error' : undefined}
             >
-              <SelectPrimitive.Value placeholder="Select a type" />
+              <Select.Value placeholder="Select a type" />
             </Select.Trigger>
             <Select.Content>
               {#each ACCOUNT_TYPES as t (t)}
@@ -325,7 +324,7 @@
               aria-invalid={showErrors && !!currencyError}
               aria-describedby={showErrors && currencyError ? 'acct-currency-error' : undefined}
             >
-              <SelectPrimitive.Value placeholder="None" />
+              <Select.Value placeholder="None" />
             </Select.Trigger>
             <Select.Content>
               <Select.Item value="" label="None">None</Select.Item>

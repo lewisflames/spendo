@@ -1,5 +1,8 @@
 <script lang="ts">
-  import { ChevronsDownUp, ChevronsUpDown, Landmark, Plus } from '@lucide/svelte';
+  import ChevronsDownUp from '@lucide/svelte/icons/chevrons-down-up';
+  import ChevronsUpDown from '@lucide/svelte/icons/chevrons-up-down';
+  import Landmark from '@lucide/svelte/icons/landmark';
+  import Plus from '@lucide/svelte/icons/plus';
   import { Button } from '$lib/components/ui/button';
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import WriteButton from '$lib/components/shared/write-button.svelte';

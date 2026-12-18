@@ -1,13 +1,11 @@
 import type { Component } from 'svelte';
-import {
-  ArrowLeftRight,
-  BookOpen,
-  DatabaseBackup,
-  Palette,
-  Receipt,
-  Rows3,
-  TriangleAlert
-} from '@lucide/svelte';
+import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
+import BookOpen from '@lucide/svelte/icons/book-open';
+import DatabaseBackup from '@lucide/svelte/icons/database-backup';
+import Palette from '@lucide/svelte/icons/palette';
+import Receipt from '@lucide/svelte/icons/receipt';
+import Rows3 from '@lucide/svelte/icons/rows-3';
+import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 
 /** Settings' rail, in order. The first one is what `/settings` opens. */
 export const SETTINGS_SECTIONS = [

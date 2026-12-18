@@ -13,7 +13,7 @@
 </script>
 
 <script lang="ts">
-  import { Ellipsis } from '@lucide/svelte';
+  import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import { Button } from '$lib/components/ui/button';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
 

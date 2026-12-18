@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test';
 import type { CommandResults } from '../src/lib/tauri';
 import { toUnits, ZERO_UNITS } from '../src/lib/utils/units';
 import {
-  accountsResult,
+  accountListResult,
   type BackendMocks,
   bookSettings,
   expect,
@@ -22,8 +22,6 @@ const account = (guid: string, name: string, accountType: string) => ({
   placeholder: false,
   commodity: 'EUR',
   commodityGuid: 'eur',
-  balance: ZERO_UNITS,
-  txCount: 0,
   children: []
 });
 
@@ -120,7 +118,7 @@ const BOOK: BackendMocks = {
   fetch_nav_badges: { dueSchedules: 0, unclearedTransactions: 0 },
   get_book_settings: bookSettings(),
   post_due_schedules: { posted: 0, failed: [] },
-  fetch_accounts: accountsResult({
+  fetch_account_list: accountListResult({
     trees: [account('bank', 'Bank', 'BANK'), account('food', 'Groceries', 'EXPENSE')],
     totalAccounts: 2
   }),
@@ -279,7 +277,7 @@ test('a write refreshes the page, the summary and the badges once, then stays qu
   for (const cmd of [
     'fetch_transactions',
     'fetch_transaction_heatmap',
-    'fetch_accounts',
+    'fetch_account_list',
     'fetch_tags',
     'fetch_payees',
     'fetch_home_data',

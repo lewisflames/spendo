@@ -1,5 +1,9 @@
 <script lang="ts">
-  import { ArrowLeft, ArrowRight, Frown, RefreshCw, SearchX } from '@lucide/svelte';
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import ArrowRight from '@lucide/svelte/icons/arrow-right';
+  import Frown from '@lucide/svelte/icons/face-slightly-frowning';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import SearchX from '@lucide/svelte/icons/search-x';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';

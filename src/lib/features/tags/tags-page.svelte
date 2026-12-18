@@ -1,16 +1,17 @@
 <script lang="ts">
   import NamedListPage from '$lib/features/manage/named-list-page.svelte';
   import { PAGE_META } from '$lib/features/nav/page-meta';
-  import { deleteTag, fetchTags, renameTag } from '$lib/tauri';
+  import { loadTags } from '$lib/stores/catalog.svelte';
+  import { deleteTag, renameTag } from '$lib/tauri';
   import { MAX_TAG_LEN, normalizeTagName, tagListHref, tagNameError } from './tag-utils';
-  import { Tags } from '@lucide/svelte';
+  import Tags from '@lucide/svelte/icons/tags';
 </script>
 
 <NamedListPage
   meta={PAGE_META.tags}
   noun="tag"
   icon={Tags}
-  fetch={fetchTags}
+  fetch={loadTags}
   rename={renameTag}
   remove={deleteTag}
   normalize={normalizeTagName}
