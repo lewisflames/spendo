@@ -1,12 +1,27 @@
+use crate::book_file::{self, FileIdentity};
 use crate::db::AppError;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
 use tauri::State;
 
 use crate::db::{self, AppState};
 use crate::home::{get_summary, HomeDataResult, OpenedBook};
 use crate::migrations::{self, BookAccess};
 use crate::presence::{Access, BookHolder, Claim, Presence};
+
+fn transition_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// Serialize overlapping book transitions (`open_book`, `create_book_at`,
+/// `close_book`, `reload_changed_book`, `save_book_as`, `take_over_book`,
+/// `restore_backup`) so `db.conn`, `db_path`, `last_book.json`, and `presence`
+/// never interleave or drift.
+pub(crate) async fn lock_transition() -> tokio::sync::MutexGuard<'static, ()> {
+    transition_lock().lock().await
+}
 
 #[derive(Debug, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -49,7 +64,7 @@ fn validate_spendo_db_inner(path: &Path) -> Result<(), AppError> {
     )))
 }
 
-/// Validate + [`connect_book`]. File I/O happens here, before the shared
+/// Validate + [`connect_book_checked`]. File I/O happens here, before the shared
 /// lock is touched.
 pub(crate) fn open_book_inner(
     path: &Path,
@@ -57,8 +72,17 @@ pub(crate) fn open_book_inner(
     presence: &Presence,
     claim: Claim,
 ) -> Result<(rusqlite::Connection, Access), AppError> {
+    open_book_checked(path, app_data_dir, presence, claim).map(|(conn, access, _)| (conn, access))
+}
+
+fn open_book_checked(
+    path: &Path,
+    app_data_dir: &Path,
+    presence: &Presence,
+    claim: Claim,
+) -> Result<(rusqlite::Connection, Access, Option<FileIdentity>), AppError> {
     validate_spendo_db_inner(path)?;
-    connect_book(path, Some(app_data_dir), presence, claim)
+    connect_book_checked(path, Some(app_data_dir), presence, claim)
 }
 
 /// Connect to a Spendo book file as the active book. One saved by a newer
@@ -72,14 +96,19 @@ pub(crate) fn open_book_inner(
 /// missing canonical root accounts. The returned `Access` goes to
 /// `Presence::adopt` once the connection is active.
 ///
+/// Captures `FileIdentity::read(path)` immediately before opening and verifies
+/// the file on disk still matches afterwards (`book_file::verify_opened`),
+/// returning that verified identity so `run_swap_blocking` can confirm it again
+/// before `watch` records the connection.
+///
 /// A book held elsewhere is not migrated: the device holding it already did,
 /// unless it runs an older Spendo, and then pages may fail until Take over.
-fn connect_book(
+fn connect_book_checked(
     path: &Path,
     app_data_dir: Option<&Path>,
     presence: &Presence,
     claim: Claim,
-) -> Result<(rusqlite::Connection, Access), AppError> {
+) -> Result<(rusqlite::Connection, Access, Option<FileIdentity>), AppError> {
     let open_err = |e: rusqlite::Error| AppError::Io(format!("Failed to open book: {}", e));
     let (version, book_access, presence_on) = {
         let probe = db::connect_read_only(path).map_err(open_err)?;
@@ -94,13 +123,15 @@ fn connect_book(
     match book_access {
         BookAccess::ReadWrite => {}
         BookAccess::ReadOnly { min_writer } => {
+            let before = FileIdentity::read(path);
             let conn = db::connect_book_read_only(path).map_err(open_err)?;
+            let identity = book_file::verify_opened(&conn, before.as_ref(), false)?;
             log::info!(
                 "opened {} read-only: schema v{version} needs v{min_writer} to write, this is v{}",
                 path.display(),
                 migrations::CURRENT_VERSION
             );
-            return Ok((conn, Access::Untracked));
+            return Ok((conn, Access::Untracked, identity));
         }
         BookAccess::Refused { min_reader } => {
             log::info!(
@@ -115,26 +146,44 @@ fn connect_book(
     }
     let access = presence.decide(path, presence_on, claim);
     if matches!(access, Access::Elsewhere(_)) {
+        let before = FileIdentity::read(path);
         let conn = db::connect_book_read_only(path).map_err(open_err)?;
+        let identity = book_file::verify_opened(&conn, before.as_ref(), false)?;
         log::info!(
             "opened {} read-only: another device holds it",
             path.display()
         );
-        return Ok((conn, access));
+        return Ok((conn, access, identity));
     }
+    let before = FileIdentity::read(path);
     let conn = db::connect_db(&path.to_path_buf()).map_err(open_err)?;
     migrations::migrate(&conn, app_data_dir)?;
     db::stamp_app_id(&conn);
     crate::init::ensure_default_roots(&conn)?;
+    let identity = book_file::verify_opened(&conn, before.as_ref(), true)?;
     log::info!("opened {}", path.display());
-    Ok((conn, access))
+    Ok((conn, access, identity))
+}
+
+#[cfg(test)]
+fn connect_book(
+    path: &Path,
+    app_data_dir: Option<&Path>,
+    presence: &Presence,
+    claim: Claim,
+) -> Result<(rusqlite::Connection, Access), AppError> {
+    connect_book_checked(path, app_data_dir, presence, claim)
+        .map(|(conn, access, _)| (conn, access))
 }
 
 /// Create (or replace) a `.spendo` file and seed it as an empty book.
 /// `clear_db` on the fresh connection keeps this correct when the target is
 /// the currently open file too (deleting it would leave the open connection
 /// on an unlinked file; dropping tables does not).
-fn create_book_at_inner(path: &Path, currency: &str) -> Result<rusqlite::Connection, AppError> {
+fn create_book_at_checked(
+    path: &Path,
+    currency: &str,
+) -> Result<(rusqlite::Connection, Option<FileIdentity>), AppError> {
     let mnemonic = crate::init::normalize_mnemonic(currency)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -142,12 +191,20 @@ fn create_book_at_inner(path: &Path, currency: &str) -> Result<rusqlite::Connect
                 .map_err(|e| AppError::Io(format!("Failed to create folder: {}", e)))?;
         }
     }
+    let before = FileIdentity::read(path);
     let conn = db::connect_db(&path.to_path_buf())
         .map_err(|e| AppError::Io(format!("Failed to create book: {}", e)))?;
+    let before = before.or_else(|| FileIdentity::read(path));
     db::clear_db(&conn).map_err(|e| AppError::Io(format!("Failed to init book: {}", e)))?;
     db::stamp_app_id(&conn);
     crate::init::seed_empty_book(&conn, &mnemonic)?;
-    Ok(conn)
+    let identity = book_file::verify_opened(&conn, before.as_ref(), true)?;
+    Ok((conn, identity))
+}
+
+#[cfg(test)]
+fn create_book_at_inner(path: &Path, currency: &str) -> Result<rusqlite::Connection, AppError> {
+    create_book_at_checked(path, currency).map(|(conn, _)| conn)
 }
 
 /// Escape a path for embedding in `VACUUM INTO '…'` (single quotes doubled).
@@ -155,11 +212,10 @@ fn escape_path_for_sql(path: &Path) -> String {
     path.to_string_lossy().replace('\'', "''")
 }
 
-/// Remove a previous file at the Save As target (`VACUUM INTO` refuses to
-/// overwrite) plus any stale sidecars (`-wal`/`-shm`, rollback `-journal`):
-/// SQLite would replay a leftover one into the new file.
-fn remove_target(path: &Path) {
-    std::fs::remove_file(path).ok();
+/// Remove stale SQLite sidecars (`-wal`/`-shm`, rollback `-journal`) next to
+/// `path`: after replacing a file at `path`, SQLite would otherwise replay an
+/// old sidecar into the newly written book.
+fn remove_sidecars(path: &Path) {
     for suffix in ["-wal", "-shm", "-journal"] {
         // Append to the OsString so non-UTF-8 paths keep their exact bytes.
         let mut name = path.as_os_str().to_os_string();
@@ -168,32 +224,82 @@ fn remove_target(path: &Path) {
     }
 }
 
-/// Copy the live book into a fresh stamped file at `new_path`. The caller
-/// must have prepared the destination (parent dir + stale-target sweep).
-/// The copy keeps the schema version, so a read-only (newer) book stays
-/// read-only under its new name.
+/// Removes a `.partial` file (and any SQLite sidecars) on drop unless disarmed
+/// after an atomic rename into place.
+struct PartialBookGuard(Option<PathBuf>);
+
+impl PartialBookGuard {
+    fn defuse(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for PartialBookGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            std::fs::remove_file(&path).ok();
+            remove_sidecars(&path);
+        }
+    }
+}
+
+/// Copy the live book into a fresh stamped file at `new_path` atomically:
+/// `VACUUM INTO` writes a hidden `.partial` temp file in the destination folder
+/// and renames it over `new_path`, then sweeps any stale `-wal`/`-shm`/`-journal`
+/// sidecars. If `VACUUM INTO` or `rename` fails, any existing file at `new_path`
+/// stays untouched. The copy keeps the schema version, so a read-only (newer)
+/// book stays read-only under its new name.
+fn save_book_as_checked(
+    conn: &rusqlite::Connection,
+    new_path: &Path,
+    presence: &Presence,
+) -> Result<(rusqlite::Connection, Access, Option<FileIdentity>), AppError> {
+    let file_name = new_path
+        .file_name()
+        .ok_or_else(|| AppError::Validation("Choose a valid file name".to_string()))?;
+    let mut partial_name = std::ffi::OsString::from(".");
+    partial_name.push(file_name);
+    partial_name.push(format!(".{}.partial", uuid::Uuid::new_v4()));
+    let partial = new_path.with_file_name(partial_name);
+    let mut cleanup = PartialBookGuard(Some(partial.clone()));
+
+    let escaped = escape_path_for_sql(&partial);
+    conn.execute_batch(&format!("VACUUM INTO '{escaped}';"))
+        .map_err(|e| AppError::Io(format!("Failed to save book: {}", e)))?;
+    std::fs::rename(&partial, new_path)
+        .map_err(|e| AppError::Io(format!("Failed to save book: {}", e)))?;
+    cleanup.defuse();
+    remove_sidecars(new_path);
+    // A file we just wrote is ours, whatever markers sit next to it.
+    connect_book_checked(new_path, None, presence, Claim::TakeOver)
+}
+
+#[cfg(test)]
 fn save_book_as_inner(
     conn: &rusqlite::Connection,
     new_path: &Path,
     presence: &Presence,
 ) -> Result<(rusqlite::Connection, Access), AppError> {
-    let escaped = escape_path_for_sql(new_path);
-    conn.execute_batch(&format!("VACUUM INTO '{escaped}';"))
-        .map_err(|e| AppError::Io(format!("Failed to save book: {}", e)))?;
-    // A file we just wrote is ours, whatever markers sit next to it.
-    connect_book(new_path, None, presence, Claim::TakeOver)
+    save_book_as_checked(conn, new_path, presence).map(|(conn, access, _)| (conn, access))
 }
 
-/// Swap the shared connection to `new_conn` and remember `new_path`.
-/// Summarize the incoming book *before* swapping it in: if the summary query
-/// fails, the live connection (and the recorded path) must stay on the old
-/// book instead of silently adopting one the session doesn't know about.
-fn swap_in_book(
+/// Swap the shared connection to `new_conn` and bump `generation`.
+/// Checks `expected_generation` (when set, e.g. reload/take-over) and
+/// summarizes the incoming book + stages its verified file identity *before*
+/// swapping `*conn`: if any check fails, the live connection stays on the old
+/// book untouched.
+fn swap_in_book_checked(
     conn: &mut rusqlite::Connection,
     new_conn: rusqlite::Connection,
+    opened_identity: Option<&FileIdentity>,
+    expected_generation: Option<u64>,
     generation: &std::sync::atomic::AtomicU64,
 ) -> Result<OpenedBook, AppError> {
+    if let Some(expected) = expected_generation {
+        db::ensure_same_book(generation, expected)?;
+    }
     let summary = get_summary(&new_conn)?;
+    book_file::stage_verified_watch(&new_conn, opened_identity)?;
     *conn = new_conn;
     Ok(OpenedBook {
         has_data: true,
@@ -202,21 +308,65 @@ fn swap_in_book(
     })
 }
 
+#[cfg(test)]
+fn swap_in_book(
+    conn: &mut rusqlite::Connection,
+    new_conn: rusqlite::Connection,
+    generation: &std::sync::atomic::AtomicU64,
+) -> Result<OpenedBook, AppError> {
+    swap_in_book_checked(conn, new_conn, None, None, generation)
+}
+
+async fn write_last_book_io(app_data_dir: &Path, path: &Path) {
+    let dir = app_data_dir.to_path_buf();
+    let path = path.to_path_buf();
+    let res = db::run_io(move || {
+        if let Err(e) = db::write_last_book(&dir, &path) {
+            log::warn!("couldn't remember the active book: {e}");
+        }
+        Ok(())
+    })
+    .await;
+    if let Err(e) = res {
+        log::warn!("couldn't remember the active book: {e}");
+    }
+}
+
+async fn clear_last_book_io(app_data_dir: &Path) {
+    let dir = app_data_dir.to_path_buf();
+    let _ = db::run_io(move || {
+        db::clear_last_book(&dir);
+        Ok(())
+    })
+    .await;
+}
+
 /// Swap the shared connection to `new_conn` and remember `new_path`.
-/// The connection swap runs on a blocking thread; the path mutex is only held
-/// for a `PathBuf` clone afterward (never the DB mutex in async context).
+/// Callers must hold [`lock_transition`] so `db.conn`, `db_path`,
+/// `last_book.json`, and `presence` update as one serialized transition.
 /// The sidecar write must not fail the switch, so it is logged, not bubbled.
-/// `access` (from [`connect_book`]) then updates this device's marker.
+/// `access` (from [`connect_book_checked`]) then updates this device's marker.
 async fn activate_book(
     state: &State<'_, AppState>,
     new_path: PathBuf,
     new_conn: rusqlite::Connection,
+    opened_identity: Option<FileIdentity>,
     access: Access,
+    expected_generation: Option<u64>,
 ) -> Result<OpenedBook, AppError> {
     let generation = state.book_generation.clone();
     let opened = db::run_swap_blocking(state.db.clone(), move |conn| {
+        if let Some(expected) = expected_generation {
+            db::ensure_same_book(&generation, expected)?;
+        }
         db::checkpoint(conn);
-        swap_in_book(conn, new_conn, &generation)
+        swap_in_book_checked(
+            conn,
+            new_conn,
+            opened_identity.as_ref(),
+            expected_generation,
+            &generation,
+        )
     })
     .await?;
     // Brief path-mutex hold in async context: plain PathBuf swap, no I/O.
@@ -226,9 +376,7 @@ async fn activate_book(
     if old_path.as_ref() != Some(&new_path) {
         state.clear_previews().await;
     }
-    if let Err(e) = db::write_last_book(&state.app_data_dir, &new_path) {
-        log::warn!("couldn't remember the active book: {e}");
-    }
+    write_last_book_io(&state.app_data_dir, &new_path).await;
     adopt_presence(state, Some(new_path), access).await?;
     Ok(opened)
 }
@@ -255,6 +403,7 @@ async fn adopt_presence(
 #[tauri::command]
 #[specta::specta]
 pub async fn close_book(state: State<'_, AppState>) -> Result<HomeDataResult, AppError> {
+    let _transition = lock_transition().await;
     let generation = state.book_generation.clone();
     let book_generation = db::run_swap_blocking(state.db.clone(), move |conn| {
         db::checkpoint(conn);
@@ -265,7 +414,7 @@ pub async fn close_book(state: State<'_, AppState>) -> Result<HomeDataResult, Ap
     })
     .await?;
     *db::lock(&state.db_path) = None;
-    db::clear_last_book(&state.app_data_dir);
+    clear_last_book_io(&state.app_data_dir).await;
     state.clear_previews().await;
     adopt_presence(&state, None, Access::Untracked).await?;
     Ok(HomeDataResult {
@@ -302,15 +451,16 @@ fn book_files_exist_inner(paths: &[String]) -> Vec<bool> {
 #[tauri::command]
 #[specta::specta]
 pub async fn open_book(state: State<'_, AppState>, path: String) -> Result<OpenedBook, AppError> {
+    let _transition = lock_transition().await;
     let new_path = PathBuf::from(&path);
     // Validate + connect on a blocking thread before touching shared state.
     let open_path = new_path.clone();
     let app_data_dir = state.app_data_dir.clone();
     let presence = state.presence.clone();
-    let (new_conn, access) =
-        db::run_io(move || open_book_inner(&open_path, &app_data_dir, &presence, Claim::Open))
+    let (new_conn, access, identity) =
+        db::run_io(move || open_book_checked(&open_path, &app_data_dir, &presence, Claim::Open))
             .await?;
-    let result = activate_book(&state, new_path, new_conn, access).await?;
+    let result = activate_book(&state, new_path, new_conn, identity, access, None).await?;
     crate::backups::spawn_daily_check(state.db.clone(), state.app_data_dir.clone());
     Ok(result)
 }
@@ -328,6 +478,8 @@ pub async fn open_book(state: State<'_, AppState>, path: String) -> Result<Opene
 pub async fn reload_changed_book(
     state: State<'_, AppState>,
 ) -> Result<Option<OpenedBook>, AppError> {
+    let _transition = lock_transition().await;
+    let expected_gen = state.book_generation.load(Ordering::SeqCst);
     let Some(path) = db::lock(&state.db_path).clone() else {
         return Ok(None);
     };
@@ -342,7 +494,7 @@ pub async fn reload_changed_book(
         Err(AppError::BookChanged(_)) => {}
         Err(e) => return Err(e),
     }
-    reopen_active_book(&state, path, Claim::Keep)
+    reopen_active_book(&state, path, Claim::Keep, Some(expected_gen))
         .await
         .map(Some)
 }
@@ -353,23 +505,26 @@ pub async fn reload_changed_book(
 #[tauri::command]
 #[specta::specta]
 pub async fn take_over_book(state: State<'_, AppState>) -> Result<OpenedBook, AppError> {
+    let _transition = lock_transition().await;
+    let expected_gen = state.book_generation.load(Ordering::SeqCst);
     let Some(path) = db::lock(&state.db_path).clone() else {
         return Err(AppError::Validation("No book open".to_string()));
     };
-    reopen_active_book(&state, path, Claim::TakeOver).await
+    reopen_active_book(&state, path, Claim::TakeOver, Some(expected_gen)).await
 }
 
 async fn reopen_active_book(
     state: &State<'_, AppState>,
     path: PathBuf,
     claim: Claim,
+    expected_generation: Option<u64>,
 ) -> Result<OpenedBook, AppError> {
     let open_path = path.clone();
     let app_data_dir = state.app_data_dir.clone();
     let presence = state.presence.clone();
-    let (new_conn, access) =
-        db::run_io(move || open_book_inner(&open_path, &app_data_dir, &presence, claim)).await?;
-    activate_book(state, path, new_conn, access).await
+    let (new_conn, access, identity) =
+        db::run_io(move || open_book_checked(&open_path, &app_data_dir, &presence, claim)).await?;
+    activate_book(state, path, new_conn, identity, access, expected_generation).await
 }
 
 /// The other device holding the active book, when it opened read-only
@@ -377,7 +532,7 @@ async fn reopen_active_book(
 #[tauri::command]
 #[specta::specta]
 pub async fn fetch_book_holder(state: State<'_, AppState>) -> Result<Option<BookHolder>, AppError> {
-    // Brief presence-mutex hold for a clone, no I/O.
+    // `Presence::holder` locks only the in-memory state mutex (never disk I/O).
     Ok(state.presence.holder())
 }
 
@@ -388,14 +543,16 @@ pub async fn create_book_at(
     path: String,
     currency: String,
 ) -> Result<OpenedBook, AppError> {
+    let _transition = lock_transition().await;
     let new_path = PathBuf::from(&path);
     let create_path = new_path.clone();
-    let new_conn = db::run_io(move || create_book_at_inner(&create_path, &currency)).await?;
+    let (new_conn, identity) =
+        db::run_io(move || create_book_at_checked(&create_path, &currency)).await?;
     // A new book is ours, whatever markers an old file there left behind.
     let access = Access::Holding {
         since: chrono::Utc::now(),
     };
-    activate_book(&state, new_path, new_conn, access).await
+    activate_book(&state, new_path, new_conn, identity, access, None).await
 }
 
 #[tauri::command]
@@ -404,13 +561,19 @@ pub async fn save_book_as(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<OpenedBook, AppError> {
+    let _transition = lock_transition().await;
     let new_path = PathBuf::from(&path);
     // Saving onto the open file is a no-op: just re-report its summary. Compare
-    // canonical forms too: `sub/../book.spendo` aliases the live file, and the
-    // stale-target sweep below would otherwise delete it before copying.
-    let is_same = db::lock(&state.db_path)
-        .as_ref()
-        .is_some_and(|p| crate::utils::same_path(p, &new_path));
+    // canonical forms off the async thread so `sub/../book.spendo` aliases are
+    // caught without blocking a Tokio worker.
+    let active = db::lock(&state.db_path).clone();
+    let is_same = match active {
+        Some(active) => {
+            let candidate = new_path.clone();
+            db::run_io(move || Ok(crate::utils::same_path(&active, &candidate))).await?
+        }
+        None => false,
+    };
     if is_same {
         let generation = state.book_generation.clone();
         return db::run_blocking(state.db.clone(), move |conn| {
@@ -422,7 +585,9 @@ pub async fn save_book_as(
         })
         .await;
     }
-    // Prepare the destination on a blocking thread (mkdir + stale-file sweep).
+    // Prepare only the destination parent folder on a blocking thread. Never
+    // delete an existing destination file ahead of `VACUUM INTO`: the copy
+    // lands in a hidden `.partial` file and renames atomically into place.
     let prepare_path = new_path.clone();
     db::run_io(move || {
         if let Some(parent) = prepare_path.parent() {
@@ -431,7 +596,6 @@ pub async fn save_book_as(
                     .map_err(|e| AppError::Io(format!("Failed to create folder: {}", e)))?;
             }
         }
-        remove_target(&prepare_path);
         Ok(())
     })
     .await?;
@@ -444,14 +608,16 @@ pub async fn save_book_as(
     let generation = state.book_generation.clone();
     let presence = state.presence.clone();
     let (opened, access) = db::run_swap_blocking(state.db.clone(), move |conn| {
-        let (fresh, access) = save_book_as_inner(conn, &fresh_path, &presence)?;
-        Ok((swap_in_book(conn, fresh, &generation)?, access))
+        book_file::ensure_unchanged(conn)?;
+        let (fresh, access, identity) = save_book_as_checked(conn, &fresh_path, &presence)?;
+        db::checkpoint(conn);
+        let opened = swap_in_book_checked(conn, fresh, identity.as_ref(), None, &generation)?;
+        Ok((opened, access))
     })
     .await?;
     *db::lock(&state.db_path) = Some(new_path.clone());
-    if let Err(e) = db::write_last_book(&state.app_data_dir, &new_path) {
-        log::warn!("couldn't remember the active book: {e}");
-    }
+    state.clear_previews().await;
+    write_last_book_io(&state.app_data_dir, &new_path).await;
     adopt_presence(&state, Some(new_path), access).await?;
     Ok(opened)
 }
@@ -881,11 +1047,17 @@ mod tests {
         for sidecar in &sidecars {
             std::fs::write(sidecar, "stale").unwrap();
         }
-        remove_target(&dst);
-        assert!(!dst.exists());
-        assert!(sidecars.iter().all(|s| !Path::new(s).exists()));
 
+        // Atomic replace: overwrites `dst` without pre-deleting it, and sweeps
+        // stale sidecars after the rename.
         let fresh = save_book_as_inner(&conn, &dst, &presence()).unwrap().0;
+        assert!(sidecars.iter().all(|s| !Path::new(s).exists()));
+        let leftovers: Vec<_> = std::fs::read_dir(dst.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".partial"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
         let count: i64 = fresh
             .query_row(
                 "SELECT COUNT(*) FROM commodities WHERE mnemonic = 'X'",
@@ -906,6 +1078,106 @@ mod tests {
         drop(conn);
 
         assert!(validate_spendo_db_inner(&dst).is_ok());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_as_preserves_existing_destination_when_vacuum_or_rename_fails() {
+        let dir = tmp_dir("save-as-preserve");
+        let src = dir.join("src.spendo");
+        let conn = create_book_at_inner(&src, "USD").unwrap();
+
+        // Case 1: destination is an existing directory -> VACUUM INTO writes
+        // `.partial`, `rename` fails, existing directory & contents survive and
+        // `.partial` is cleaned up.
+        let dst_dir = dir.join("existing-dir.spendo");
+        std::fs::create_dir_all(&dst_dir).unwrap();
+        let sentinel = dst_dir.join("keep.txt");
+        std::fs::write(&sentinel, "do not touch").unwrap();
+        assert!(save_book_as_inner(&conn, &dst_dir, &presence()).is_err());
+        assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "do not touch");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".partial"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+
+        // Case 2: VACUUM INTO itself fails (an open transaction on `conn` makes
+        // SQLite refuse `VACUUM INTO`) -> existing destination file is untouched.
+        let existing_file = dir.join("existing.spendo");
+        std::fs::write(&existing_file, "precious existing content").unwrap();
+        let err = db::with_tx_err(&conn, || -> Result<(), AppError> {
+            let err = save_book_as_inner(&conn, &existing_file, &presence()).unwrap_err();
+            assert_eq!(err.kind(), "io");
+            Ok(())
+        });
+        assert!(err.is_ok());
+        assert_eq!(
+            std::fs::read_to_string(&existing_file).unwrap(),
+            "precious existing content"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".partial"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+
+        drop(conn);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn stale_reload_generation_aborts_swap_and_keeps_active_book() {
+        let dir = tmp_dir("stale-reload");
+        let book_a_path = dir.join("book-a.spendo");
+        let book_b_path = dir.join("book-b.spendo");
+        let conn_a = create_book_at_inner(&book_a_path, "EUR").unwrap();
+        conn_a
+            .execute(
+                "INSERT INTO transactions (guid, post_date, description) VALUES ('tx-a', '2026-01-01', 'Book A')",
+                [],
+            )
+            .unwrap();
+        drop(conn_a);
+
+        let conn_b = create_book_at_inner(&book_b_path, "USD").unwrap();
+        conn_b
+            .execute(
+                "INSERT INTO transactions (guid, post_date, description) VALUES ('tx-b', '2026-01-02', 'Book B')",
+                [],
+            )
+            .unwrap();
+
+        let generation = std::sync::atomic::AtomicU64::new(1);
+        // Simulate a reload that captured generation 1 while Book A was open,
+        // then Book B took over (bumping generation to 2) before the reload
+        // reached `swap_in_book_checked`.
+        let expected_gen = generation.load(Ordering::SeqCst);
+        let mut live = conn_b;
+        generation.fetch_add(1, Ordering::SeqCst); // now 2 (Book B active)
+
+        let (reopened_a, _, identity_a) =
+            open_book_checked(&book_a_path, &dir.join("app"), &presence(), Claim::Keep).unwrap();
+        let err = swap_in_book_checked(
+            &mut live,
+            reopened_a,
+            identity_a.as_ref(),
+            Some(expected_gen),
+            &generation,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), "validation");
+        assert!(err.to_string().contains("Book changed"), "{err}");
+        assert_eq!(generation.load(Ordering::SeqCst), 2);
+        // Book B is still active and untouched.
+        let desc: String = live
+            .query_row("SELECT description FROM transactions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(desc, "Book B");
+
+        drop(live);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

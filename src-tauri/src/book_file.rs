@@ -87,9 +87,103 @@ fn registry() -> &'static Mutex<HashMap<String, FileIdentity>> {
     WATCHED.get_or_init(Default::default)
 }
 
+/// Pre-verified identities staged right before a `run_swap_blocking` closure
+/// returns `Ok`, consumed by the immediate [`watch`] call in `db::with_swap_conn`.
+/// That guarantees a rename-over in the window between opening a file and
+/// `with_swap_conn` calling `watch(&conn)` can never record the new file's
+/// inode under an open connection pinned to the old inode.
+fn staged_watches() -> &'static Mutex<HashMap<String, FileIdentity>> {
+    static STAGED: OnceLock<Mutex<HashMap<String, FileIdentity>>> = OnceLock::new();
+    STAGED.get_or_init(Default::default)
+}
+
 /// File name of a file-backed connection; `None` for in-memory ones.
 fn book_file(conn: &Connection) -> Option<String> {
     conn.path().filter(|p| !p.is_empty()).map(str::to_string)
+}
+
+/// Verify that the file `conn` just opened still matches the identity captured
+/// immediately before `Connection::open` (guarding against a rename-over
+/// between capture and open, or during open-time migration).
+///
+/// When `allow_own_writes` is false (read-only open), any change on disk fails
+/// with `AppError::BookChanged`. When true (a writable open that may have
+/// migrated, converted WAL, or seeded defaults), size/mtime updates on the same
+/// file (`same_file`) are accepted while replacement or removal fails.
+///
+/// Returns the verified on-disk identity to pass into [`stage_verified_watch`].
+pub(crate) fn verify_opened(
+    conn: &Connection,
+    before_open: Option<&FileIdentity>,
+    allow_own_writes: bool,
+) -> Result<Option<FileIdentity>, AppError> {
+    let Some(path) = book_file(conn) else {
+        return Ok(None);
+    };
+    let current = FileIdentity::read(Path::new(&path));
+    if let Some(before) = before_open {
+        let unchanged = match compare(before, current.as_ref()) {
+            FileChange::Unchanged => true,
+            FileChange::Modified => allow_own_writes,
+            FileChange::Replaced | FileChange::Missing => false,
+        };
+        if !unchanged {
+            return Err(AppError::BookChanged(
+                "This book was updated on another device while opening. Please try again"
+                    .to_string(),
+            ));
+        }
+    }
+    Ok(current)
+}
+
+/// Confirm `conn`'s file on disk still matches `expected` (captured right after
+/// opening) and stage that exact identity for the immediate [`watch`] call in
+/// `db::with_swap_conn`. Call only as the final fallible step before a
+/// `run_swap_blocking` closure returns `Ok`.
+pub(crate) fn stage_verified_watch(
+    conn: &Connection,
+    expected: Option<&FileIdentity>,
+) -> Result<(), AppError> {
+    let Some(path) = book_file(conn) else {
+        return Ok(());
+    };
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    let current = FileIdentity::read(Path::new(&path));
+    if compare(expected, current.as_ref()) != FileChange::Unchanged {
+        return Err(AppError::BookChanged(
+            "This book was updated on another device while opening. Please try again".to_string(),
+        ));
+    }
+    db::lock(staged_watches()).insert(path, expected.clone());
+    Ok(())
+}
+
+/// For an in-place rewrite inside `run_swap_blocking` (such as restore): verify
+/// the path still holds the same file `conn` originally opened (keeping a
+/// conflict copy and returning `BookChanged` if it was replaced or removed) and
+/// stage its updated identity for the immediate [`watch`] call in
+/// `db::with_swap_conn`.
+pub(crate) fn stage_same_file_watch(conn: &Connection) -> Result<(), AppError> {
+    let Some(path) = book_file(conn) else {
+        return Ok(());
+    };
+    let recorded = db::lock(registry()).get(&path).cloned();
+    let Some(recorded) = recorded else {
+        return Ok(());
+    };
+    let current = FileIdentity::read(Path::new(&path));
+    match compare(&recorded, current.as_ref()) {
+        FileChange::Unchanged | FileChange::Modified => {
+            if let Some(now) = current {
+                db::lock(staged_watches()).insert(path, now);
+            }
+            Ok(())
+        }
+        FileChange::Replaced | FileChange::Missing => keep_write_if_replaced(conn),
+    }
 }
 
 /// Start watching the file `conn` has open, replacing any earlier record for
@@ -97,8 +191,11 @@ fn book_file(conn: &Connection) -> Option<String> {
 /// reload) — never on a connection that may already be stale.
 pub(crate) fn watch(conn: &Connection) {
     let Some(path) = book_file(conn) else { return };
+    let identity = db::lock(staged_watches())
+        .remove(&path)
+        .or_else(|| FileIdentity::read(Path::new(&path)));
     let mut watched = db::lock(registry());
-    match FileIdentity::read(Path::new(&path)) {
+    match identity {
         Some(identity) => {
             watched.insert(path, identity);
         }
@@ -503,5 +600,58 @@ mod tests {
         let conn = db::open_placeholder().unwrap();
         watch(&conn);
         assert!(ensure_unchanged(&conn).is_ok());
+    }
+
+    #[test]
+    fn verify_opened_and_stage_watch_reject_rename_over_between_open_and_watch() {
+        let (dir, path) = tmp_book("open-race");
+        drop(open(&path));
+
+        // Capture pre-open identity, open the file, then replace the file on disk
+        // before verification.
+        let before = FileIdentity::read(&path);
+        let conn = open(&path);
+        let incoming = dir.join("incoming.spendo");
+        drop(open(&incoming));
+        std::fs::rename(&incoming, &path).unwrap();
+
+        let err = verify_opened(&conn, before.as_ref(), false).unwrap_err();
+        assert_eq!(err.kind(), "bookChanged");
+        let err = verify_opened(&conn, before.as_ref(), true).unwrap_err();
+        assert_eq!(err.kind(), "bookChanged");
+        drop(conn);
+
+        // Now verify passes, then a rename-over happens before stage_verified_watch.
+        let before = FileIdentity::read(&path);
+        let conn = open(&path);
+        let verified = verify_opened(&conn, before.as_ref(), true).unwrap();
+        assert!(verified.is_some());
+
+        let incoming2 = dir.join("incoming2.spendo");
+        drop(open(&incoming2));
+        std::fs::rename(&incoming2, &path).unwrap();
+
+        let err = stage_verified_watch(&conn, verified.as_ref()).unwrap_err();
+        assert_eq!(err.kind(), "bookChanged");
+        drop(conn);
+
+        // When stage_verified_watch succeeds and a rename-over happens right before
+        // `watch(&conn)` runs, `watch` records the staged (pre-rename) identity so
+        // the very next `ensure_unchanged` catches the replacement instead of
+        // watching the new file's inode.
+        let before = FileIdentity::read(&path);
+        let conn = open(&path);
+        let verified = verify_opened(&conn, before.as_ref(), true).unwrap();
+        stage_verified_watch(&conn, verified.as_ref()).unwrap();
+
+        let incoming3 = dir.join("incoming3.spendo");
+        drop(open(&incoming3));
+        std::fs::rename(&incoming3, &path).unwrap();
+
+        watch(&conn);
+        assert_eq!(ensure_unchanged(&conn).unwrap_err().kind(), "bookChanged");
+
+        drop(conn);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

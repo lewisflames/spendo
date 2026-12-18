@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -148,14 +149,16 @@ pub(crate) fn find_conflicts(book: &Path) -> Vec<SyncConflictCopy> {
 }
 
 /// Resolve a conflict copy by file name next to `book`, refusing anything
-/// else (other folders, other books' copies, the book itself).
+/// else (other folders, other books' copies, symlinks, directories, the book
+/// itself).
 fn resolve_conflict(book: &Path, file_name: &str) -> Result<SyncConflictCopy, AppError> {
     let not_found = || AppError::NotFound("That conflicting copy is gone".to_string());
     if file_name.contains(['/', '\\']) {
         return Err(not_found());
     }
     let copy = parse_conflict_name(book, file_name).ok_or_else(not_found)?;
-    if !Path::new(&copy.path).is_file() {
+    let meta = std::fs::symlink_metadata(&copy.path).map_err(|_| not_found())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
         return Err(not_found());
     }
     Ok(copy)
@@ -440,6 +443,9 @@ pub async fn review_sync_conflict(
     state: State<'_, AppState>,
     file_name: String,
 ) -> Result<SyncConflictReview, AppError> {
+    // Capture generation before reading the copy so a book switch during
+    // `run_io` aborts instead of diffing one book's copy against another book.
+    let expected_gen = state.book_generation.load(Ordering::SeqCst);
     let Some(book) = active_path(&state) else {
         return Err(AppError::Validation("No book open".to_string()));
     };
@@ -449,8 +455,13 @@ pub async fn review_sync_conflict(
         Ok((copy, theirs))
     })
     .await?;
-    let mine = db::run_blocking(state.db.clone(), read_snapshot).await?;
-    Ok(compare(copy, &mine, &theirs))
+    let generation = state.book_generation.clone();
+    let mine = db::run_blocking(state.db.clone(), move |conn| {
+        db::ensure_same_book(&generation, expected_gen)?;
+        read_snapshot(conn)
+    })
+    .await?;
+    db::run_io(move || Ok(compare(copy, &mine, &theirs))).await
 }
 
 #[cfg(test)]
@@ -704,5 +715,24 @@ mod tests {
 
         crate::migrations::migrate(&old, None).unwrap();
         assert_eq!(read_snapshot(&old).unwrap(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_conflict_rejects_symlinks_like_find_conflicts() {
+        let dir = tmp_dir("symlink");
+        let book = dir.join("home.spendo");
+        std::fs::write(&book, b"").unwrap();
+        let target = dir.join("outside.spendo");
+        std::fs::write(&target, b"").unwrap();
+        let link_name = "home.sync-conflict-20261125-143022-ABCDEF7.spendo";
+        std::os::unix::fs::symlink(&target, dir.join(link_name)).unwrap();
+
+        assert!(find_conflicts(&book).is_empty());
+        assert_eq!(
+            resolve_conflict(&book, link_name).unwrap_err().kind(),
+            "notFound"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

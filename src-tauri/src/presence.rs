@@ -15,8 +15,9 @@
 //! Presence never fails an open: marker I/O errors are logged.
 
 use chrono::{DateTime, Utc};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::db;
@@ -27,6 +28,11 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2 * 60);
 /// A heartbeat older than this no longer holds the book: several missed
 /// heartbeats, plus room for the sync tool's delay.
 const STALE_AFTER: chrono::TimeDelta = chrono::TimeDelta::minutes(10);
+
+/// Maximum size of a presence marker JSON file we will read from disk. Real
+/// markers are ~200 bytes; capping reads prevents a huge or corrupt file in a
+/// synced folder from allocating unbounded memory.
+const MAX_MARKER_BYTES: u64 = 16 * 1024;
 
 /// One device's marker file, as written to the presence folder.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -134,7 +140,14 @@ pub enum Claim {
 
 pub struct Presence {
     device: Device,
+    /// Serializes marker disk operations (`adopt`, `release`, `set_enabled`,
+    /// `needs_reopen`, `heartbeat`) so concurrent transitions never interleave
+    /// marker writes and removals, while keeping `state` free of disk I/O.
+    /// Lock ordering: always acquire `io` before `state`.
+    io: Mutex<()>,
     /// The active book and how we hold it; `None` while book-less.
+    /// Never held across filesystem I/O, so [`Self::holder`] never blocks an
+    /// async worker on disk activity.
     state: Mutex<Option<(PathBuf, Access)>>,
 }
 
@@ -142,6 +155,7 @@ impl Presence {
     pub fn new(device: Device) -> Presence {
         Presence {
             device,
+            io: Mutex::new(()),
             state: Mutex::new(None),
         }
     }
@@ -174,18 +188,26 @@ impl Presence {
     /// writes our marker when holding, and removes the one we left for the
     /// previous book when that claim ended.
     pub fn adopt(&self, book: Option<&Path>, access: Access) {
-        let mut state = db::lock(&self.state);
-        if let Some((previous, Access::Holding { .. })) = &*state {
+        let io = db::lock(&self.io);
+        self.adopt_locked(&io, book, access);
+    }
+
+    fn adopt_locked(&self, _io: &MutexGuard<'_, ()>, book: Option<&Path>, access: Access) {
+        let previous_held = match &*db::lock(&self.state) {
+            Some((previous, Access::Holding { .. })) => Some(previous.clone()),
+            _ => None,
+        };
+        if let Some(previous) = previous_held {
             let still_held =
                 book == Some(previous.as_path()) && matches!(access, Access::Holding { .. });
             if !still_held {
-                remove_marker(previous, &self.device.id);
+                remove_marker(&previous, &self.device.id);
             }
         }
         if let (Some(book), Access::Holding { since }) = (book, &access) {
             self.write(book, *since);
         }
-        *state = book.map(|b| (b.to_path_buf(), access));
+        *db::lock(&self.state) = book.map(|b| (b.to_path_buf(), access));
     }
 
     /// Drop our claim on the active book (quit). Its marker is removed.
@@ -194,23 +216,29 @@ impl Presence {
     }
 
     /// The book setting changed on this device: start or stop holding the
-    /// active (writable) book.
+    /// active (writable) book. Serialized with `adopt`/`release` via `self.io`
+    /// so a concurrent book switch or close can never be clobbered by a stale
+    /// path read before the transition.
     pub fn set_enabled(&self, enabled: bool) {
+        let io = db::lock(&self.io);
         let current = db::lock(&self.state).clone();
         let Some((book, access)) = current else {
             return;
         };
         match (enabled, access) {
-            (false, Access::Holding { .. }) => self.adopt(Some(&book), Access::Untracked),
+            (false, Access::Holding { .. }) => {
+                self.adopt_locked(&io, Some(&book), Access::Untracked);
+            }
             (true, Access::Untracked) => {
-                self.adopt(Some(&book), Access::Holding { since: Utc::now() })
+                self.adopt_locked(&io, Some(&book), Access::Holding { since: Utc::now() });
             }
             _ => {}
         }
     }
 
     /// The other device holding the active book, if it opened read-only
-    /// because of one.
+    /// because of one. Touches only the in-memory `state` mutex (never `io`
+    /// or disk), so it is safe to call from an async command.
     pub fn holder(&self) -> Option<BookHolder> {
         match &*db::lock(&self.state) {
             Some((_, Access::Elsewhere(marker))) => Some(BookHolder {
@@ -226,37 +254,42 @@ impl Presence {
     /// it over from us, or the one holding it let go (closed it, or its
     /// marker went stale). A new holder elsewhere only updates the banner.
     pub fn needs_reopen(&self) -> bool {
-        let mut state = db::lock(&self.state);
-        let Some((book, access)) = &mut *state else {
+        let _io = db::lock(&self.io);
+        let Some((book, access)) = db::lock(&self.state).clone() else {
             return false;
         };
+        if matches!(access, Access::Untracked) {
+            return false;
+        }
         let now = Utc::now();
-        let markers = read_markers(&presence_dir(book));
+        let markers = read_markers(&presence_dir(&book));
         match access {
             Access::Untracked => false,
             Access::Holding { since } => {
-                if holder_elsewhere(&markers, &self.device.id, Some(*since), now).is_some() {
+                if holder_elsewhere(&markers, &self.device.id, Some(since), now).is_some() {
                     return true;
                 }
-                write_marker(book, &self.marker(*since, now));
+                write_marker(&book, &self.marker(since, now));
                 false
             }
-            Access::Elsewhere(current) => {
-                match holder_elsewhere(&markers, &self.device.id, None, now) {
-                    None => true,
-                    Some(marker) => {
-                        *current = marker;
-                        false
-                    }
+            Access::Elsewhere(_) => match holder_elsewhere(&markers, &self.device.id, None, now) {
+                None => true,
+                Some(marker) => {
+                    *db::lock(&self.state) = Some((book, Access::Elsewhere(marker)));
+                    false
                 }
-            }
+            },
         }
     }
 
     fn heartbeat(&self) {
-        let state = db::lock(&self.state);
-        if let Some((book, Access::Holding { since })) = &*state {
-            write_marker(book, &self.marker(*since, Utc::now()));
+        let _io = db::lock(&self.io);
+        let held = match &*db::lock(&self.state) {
+            Some((book, Access::Holding { since })) => Some((book.clone(), *since)),
+            _ => None,
+        };
+        if let Some((book, since)) = held {
+            write_marker(&book, &self.marker(since, Utc::now()));
         }
     }
 
@@ -295,18 +328,32 @@ fn marker_path(book: &Path, device_id: &str) -> PathBuf {
     presence_dir(book).join(format!("{device_id}.json"))
 }
 
-/// Every readable marker in `dir`; a missing folder, unreadable or invalid
-/// files (half-synced, another tool's) are skipped.
+/// Read one marker file, capping the read at [`MAX_MARKER_BYTES`] so an
+/// oversized file cannot allocate unbounded memory.
+fn read_marker_file(path: &Path) -> Option<Marker> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(MAX_MARKER_BYTES + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > MAX_MARKER_BYTES {
+        log::warn!("ignoring oversized presence marker");
+        return None;
+    }
+    serde_json::from_slice::<Marker>(&buf).ok()
+}
+
+/// Every readable marker in `dir`; a missing folder, non-regular entries
+/// (symlinks, directories), oversized or invalid files (half-synced, another
+/// tool's) are skipped.
 fn read_markers(dir: &Path) -> Vec<Marker> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     entries
         .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_file()))
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .filter_map(|path| std::fs::read_to_string(path).ok())
-        .filter_map(|raw| serde_json::from_str::<Marker>(&raw).ok())
+        .filter_map(|path| read_marker_file(&path))
         .collect()
 }
 
@@ -540,5 +587,113 @@ mod tests {
         assert!(valid_id(&first.id));
         assert_eq!(Device::load(&dir).id, first.id);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn oversized_markers_are_ignored() {
+        let book = tmp_book("cap");
+        let dir = presence_dir(&book);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = Utc::now();
+
+        // A valid marker padded beyond MAX_MARKER_BYTES with JSON whitespace
+        // must be rejected without parsing.
+        let big = marker("bbbb", now, now);
+        let mut padded = serde_json::to_string(&big).unwrap();
+        padded.push_str(&" ".repeat((MAX_MARKER_BYTES as usize) + 64));
+        std::fs::write(dir.join("bbbb.json"), padded).unwrap();
+
+        let small = marker("cccc", now - minutes(1), now);
+        std::fs::write(
+            dir.join("cccc.json"),
+            serde_json::to_string(&small).unwrap(),
+        )
+        .unwrap();
+
+        let markers = read_markers(&dir);
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].device_id, "cccc");
+        cleanup(&book);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_markers_are_ignored() {
+        let book = tmp_book("symlink");
+        let dir = presence_dir(&book);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = Utc::now();
+        let real = book.parent().unwrap().join("outside.json");
+        std::fs::write(
+            &real,
+            serde_json::to_string(&marker("bbbb", now, now)).unwrap(),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&real, dir.join("bbbb.json")).unwrap();
+
+        assert!(read_markers(&dir).is_empty());
+        cleanup(&book);
+    }
+
+    #[test]
+    fn holder_does_not_block_on_io_lock() {
+        let book = tmp_book("holder-lockfree");
+        let me = device("aaaa", "laptop");
+        let other = marker("bbbb", Utc::now(), Utc::now());
+        me.adopt(Some(&book), Access::Elsewhere(other));
+
+        // Simulate slow marker disk I/O holding `self.io`; `holder()` must read
+        // purely from `self.state` without deadlocking on `self.io`.
+        let _io = db::lock(&me.io);
+        assert_eq!(me.holder().unwrap().device_name, "bbbb-host");
+        drop(_io);
+        cleanup(&book);
+    }
+
+    #[test]
+    fn set_enabled_does_not_resurrect_closed_or_switched_book() {
+        let first = tmp_book("race-first");
+        let second = tmp_book("race-second");
+        let me = Arc::new(device("aaaa", "laptop"));
+        me.adopt(Some(&first), Access::Untracked);
+
+        // Hold `io` to model an in-flight transition (close), start `set_enabled(true)`
+        // on another thread, complete the close, and release `io`. `set_enabled`
+        // must observe the closed state and must not write a marker for `first`.
+        let io = db::lock(&me.io);
+        let me_bg = me.clone();
+        let handle = std::thread::spawn(move || {
+            me_bg.set_enabled(true);
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        me.adopt_locked(&io, None, Access::Untracked);
+        drop(io);
+        handle.join().unwrap();
+
+        assert!(db::lock(&me.state).is_none());
+        assert!(!marker_path(&first, "aaaa").exists());
+
+        // Same check for a switch from `first` (untracked) to `second` (holding):
+        // a racing `set_enabled(false)` must operate on `second`, never `first`.
+        me.adopt(Some(&first), Access::Untracked);
+        let io = db::lock(&me.io);
+        let me_bg = me.clone();
+        let handle = std::thread::spawn(move || {
+            me_bg.set_enabled(false);
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        me.adopt_locked(&io, Some(&second), Access::Holding { since: Utc::now() });
+        drop(io);
+        handle.join().unwrap();
+
+        assert!(matches!(
+            &*db::lock(&me.state),
+            Some((p, Access::Untracked)) if p == &second
+        ));
+        assert!(!marker_path(&first, "aaaa").exists());
+        assert!(!marker_path(&second, "aaaa").exists());
+
+        cleanup(&first);
+        cleanup(&second);
     }
 }

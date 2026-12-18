@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::State;
 
 use crate::db::{self, AppError, AppState, Database};
@@ -130,11 +130,15 @@ fn backup_dir(app_data_dir: &Path, book: &Path) -> PathBuf {
     app_data_dir.join("backups").join(name)
 }
 
+/// Raw book path from `conn` (`None` for the in-memory placeholder), without
+/// touching the filesystem (safe to call under `db.conn`).
+fn book_path_for_conn(conn: &Connection) -> Option<PathBuf> {
+    conn.path().filter(|p| !p.is_empty()).map(PathBuf::from)
+}
+
 /// Folder for the book behind `conn`, or `None` for the in-memory placeholder.
 fn dir_for_conn(app_data_dir: &Path, conn: &Connection) -> Option<PathBuf> {
-    conn.path()
-        .filter(|p| !p.is_empty())
-        .map(|p| backup_dir(app_data_dir, Path::new(p)))
+    book_path_for_conn(conn).map(|p| backup_dir(app_data_dir, &p))
 }
 
 fn file_name_for(created: DateTime<Utc>, reason: BackupReason) -> String {
@@ -178,9 +182,12 @@ fn list_entries(dir: &Path) -> Result<Vec<BackupEntry>, AppError> {
         let Some((created_at, reason)) = parse_file_name(&file_name) else {
             continue;
         };
-        let meta = item
-            .metadata()
-            .map_err(|e| AppError::Io(format!("We couldn't read a backup: {e}")))?;
+        let meta = match item.metadata() {
+            Ok(meta) => meta,
+            // Removed while listing (retention running): nothing to list.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(AppError::Io(format!("We couldn't read a backup: {e}"))),
+        };
         if !meta.is_file() {
             continue;
         }
@@ -236,11 +243,17 @@ pub(crate) fn attachment_bytes(conn: &Connection) -> Result<u64, AppError> {
     Ok(u64::try_from(total).unwrap_or(0) + statements)
 }
 
+fn prune_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 /// Drop daily and safety snapshots beyond their retention; manual ones stay
 /// until the user deletes them. `protect` is never removed (the file a restore
 /// is about to read). Removal failures only log: retention is housekeeping and
 /// must never fail the snapshot that triggered it.
 fn prune(dir: &Path, protect: Option<&str>) -> Result<(), AppError> {
+    let _guard = db::lock(prune_lock());
     let entries = list_entries(dir)?;
     let mut daily = 0;
     let mut safety = 0;
@@ -261,6 +274,7 @@ fn prune(dir: &Path, protect: Option<&str>) -> Result<(), AppError> {
         if *count > keep && protect != Some(entry.file_name.as_str()) {
             match std::fs::remove_file(dir.join(&entry.file_name)) {
                 Ok(()) => log::info!("pruned backup {}", entry.file_name),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => log::warn!("could not prune backup {}: {e}", entry.file_name),
             }
         }
@@ -268,16 +282,36 @@ fn prune(dir: &Path, protect: Option<&str>) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Copy the live book into `dir`. `VACUUM INTO` writes a `.partial` file that
-/// is renamed into place, so a crash mid-copy never leaves a listed snapshot
-/// that can't be restored. Runs with the DB lock held, like Save As: the copy
-/// has to come from the live connection.
-fn snapshot_into(
-    conn: &Connection,
-    dir: &Path,
+fn prune_best_effort(dir: &Path, protect: Option<&str>) {
+    if let Err(e) = prune(dir, protect) {
+        log::warn!("backup pruning failed: {e}");
+    }
+}
+
+/// Run retention pruning off the caller's thread (and off `db.conn`) when a
+/// Tokio runtime is active; synchronous unit tests prune inline so temp dirs
+/// clean up deterministically.
+fn schedule_prune(dir: PathBuf, protect: Option<String>) {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn_blocking(move || prune_best_effort(&dir, protect.as_deref()));
+    } else {
+        prune_best_effort(&dir, protect.as_deref());
+    }
+}
+
+/// Prepared destination paths for a `VACUUM INTO` snapshot, created outside
+/// `db.conn` so directory creation and stale `.partial` cleanup never hold the
+/// DB lock.
+struct PreparedSnapshot {
+    dir: PathBuf,
+    created_at: DateTime<Utc>,
+    file_name: String,
+    target: PathBuf,
+    partial: PathBuf,
     reason: BackupReason,
-    protect: Option<&str>,
-) -> Result<BackupEntry, AppError> {
+}
+
+fn prepare_snapshot_paths(dir: &Path, reason: BackupReason) -> Result<PreparedSnapshot, AppError> {
     std::fs::create_dir_all(dir)
         .map_err(|e| AppError::Io(format!("We couldn't create the backups folder: {e}")))?;
     let created_at = Utc::now();
@@ -285,56 +319,116 @@ fn snapshot_into(
     let target = dir.join(&file_name);
     let partial = dir.join(format!(".{file_name}.partial"));
     std::fs::remove_file(&partial).ok();
+    Ok(PreparedSnapshot {
+        dir: dir.to_path_buf(),
+        created_at,
+        file_name,
+        target,
+        partial,
+        reason,
+    })
+}
+
+/// The one step of a snapshot that must hold `db.conn`: copying the live
+/// database into a hidden `.partial` file via `VACUUM INTO`.
+fn vacuum_into_partial(conn: &Connection, partial: &Path) -> Result<(), AppError> {
     let escaped = partial.to_string_lossy().replace('\'', "''");
-    conn.execute_batch(&format!("VACUUM INTO '{escaped}';"))
-        .map_err(|e| AppError::Io(format!("We couldn't back up the book: {e}")))?;
-    std::fs::rename(&partial, &target).map_err(|e| {
-        std::fs::remove_file(&partial).ok();
+    if let Err(e) = conn.execute_batch(&format!("VACUUM INTO '{escaped}';")) {
+        std::fs::remove_file(partial).ok();
+        return Err(AppError::Io(format!("We couldn't back up the book: {e}")));
+    }
+    Ok(())
+}
+
+/// Atomically publish a completed `.partial` snapshot without pruning yet.
+fn publish_snapshot(prep: &PreparedSnapshot) -> Result<u64, AppError> {
+    std::fs::rename(&prep.partial, &prep.target).map_err(|e| {
+        std::fs::remove_file(&prep.partial).ok();
         AppError::Io(format!("We couldn't save the backup: {e}"))
     })?;
-    let byte_size = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
-    log::info!("saved backup {}", target.display());
-    prune(dir, protect)?;
+    let byte_size = std::fs::metadata(&prep.target)
+        .map(|m| m.len())
+        .unwrap_or(0);
+    log::info!("saved backup {}", prep.target.display());
+    Ok(byte_size)
+}
+
+/// Publish a completed `.partial` snapshot and run retention pruning (runs
+/// outside `db.conn`).
+fn finalize_snapshot(
+    prep: PreparedSnapshot,
+    protect: Option<&str>,
+) -> Result<BackupEntry, AppError> {
+    let byte_size = publish_snapshot(&prep)?;
+    prune(&prep.dir, protect)?;
     Ok(BackupEntry {
-        file_name,
-        created_at,
-        reason,
+        file_name: prep.file_name,
+        created_at: prep.created_at,
+        reason: prep.reason,
         byte_size,
     })
 }
 
-/// Safety snapshot before a bulk change. A no-op while book-less; a failure
-/// aborts the caller so nothing is changed without a way back. A read-only
-/// book is refused first: the change itself could never be written.
-pub(crate) fn before_change(
+/// Copy the live book into `dir` in one synchronous step (used by tests).
+#[cfg(test)]
+fn snapshot_into(
     conn: &Connection,
-    app_data_dir: &Path,
-    reason: BackupReason,
-) -> Result<(), AppError> {
-    before_change_protecting(conn, app_data_dir, reason, None)
-}
-
-fn before_change_protecting(
-    conn: &Connection,
-    app_data_dir: &Path,
+    dir: &Path,
     reason: BackupReason,
     protect: Option<&str>,
+) -> Result<BackupEntry, AppError> {
+    let prep = prepare_snapshot_paths(dir, reason)?;
+    vacuum_into_partial(conn, &prep.partial)?;
+    finalize_snapshot(prep, protect)
+}
+
+/// Write and atomically publish a safety snapshot into `dir`, without running
+/// retention pruning yet (callers prune asynchronously or in `run_io` once
+/// `db.conn` is released).
+fn safety_snapshot_in_dir(
+    conn: &Connection,
+    dir: &Path,
+    reason: BackupReason,
 ) -> Result<(), AppError> {
     db::ensure_writable(conn)?;
-    let Some(dir) = dir_for_conn(app_data_dir, conn) else {
-        return Ok(());
-    };
-    snapshot_into(conn, &dir, reason, protect).map_err(|e| {
+    let prep = prepare_snapshot_paths(dir, reason).map_err(|e| {
         log::error!("{} backup failed, change refused: {e}", reason.token());
         AppError::Io(format!(
             "We couldn't take a safety backup, so nothing was changed. {e}"
         ))
     })?;
+    vacuum_into_partial(conn, &prep.partial)
+        .and_then(|()| publish_snapshot(&prep).map(|_| ()))
+        .map_err(|e| {
+            log::error!("{} backup failed, change refused: {e}", reason.token());
+            AppError::Io(format!(
+                "We couldn't take a safety backup, so nothing was changed. {e}"
+            ))
+        })
+}
+
+/// Safety snapshot before a bulk change. A no-op while book-less; a failure
+/// aborts the caller so nothing is changed without a way back. A read-only
+/// book is refused first: the change itself could never be written.
+/// Retention pruning is scheduled off `db.conn` so directory walks don't hold
+/// the global connection lock.
+pub(crate) fn before_change(
+    conn: &Connection,
+    app_data_dir: &Path,
+    reason: BackupReason,
+) -> Result<(), AppError> {
+    db::ensure_writable(conn)?;
+    let Some(dir) = dir_for_conn(app_data_dir, conn) else {
+        return Ok(());
+    };
+    safety_snapshot_in_dir(conn, &dir, reason)?;
+    schedule_prune(dir, None);
     Ok(())
 }
 
 /// Take today's daily snapshot unless the book has one already, the setting
-/// is off, or the book holds no transactions yet.
+/// is off, or the book holds no transactions yet (sync helper for tests).
+#[cfg(test)]
 fn daily_snapshot_inner(
     conn: &Connection,
     app_data_dir: &Path,
@@ -363,12 +457,67 @@ fn daily_snapshot_inner(
 }
 
 fn run_daily_check(db: &Database, app_data_dir: &Path) {
-    let result = db::with_conn(db, "backups::daily_check", |conn| {
-        daily_snapshot_inner(conn, app_data_dir)
-    });
-    if let Err(e) = result {
+    if let Err(e) = run_daily_check_inner(db, app_data_dir) {
         log::error!("daily backup failed: {e}");
     }
+}
+
+/// Run the daily check with filesystem walks (`canonicalize`, `list_entries`,
+/// `create_dir_all`, `rename`, `prune`) outside `db.conn`: the connection lock
+/// is held only for the eligibility check and `VACUUM INTO`.
+fn run_daily_check_inner(
+    db: &Database,
+    app_data_dir: &Path,
+) -> Result<Option<BackupEntry>, AppError> {
+    let book_path = db::with_conn(db, "backups::daily_check", |conn| {
+        let Some(book_path) = book_path_for_conn(conn) else {
+            return Ok(None);
+        };
+        if !crate::settings::auto_backup_enabled(conn)? {
+            return Ok(None);
+        }
+        let has_transactions: bool =
+            conn.query_row("SELECT EXISTS (SELECT 1 FROM transactions)", [], |r| {
+                r.get(0)
+            })?;
+        if !has_transactions {
+            return Ok(None);
+        }
+        Ok(Some(book_path))
+    })?;
+    let Some(book_path) = book_path else {
+        return Ok(None);
+    };
+
+    let dir = backup_dir(app_data_dir, &book_path);
+    let today = Local::now().date_naive();
+    let taken_today = list_entries(&dir)?.iter().any(|e| {
+        e.reason == BackupReason::Daily && e.created_at.with_timezone(&Local).date_naive() == today
+    });
+    if taken_today {
+        return Ok(None);
+    }
+
+    let prep = prepare_snapshot_paths(&dir, BackupReason::Daily)?;
+    let partial = prep.partial.clone();
+    let expected_path = book_path;
+    let wrote = db::with_conn(db, "backups::daily_snapshot", |conn| {
+        // Re-check that the same book is still open and auto-backup is still on
+        // before writing into its backup folder.
+        if book_path_for_conn(conn).as_ref() != Some(&expected_path) {
+            return Ok(false);
+        }
+        if !crate::settings::auto_backup_enabled(conn)? {
+            return Ok(false);
+        }
+        vacuum_into_partial(conn, &partial)?;
+        Ok(true)
+    })?;
+    if !wrote {
+        std::fs::remove_file(&prep.partial).ok();
+        return Ok(None);
+    }
+    finalize_snapshot(prep, None).map(Some)
 }
 
 /// Daily check for a book that was just opened, off the command's thread.
@@ -389,6 +538,7 @@ pub(crate) fn start_daily_thread(db: Arc<Database>, app_data_dir: PathBuf) {
     });
 }
 
+#[cfg(test)]
 fn require_dir(app_data_dir: &Path, conn: &Connection) -> Result<PathBuf, AppError> {
     dir_for_conn(app_data_dir, conn).ok_or_else(|| AppError::Validation("No book open".to_string()))
 }
@@ -452,27 +602,42 @@ fn open_restore_source(
     Ok((conn, Some(staged)))
 }
 
-/// Replace the live book's content with a snapshot. A `beforeRestore`
-/// snapshot of the current state comes first, so a restore can be undone by
-/// restoring that one. The SQLite backup API copies every page in one step
-/// inside the destination's write transaction, so a failed restore leaves the
-/// book as it was. Snapshots of an older schema are migrated on a staged
-/// copy first.
-fn restore_backup_inner(
-    conn: &mut Connection,
-    app_data_dir: &Path,
-    file_name: &str,
-) -> Result<crate::home::DataSummary, AppError> {
-    let dir = require_dir(app_data_dir, conn)?;
-    let source_path = resolve_backup(&dir, file_name)?;
+/// Validated and (when older) migrated restore source, prepared outside
+/// `db.conn` before taking a `beforeRestore` safety snapshot.
+struct PreparedRestore {
+    source: Connection,
+    staged: Option<StagedSource>,
+    source_path: PathBuf,
+}
+
+fn prepare_restore(dir: &Path, file_name: &str) -> Result<PreparedRestore, AppError> {
+    let source_path = resolve_backup(dir, file_name)?;
     crate::books::validate_spendo_db(&source_path)?;
-    before_change_protecting(
-        conn,
-        app_data_dir,
-        BackupReason::BeforeRestore,
-        Some(file_name),
-    )?;
-    let (source, staged) = open_restore_source(&dir, &source_path)?;
+    let (source, staged) = open_restore_source(dir, &source_path)?;
+    Ok(PreparedRestore {
+        source,
+        staged,
+        source_path,
+    })
+}
+
+/// Apply an already-validated and migrated restore source into the live book:
+/// takes the `beforeRestore` safety snapshot first (unpruned; caller prunes
+/// outside `db.conn`), copies pages via the SQLite backup API, heals journal
+/// mode / stamp / roots, and returns the summary alongside any `StagedSource`
+/// for cleanup outside `db.conn` (after `source` is closed).
+fn apply_restore(
+    conn: &mut Connection,
+    dir: &Path,
+    prepared: PreparedRestore,
+) -> Result<(crate::home::DataSummary, Option<StagedSource>), AppError> {
+    db::ensure_writable(conn)?;
+    safety_snapshot_in_dir(conn, dir, BackupReason::BeforeRestore)?;
+    let PreparedRestore {
+        source,
+        staged,
+        source_path,
+    } = prepared;
     {
         let backup = Backup::new(&source, conn)?;
         match backup.step(-1)? {
@@ -484,9 +649,8 @@ fn restore_backup_inner(
             }
         }
     }
-    // Close the source before its staging copy is removed.
+    // Close the source connection before `staged` is dropped and unlinked.
     drop(source);
-    drop(staged);
     conn.flush_prepared_statement_cache();
     // Heal the restored content the same way an open does. The page copy
     // brings the snapshot's journal mode along, and snapshots of books from
@@ -495,24 +659,42 @@ fn restore_backup_inner(
     db::stamp_app_id(conn);
     crate::init::ensure_default_roots(conn)?;
     log::info!("restored backup {}", source_path.display());
-    get_summary(conn)
+    Ok((get_summary(conn)?, staged))
+}
+
+/// Replace the live book's content with a snapshot (sync helper for tests).
+/// Validates and stages/migrates the snapshot *before* taking the
+/// `beforeRestore` safety snapshot, so an unreadable or newer-version snapshot
+/// never creates a spurious backup or prunes valid safety snapshots.
+#[cfg(test)]
+fn restore_backup_inner(
+    conn: &mut Connection,
+    app_data_dir: &Path,
+    file_name: &str,
+) -> Result<crate::home::DataSummary, AppError> {
+    db::ensure_writable(conn)?;
+    let dir = require_dir(app_data_dir, conn)?;
+    let prepared = prepare_restore(&dir, file_name)?;
+    let (summary, staged) = apply_restore(conn, &dir, prepared)?;
+    drop(staged);
+    prune_best_effort(&dir, Some(file_name));
+    Ok(summary)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn fetch_backups(state: State<'_, AppState>) -> Result<BackupList, AppError> {
-    // Folder and attachment bytes come from the same locked connection, so a
+    // Book path and attachment bytes come from the same locked connection, so a
     // racing swap can't pair one book's snapshots with another's attachments.
-    // The folder walk then runs outside the lock.
-    let app_data_dir = state.app_data_dir.clone();
-    let (dir, attachment_bytes) = db::run_blocking(state.db.clone(), move |conn| {
-        let Some(dir) = dir_for_conn(&app_data_dir, conn) else {
+    // Path canonicalization and the folder walk then run outside the lock.
+    let (book_path, attachment_bytes) = db::run_blocking(state.db.clone(), move |conn| {
+        let Some(book_path) = book_path_for_conn(conn) else {
             return Ok((None, 0));
         };
-        Ok((Some(dir), attachment_bytes(conn)?))
+        Ok((Some(book_path), attachment_bytes(conn)?))
     })
     .await?;
-    let Some(dir) = dir else {
+    let Some(book_path) = book_path else {
         return Ok(BackupList {
             folder: None,
             backups: Vec::new(),
@@ -520,9 +702,13 @@ pub async fn fetch_backups(state: State<'_, AppState>) -> Result<BackupList, App
             attachment_bytes: 0,
         });
     };
-    let folder = dir.to_string_lossy().to_string();
-    let (backups, total_bytes) =
-        db::run_io(move || Ok((list_entries(&dir)?, folder_bytes(&dir)?))).await?;
+    let app_data_dir = state.app_data_dir.clone();
+    let (folder, backups, total_bytes) = db::run_io(move || {
+        let dir = backup_dir(&app_data_dir, &book_path);
+        let folder = dir.to_string_lossy().to_string();
+        Ok((folder, list_entries(&dir)?, folder_bytes(&dir)?))
+    })
+    .await?;
     Ok(BackupList {
         folder: Some(folder),
         backups,
@@ -534,22 +720,42 @@ pub async fn fetch_backups(state: State<'_, AppState>) -> Result<BackupList, App
 #[tauri::command]
 #[specta::specta]
 pub async fn create_backup(state: State<'_, AppState>) -> Result<BackupEntry, AppError> {
-    let app_data_dir = state.app_data_dir.clone();
-    db::run_blocking(state.db.clone(), move |conn| {
-        let dir = require_dir(&app_data_dir, conn)?;
-        snapshot_into(conn, &dir, BackupReason::Manual, None)
+    let generation = state.book_generation.clone();
+    let (book_path, expected_gen) = db::run_blocking(state.db.clone(), move |conn| {
+        let book_path = book_path_for_conn(conn)
+            .ok_or_else(|| AppError::Validation("No book open".to_string()))?;
+        Ok((book_path, generation.load(Ordering::SeqCst)))
     })
-    .await
+    .await?;
+    let app_data_dir = state.app_data_dir.clone();
+    let prep = db::run_io(move || {
+        let dir = backup_dir(&app_data_dir, &book_path);
+        prepare_snapshot_paths(&dir, BackupReason::Manual)
+    })
+    .await?;
+    let partial = prep.partial.clone();
+    let generation = state.book_generation.clone();
+    db::run_blocking(state.db.clone(), move |conn| {
+        db::ensure_same_book(&generation, expected_gen)?;
+        vacuum_into_partial(conn, &partial)
+    })
+    .await?;
+    db::run_io(move || finalize_snapshot(prep, None)).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_backup(state: State<'_, AppState>, file_name: String) -> Result<(), AppError> {
-    let book = db::lock(&state.db_path)
-        .clone()
-        .ok_or_else(|| AppError::Validation("No book open".to_string()))?;
-    let dir = backup_dir(&state.app_data_dir, &book);
+    // Derive the active book from `Connection::path()` (module invariant), then
+    // canonicalize and delete inside `run_io` so neither `db.conn` nor a Tokio
+    // worker ever blocks on filesystem I/O.
+    let book = db::run_blocking(state.db.clone(), |conn| {
+        book_path_for_conn(conn).ok_or_else(|| AppError::Validation("No book open".to_string()))
+    })
+    .await?;
+    let app_data_dir = state.app_data_dir.clone();
     db::run_io(move || {
+        let dir = backup_dir(&app_data_dir, &book);
         let path = resolve_backup(&dir, &file_name)?;
         std::fs::remove_file(path)
             .map_err(|e| AppError::Io(format!("We couldn't delete that backup: {e}")))
@@ -565,19 +771,55 @@ pub async fn restore_backup(
     state: State<'_, AppState>,
     file_name: String,
 ) -> Result<OpenedBook, AppError> {
-    let app_data_dir = state.app_data_dir.clone();
+    let _transition = crate::books::lock_transition().await;
     let generation = state.book_generation.clone();
-    // SAFETY: like Save As, the restore must run against the live connection,
-    // so its file I/O (safety snapshot, page copy) happens under the DB lock.
-    let (summary, book_generation) = db::run_swap_blocking(state.db.clone(), move |conn| {
+    let (book_path, expected_gen) = db::run_blocking(state.db.clone(), move |conn| {
+        db::ensure_writable(conn)?;
+        let book_path = book_path_for_conn(conn)
+            .ok_or_else(|| AppError::Validation("No book open".to_string()))?;
+        Ok((book_path, generation.load(Ordering::SeqCst)))
+    })
+    .await?;
+
+    // Validate, open, and (for older schemas) copy & migrate the snapshot
+    // outside `db.conn` before taking any safety snapshot or mutating the book.
+    let app_data_dir = state.app_data_dir.clone();
+    let prep_name = file_name.clone();
+    let (dir, prepared) = db::run_io(move || {
+        let dir = backup_dir(&app_data_dir, &book_path);
+        let prepared = prepare_restore(&dir, &prep_name)?;
+        Ok((dir, prepared))
+    })
+    .await?;
+
+    // SAFETY: like Save As, the safety snapshot + page copy must run against
+    // the live connection under `run_swap_blocking`. `keep_write_if_replaced`
+    // + `stage_same_file_watch` guard against a mid-restore rename-over so
+    // `with_swap_conn` never calls `watch(&conn)` on a replacement file.
+    let swap_dir = dir.clone();
+    let generation = state.book_generation.clone();
+    let (summary, book_generation, staged) = db::run_swap_blocking(state.db.clone(), move |conn| {
+        db::ensure_same_book(&generation, expected_gen)?;
         // Swaps skip the book-file check; a restore writes in place, so it
         // must not land in a file another device already replaced.
         crate::book_file::ensure_unchanged(conn)?;
-        let summary = restore_backup_inner(conn, &app_data_dir, &file_name)?;
+        let (summary, staged) = apply_restore(conn, &swap_dir, prepared)?;
+        crate::book_file::keep_write_if_replaced(conn)?;
+        crate::book_file::stage_same_file_watch(conn)?;
         let book_generation = generation.fetch_add(1, Ordering::SeqCst) + 1;
-        Ok((summary, book_generation))
+        Ok((summary, book_generation, staged))
     })
     .await?;
+
+    // Drop any staged migration temp file and prune old safety backups off
+    // `db.conn` and off the Tokio async worker thread.
+    let _ = db::run_io(move || {
+        drop(staged);
+        prune_best_effort(&dir, Some(&file_name));
+        Ok(())
+    })
+    .await;
+
     Ok(OpenedBook {
         has_data: true,
         book_generation,
@@ -923,6 +1165,12 @@ mod tests {
         assert_eq!(err.kind(), "validation");
         assert!(err.to_string().contains("newer Spendo"), "{err}");
         assert_eq!(tx_count(&conn), 1);
+        // Validation happens before any safety snapshot is taken, so no
+        // `beforeRestore` snapshot is created on a refused restore.
+        assert!(list_entries(&dir)
+            .unwrap()
+            .iter()
+            .all(|e| e.reason != BackupReason::BeforeRestore));
         std::fs::remove_dir_all(&app).ok();
     }
 
@@ -994,5 +1242,67 @@ mod tests {
         assert_eq!(writes.load(Ordering::SeqCst), 0);
         drop(db);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn mid_restore_rename_over_fails_and_does_not_watch_replacement() {
+        let app = tmp_dir("restore-mid-replace");
+        let book_path = app.join("book.spendo");
+        let conn = book_with_tx(&book_path);
+        crate::book_file::watch(&conn);
+        let dir = dir_for_conn(&app, &conn).unwrap();
+        let snap = snapshot_into(&conn, &dir, BackupReason::Manual, None).unwrap();
+
+        // Remove the transaction in the live book, then prepare restore of the
+        // 1-transaction snapshot outside `db.conn`.
+        conn.execute("DELETE FROM transactions", []).unwrap();
+        crate::book_file::refresh(&conn);
+        let prepared = prepare_restore(&dir, &snap.file_name).unwrap();
+
+        let incoming = app.join("incoming.spendo");
+        {
+            let other = book_with_tx(&incoming);
+            other
+                .execute(
+                    "INSERT INTO transactions (guid, post_date, description) VALUES ('t-remote', '2026-02-01', 'Remote')",
+                    [],
+                )
+                .unwrap();
+        }
+
+        let db = Arc::new(Database::unobserved(conn));
+        let swap_dir = dir.clone();
+        let swap_book = book_path.clone();
+        let swap_incoming = incoming.clone();
+        let err = db::run_swap_blocking(db.clone(), move |conn| {
+            crate::book_file::ensure_unchanged(conn)?;
+            let (_summary, staged) = apply_restore(conn, &swap_dir, prepared)?;
+            // Simulate another device renaming a synced copy over the book
+            // after `apply_restore` wrote into the original inode.
+            std::fs::rename(&swap_incoming, &swap_book).unwrap();
+            crate::book_file::keep_write_if_replaced(conn)?;
+            crate::book_file::stage_same_file_watch(conn)?;
+            drop(staged);
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), "bookChanged");
+        assert!(err.to_string().contains("conflict copy"), "{err}");
+
+        // The restored write landed in a conflict copy next to the book.
+        let copies = crate::sync_conflicts::find_conflicts(&book_path);
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        let copy_conn = db::connect_book_read_only(Path::new(&copies[0].path)).unwrap();
+        assert_eq!(tx_count(&copy_conn), 1);
+        drop(copy_conn);
+
+        // `with_swap_conn` must NOT have called `watch(&conn)` on the new file:
+        // subsequent commands still detect `BookChanged`.
+        let next = db::with_conn(&db, "test::probe", |_| Ok(())).unwrap_err();
+        assert_eq!(next.kind(), "bookChanged");
+
+        drop(db);
+        std::fs::remove_dir_all(&app).ok();
     }
 }

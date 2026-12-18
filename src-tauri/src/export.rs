@@ -1,7 +1,10 @@
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::fs::{File, OpenOptions};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
 use tauri::State;
 
 use crate::db::{run_blocking, run_io, AppError, AppState};
@@ -10,7 +13,7 @@ use crate::portfolio::{realized_gains_inner, RealizedGainRow};
 use crate::settings::{CsvDelimiter, ExportDateFormat};
 use crate::tax::{fetch_tax_summary_inner, TaxSection, TaxSummary};
 use crate::tree;
-use crate::units::Units;
+use crate::units::{Quantity, Units, QUANTITY_UNITS, VALUE_UNITS};
 use crate::utils;
 
 /// One CSV row per split (multi-split layout). Transaction-level fields
@@ -37,8 +40,8 @@ pub struct ExportSplitRow {
     pub full_account_name: String,
     /// Leaf account name.
     pub account_name: String,
-    /// Raw native amount (`value_units`): no FX, no sign flips.
-    pub amount: f64,
+    /// Exact native amount (`value_units`): no FX, no sign flips, no `f64` rounding.
+    pub amount: Units,
     /// Reconcile state ('n'/'c'/'y') or blank.
     pub reconcile_state: Option<String>,
     /// `amount/quantity` for investments, else `1`.
@@ -66,12 +69,19 @@ pub struct ExportAccountRow {
     pub placeholder: bool,
 }
 
-fn price_for(amount: f64, quantity: f64) -> f64 {
-    if quantity.abs() > 1e-12 && amount.is_finite() && quantity.is_finite() {
-        amount / quantity
-    } else {
-        1.0
+fn price_for(amount: Units, quantity: Quantity) -> f64 {
+    let scale_ratio = i128::from(Quantity::SCALE / Units::SCALE);
+    if i128::from(amount.raw()) * scale_ratio == i128::from(quantity.raw()) {
+        return 1.0;
     }
+    let qty = quantity.raw() as f64 / Quantity::SCALE as f64;
+    if qty.abs() > 1e-12 {
+        let amt = amount.to_f64();
+        if amt.is_finite() && qty.is_finite() {
+            return amt / qty;
+        }
+    }
+    1.0
 }
 
 pub(crate) fn fetch_export_transactions_inner(
@@ -86,8 +96,8 @@ pub(crate) fn fetch_export_transactions_inner(
     let sql = format!(
         "SELECT t.guid, substr(t.post_date, 1, 10), t.description, t.num, t.notes,
                 s.guid, s.account_guid, s.memo, s.reconcile_state,
-                {} as amount,
-                {} as quantity,
+                {VALUE_UNITS} as amount,
+                {QUANTITY_UNITS} as quantity,
                 a.name as account_name,
                 c.mnemonic as commodity,
                 p.name as payee
@@ -99,8 +109,6 @@ pub(crate) fn fetch_export_transactions_inner(
          ORDER BY t.post_date DESC, t.guid DESC,
                   ABS(s.value_units) DESC,
                   s.guid ASC",
-        utils::RAW_AMOUNT,
-        utils::QUANTITY_AMOUNT,
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
@@ -115,8 +123,8 @@ pub(crate) fn fetch_export_transactions_inner(
                 row.get::<_, String>(6)?,
                 row.get::<_, Option<String>>(7)?,
                 row.get::<_, Option<String>>(8)?,
-                row.get::<_, f64>(9)?,
-                row.get::<_, f64>(10)?,
+                row.get::<_, Units>(9)?,
+                row.get::<_, Quantity>(10)?,
                 row.get::<_, String>(11)?,
                 row.get::<_, Option<String>>(12)?,
                 row.get::<_, Option<String>>(13)?,
@@ -332,7 +340,7 @@ const ACCOUNTS_EXPORT_HEADERS: [&str; 10] = [
 /// the field stays a `String` checked when formatting.
 #[derive(Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "binding-only enum for specta"))]
 pub enum DateParts {
     Dmy,
     Mdy,
@@ -415,13 +423,36 @@ fn validate_delimiter(raw: &str) -> Result<u8, AppError> {
     }
 }
 
-fn validate_export_path(path: &str) -> Result<(), AppError> {
-    if path.trim().is_empty() {
+fn validate_export_path(path: &str) -> Result<PathBuf, AppError> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
         return Err(AppError::Validation(
             "Pick where to save that export".to_string(),
         ));
     }
+    Ok(PathBuf::from(trimmed))
+}
+
+fn check_not_active_book(active: Option<&Path>, target: &Path) -> Result<(), AppError> {
+    if let Some(active) = active {
+        if utils::same_path(active, target) {
+            return Err(AppError::Validation(
+                "Choose a file other than the open book".to_string(),
+            ));
+        }
+    }
     Ok(())
+}
+
+/// Run the active-book path check (`utils::same_path`, which calls
+/// `canonicalize`) inside `run_io` so a Tokio worker never blocks on disk I/O.
+async fn ensure_not_active_book_async(
+    state: &State<'_, AppState>,
+    target: &Path,
+) -> Result<(), AppError> {
+    let active = crate::db::lock(&state.db_path).clone();
+    let target = target.to_path_buf();
+    run_io(move || check_not_active_book(active.as_deref(), &target)).await
 }
 
 /// `None` = ISO passthrough. Locale parts must be one of the three numeric
@@ -456,102 +487,281 @@ fn validate_date_options(
 
 /// Render an already-validated `YYYY-MM-DD` date; malformed input passes
 /// through untouched rather than dropping data.
-fn format_export_date(iso: &str, locale: Option<&(String, String)>) -> String {
+fn format_export_date<'a>(iso: &'a str, locale: Option<&(String, String)>) -> Cow<'a, str> {
     let Some((parts, separator)) = locale else {
-        return iso.to_string();
+        return Cow::Borrowed(iso);
     };
     let mut it = iso.splitn(3, '-');
     let (Some(year), Some(month), Some(day)) = (it.next(), it.next(), it.next()) else {
-        return iso.to_string();
+        return Cow::Borrowed(iso);
     };
-    match parts.as_str() {
+    Cow::Owned(match parts.as_str() {
         "mdy" => format!("{month}{separator}{day}{separator}{year}"),
         "ymd" => format!("{year}{separator}{month}{separator}{day}"),
         _ => format!("{day}{separator}{month}{separator}{year}"),
+    })
+}
+
+fn csv_write_err(e: csv::Error) -> AppError {
+    if e.is_io_error() {
+        AppError::Io(format!("Failed to write file: {e}"))
+    } else {
+        AppError::Validation(format!("We couldn't put that CSV together: {e}"))
     }
 }
 
-/// BOM + `csv::Writer` output. The writer's default quoting (delimiter, quote,
-/// newline) matches the previous frontend `escapeCell` behaviour.
-fn build_csv_bytes(
+/// Removes a temporary export file on drop unless disarmed after an atomic
+/// rename into place.
+struct TempFileGuard(Option<PathBuf>);
+
+impl TempFileGuard {
+    fn defuse(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            std::fs::remove_file(&path).ok();
+        }
+    }
+}
+
+/// Stream UTF-8 BOM + CSV headers + rows straight into `out` without building
+/// intermediate cell matrices or whole-file byte buffers.
+fn write_csv_to_writer<W, F>(
+    mut out: W,
     delimiter: u8,
     headers: &[&str],
-    rows: &[Vec<String>],
-) -> Result<Vec<u8>, AppError> {
+    write_rows: F,
+) -> Result<W, AppError>
+where
+    W: Write,
+    F: FnOnce(&mut csv::Writer<W>) -> Result<(), AppError>,
+{
+    out.write_all(b"\xEF\xBB\xBF")
+        .map_err(|e| AppError::Io(format!("Failed to write file: {e}")))?;
     let mut writer = csv::WriterBuilder::new()
         .delimiter(delimiter)
-        .from_writer(Vec::new());
+        .from_writer(out);
+    writer.write_record(headers).map_err(csv_write_err)?;
+    write_rows(&mut writer)?;
     writer
-        .write_record(headers)
-        .map_err(|e| AppError::Validation(format!("We couldn't put that CSV together: {e}")))?;
-    for row in rows {
-        writer
-            .write_record(row)
-            .map_err(|e| AppError::Validation(format!("We couldn't put that CSV together: {e}")))?;
-    }
-    let mut bytes = writer
+        .flush()
+        .map_err(|e| AppError::Io(format!("Failed to write file: {e}")))?;
+    writer
         .into_inner()
-        .map_err(|e| AppError::Validation(format!("We couldn't put that CSV together: {e}")))?;
-    let mut out = Vec::with_capacity(bytes.len() + 3);
-    out.extend_from_slice(b"\xEF\xBB\xBF");
-    out.append(&mut bytes);
-    Ok(out)
+        .map_err(|e| AppError::Io(format!("Failed to write file: {}", e.error())))
 }
 
-fn split_row_cells(row: &ExportSplitRow, locale: Option<&(String, String)>) -> Vec<String> {
-    vec![
-        format_export_date(&row.post_date, locale),
-        row.tx_guid.clone(),
-        row.num.clone().unwrap_or_default(),
-        row.description.clone().unwrap_or_default(),
-        row.notes.clone().unwrap_or_default(),
-        row.commodity.clone().unwrap_or_default(),
-        row.memo.clone().unwrap_or_default(),
-        row.full_account_name.clone(),
-        row.account_name.clone(),
-        format!("{}", row.amount),
-        row.reconcile_state.clone().unwrap_or_default(),
-        format!("{}", row.price),
-        row.split_guid.clone(),
-        row.payee.clone().unwrap_or_default(),
-    ]
+/// Stream a CSV export into a hidden temporary file in the destination folder
+/// via `BufWriter`, flush it, and atomically rename it onto `path`. On any
+/// failure the temp file is removed and any existing file at `path` stays
+/// untouched.
+fn write_csv_atomic<F>(
+    path: &Path,
+    delimiter: u8,
+    headers: &[&str],
+    write_rows: F,
+) -> Result<(), AppError>
+where
+    F: FnOnce(&mut csv::Writer<BufWriter<File>>) -> Result<(), AppError>,
+{
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| AppError::Validation("Pick where to save that export".to_string()))?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut tmp_name = std::ffi::OsString::from(".");
+    tmp_name.push(file_name);
+    tmp_name.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
+    let tmp_path = parent.join(tmp_name);
+
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .map_err(|e| AppError::Io(format!("Failed to write file: {e}")))?;
+    let mut guard = TempFileGuard(Some(tmp_path.clone()));
+
+    let buf = write_csv_to_writer(BufWriter::new(file), delimiter, headers, write_rows)?;
+    let file = buf
+        .into_inner()
+        .map_err(|e| AppError::Io(format!("Failed to write file: {}", e.error())))?;
+    drop(file);
+
+    std::fs::rename(&tmp_path, path)
+        .map_err(|e| AppError::Io(format!("Failed to write file: {e}")))?;
+    guard.defuse();
+    Ok(())
+}
+
+fn write_split_rows<W: Write>(
+    writer: &mut csv::Writer<W>,
+    rows: &[ExportSplitRow],
+    locale: Option<&(String, String)>,
+) -> Result<(), AppError> {
+    for row in rows {
+        let date = format_export_date(&row.post_date, locale);
+        let amount = row.amount.to_string();
+        let price = format!("{}", row.price);
+        writer
+            .write_record([
+                date.as_ref(),
+                row.tx_guid.as_str(),
+                row.num.as_deref().unwrap_or(""),
+                row.description.as_deref().unwrap_or(""),
+                row.notes.as_deref().unwrap_or(""),
+                row.commodity.as_deref().unwrap_or(""),
+                row.memo.as_deref().unwrap_or(""),
+                row.full_account_name.as_str(),
+                row.account_name.as_str(),
+                amount.as_str(),
+                row.reconcile_state.as_deref().unwrap_or(""),
+                price.as_str(),
+                row.split_guid.as_str(),
+                row.payee.as_deref().unwrap_or(""),
+            ])
+            .map_err(csv_write_err)?;
+    }
+    Ok(())
+}
+
+fn write_account_rows<W: Write>(
+    writer: &mut csv::Writer<W>,
+    rows: &[ExportAccountRow],
+) -> Result<(), AppError> {
+    for row in rows {
+        writer
+            .write_record([
+                row.account_type.as_str(),
+                row.full_name.as_str(),
+                row.name.as_str(),
+                row.code.as_deref().unwrap_or(""),
+                row.description.as_deref().unwrap_or(""),
+                row.commodity.as_deref().unwrap_or(""),
+                row.commodity_namespace.as_deref().unwrap_or(""),
+                if row.placeholder { "TRUE" } else { "FALSE" },
+                row.guid.as_str(),
+                row.parent_guid.as_deref().unwrap_or(""),
+            ])
+            .map_err(csv_write_err)?;
+    }
+    Ok(())
 }
 
 /// Money rounded to cents; shares keep full precision.
-fn realized_gain_cells(
-    row: &RealizedGainRow,
+fn write_realized_gain_rows<W: Write>(
+    writer: &mut csv::Writer<W>,
+    rows: &[RealizedGainRow],
     currency: &str,
     locale: Option<&(String, String)>,
-) -> Vec<String> {
-    vec![
-        format_export_date(&row.date, locale),
-        row.mnemonic.clone(),
-        row.full_name.clone().unwrap_or_default(),
-        row.acquired
+) -> Result<(), AppError> {
+    for row in rows {
+        let date = format_export_date(&row.date, locale);
+        let acquired = row
+            .acquired
             .as_deref()
-            .map(|d| format_export_date(d, locale))
-            .unwrap_or_default(),
-        format!("{}", row.shares),
-        format!("{:.2}", row.proceeds),
-        format!("{:.2}", row.basis),
-        format!("{:.2}", row.gain),
-        currency.to_string(),
-    ]
+            .map(|d| format_export_date(d, locale));
+        let shares = format!("{}", row.shares);
+        let proceeds = format!("{:.2}", row.proceeds);
+        let basis = format!("{:.2}", row.basis);
+        let gain = format!("{:.2}", row.gain);
+        writer
+            .write_record([
+                date.as_ref(),
+                row.mnemonic.as_str(),
+                row.full_name.as_deref().unwrap_or(""),
+                acquired.as_deref().unwrap_or(""),
+                shares.as_str(),
+                proceeds.as_str(),
+                basis.as_str(),
+                gain.as_str(),
+                currency,
+            ])
+            .map_err(csv_write_err)?;
+    }
+    Ok(())
 }
 
-fn account_row_cells(row: &ExportAccountRow) -> Vec<String> {
-    vec![
-        row.account_type.clone(),
-        row.full_name.clone(),
-        row.name.clone(),
-        row.code.clone().unwrap_or_default(),
-        row.description.clone().unwrap_or_default(),
-        row.commodity.clone().unwrap_or_default(),
-        row.commodity_namespace.clone().unwrap_or_default(),
-        if row.placeholder { "TRUE" } else { "FALSE" }.to_string(),
-        row.guid.clone(),
-        row.parent_guid.clone().unwrap_or_default(),
-    ]
+/// One row per account line plus a total per section, then the realized
+/// gains, the deductible tag and the year's totals: the same numbers the Tax
+/// summary page shows.
+fn write_tax_summary_rows<W: Write>(
+    writer: &mut csv::Writer<W>,
+    s: &TaxSummary,
+) -> Result<(), AppError> {
+    let currency = s.report_currency.as_str();
+    // Whole cents, rounded in integers: `Units` prints exactly two decimals
+    // once it has no sub-cent digits.
+    let mut write_row =
+        |section: &str, account: &str, code: &str, amount: Units| -> Result<(), AppError> {
+            let formatted = Units::from_cents(amount.round_to_cents()).to_string();
+            writer
+                .write_record([section, account, code, formatted.as_str(), currency])
+                .map_err(csv_write_err)
+        };
+    let mut write_section = |label: &str, section: &TaxSection| -> Result<(), AppError> {
+        for l in &section.lines {
+            write_row(
+                label,
+                &l.account_name,
+                l.account_code.as_deref().unwrap_or(""),
+                l.amount,
+            )?;
+        }
+        write_row(label, "Total", "", section.total)
+    };
+    write_section("Employment income", &s.employment_income)?;
+    write_section("Employment withholding", &s.employment_withholding)?;
+    write_section("Social contributions", &s.social_contributions)?;
+    write_section("Savings income", &s.savings_income)?;
+    write_section("Savings withholding", &s.savings_withholding)?;
+    let settlement_label = format!("Return settled in {}", s.settlement_year);
+    write_section(&settlement_label, &s.settlement)?;
+    write_section("Exempt income", &s.exempt)?;
+    write_row("Realized gains", "Gains", "", s.realized.gains)?;
+    write_row("Realized gains", "Losses", "", s.realized.losses)?;
+    write_row("Realized gains", "Net", "", s.realized.net)?;
+    if let Some(d) = &s.deductible {
+        write_row("Deductible expenses", &d.tag_name, "", d.total)?;
+    }
+    write_row("Summary", "Gross income", "", s.gross_income)?;
+    write_row("Summary", "Income tax", "", s.income_tax)?;
+    Ok(())
+}
+
+/// Shared streaming CSV export pipeline for all four export commands:
+/// validates delimiter and trimmed path, checks `ensure_not_active_book` off
+/// the async thread, reads rows under `db.conn`, then streams directly into a
+/// temp file and renames atomically inside `run_io`.
+async fn run_csv_export<T, Fetch, WriteRows>(
+    state: &State<'_, AppState>,
+    raw_path: &str,
+    raw_delimiter: &str,
+    headers: &'static [&'static str],
+    fetch: Fetch,
+    write_rows: WriteRows,
+) -> Result<(), AppError>
+where
+    T: Send + 'static,
+    Fetch: FnOnce(&Connection) -> Result<T, AppError> + Send + 'static,
+    WriteRows:
+        FnOnce(&mut csv::Writer<BufWriter<File>>, T) -> Result<(), AppError> + Send + 'static,
+{
+    let delimiter = validate_delimiter(raw_delimiter)?;
+    let path = validate_export_path(raw_path)?;
+    ensure_not_active_book_async(state, &path).await?;
+    let data = run_blocking(state.db.clone(), fetch).await?;
+    let active = crate::db::lock(&state.db_path).clone();
+    run_io(move || {
+        check_not_active_book(active.as_deref(), &path)?;
+        write_csv_atomic(&path, delimiter, headers, |writer| write_rows(writer, data))
+    })
+    .await
 }
 
 // ── Commands ─────────────────────────────────────────────────────────────────
@@ -564,28 +774,20 @@ pub async fn export_transactions_csv(
     state: State<'_, AppState>,
     input: TransactionsExportInput,
 ) -> Result<(), AppError> {
-    let delimiter = validate_delimiter(&input.delimiter)?;
-    validate_export_path(&input.path)?;
-    state.ensure_not_active_book(&PathBuf::from(input.path.trim()))?;
+    // CSV formatting and atomic file write stream inside `run_io`.
     let locale = validate_date_options(
         &input.date_format,
         input.date_parts.as_deref(),
         input.date_separator.as_deref(),
     )?;
-
-    let rows = run_blocking(state.db.clone(), |conn| {
-        fetch_export_transactions_inner(conn)
-    })
-    .await?;
-    let cells: Vec<Vec<String>> = rows
-        .iter()
-        .map(|r| split_row_cells(r, locale.as_ref()))
-        .collect();
-    let bytes = build_csv_bytes(delimiter, &TRANSACTIONS_EXPORT_HEADERS, &cells)?;
-    let path = input.path;
-    run_io(move || {
-        std::fs::write(&path, bytes).map_err(|e| AppError::Io(format!("Failed to write file: {e}")))
-    })
+    run_csv_export(
+        &state,
+        &input.path,
+        &input.delimiter,
+        &TRANSACTIONS_EXPORT_HEADERS,
+        fetch_export_transactions_inner,
+        move |writer, rows| write_split_rows(writer, &rows, locale.as_ref()),
+    )
     .await
 }
 
@@ -596,17 +798,14 @@ pub async fn export_accounts_csv(
     state: State<'_, AppState>,
     input: AccountsExportInput,
 ) -> Result<(), AppError> {
-    let delimiter = validate_delimiter(&input.delimiter)?;
-    validate_export_path(&input.path)?;
-    state.ensure_not_active_book(&PathBuf::from(input.path.trim()))?;
-
-    let rows = run_blocking(state.db.clone(), fetch_export_accounts_inner).await?;
-    let cells: Vec<Vec<String>> = rows.iter().map(account_row_cells).collect();
-    let bytes = build_csv_bytes(delimiter, &ACCOUNTS_EXPORT_HEADERS, &cells)?;
-    let path = input.path;
-    run_io(move || {
-        std::fs::write(&path, bytes).map_err(|e| AppError::Io(format!("Failed to write file: {e}")))
-    })
+    run_csv_export(
+        &state,
+        &input.path,
+        &input.delimiter,
+        &ACCOUNTS_EXPORT_HEADERS,
+        fetch_export_accounts_inner,
+        |writer, rows| write_account_rows(writer, &rows),
+    )
     .await
 }
 
@@ -618,83 +817,28 @@ pub async fn export_realized_gains_csv(
     state: State<'_, AppState>,
     input: RealizedGainsExportInput,
 ) -> Result<(), AppError> {
-    let delimiter = validate_delimiter(&input.delimiter)?;
-    validate_export_path(&input.path)?;
-    state.ensure_not_active_book(&PathBuf::from(input.path.trim()))?;
     let locale = validate_date_options(
         &input.date_format,
         input.date_parts.as_deref(),
         input.date_separator.as_deref(),
     )?;
-
     let year = input.year;
-    let (report, currency) = run_blocking(state.db.clone(), move |conn| {
-        Ok((
-            realized_gains_inner(conn, year)?,
-            fx::report_currency_or_empty(conn)?,
-        ))
-    })
-    .await?;
-    let cells: Vec<Vec<String>> = report
-        .rows
-        .iter()
-        .map(|r| realized_gain_cells(r, &currency, locale.as_ref()))
-        .collect();
-    let bytes = build_csv_bytes(delimiter, &REALIZED_GAINS_EXPORT_HEADERS, &cells)?;
-    let path = input.path;
-    run_io(move || {
-        std::fs::write(&path, bytes).map_err(|e| AppError::Io(format!("Failed to write file: {e}")))
-    })
+    run_csv_export(
+        &state,
+        &input.path,
+        &input.delimiter,
+        &REALIZED_GAINS_EXPORT_HEADERS,
+        move |conn| {
+            Ok((
+                realized_gains_inner(conn, year)?,
+                fx::report_currency_or_empty(conn)?,
+            ))
+        },
+        move |writer, (report, currency)| {
+            write_realized_gain_rows(writer, &report.rows, &currency, locale.as_ref())
+        },
+    )
     .await
-}
-
-/// One row per account line plus a total per section, then the realized
-/// gains, the deductible tag and the year's totals: the same numbers the Tax
-/// summary page shows.
-fn tax_summary_cells(s: &TaxSummary) -> Vec<Vec<String>> {
-    let currency = &s.report_currency;
-    // Whole cents, rounded in integers: `Units` prints exactly two decimals
-    // once it has no sub-cent digits.
-    let row = |section: &str, account: &str, code: &str, amount: Units| {
-        vec![
-            section.to_string(),
-            account.to_string(),
-            code.to_string(),
-            Units::from_cents(amount.round_to_cents()).to_string(),
-            currency.clone(),
-        ]
-    };
-    let mut out = Vec::new();
-    let mut push_section = |label: &str, section: &TaxSection| {
-        for l in &section.lines {
-            out.push(row(
-                label,
-                &l.account_name,
-                l.account_code.as_deref().unwrap_or(""),
-                l.amount,
-            ));
-        }
-        out.push(row(label, "Total", "", section.total));
-    };
-    push_section("Employment income", &s.employment_income);
-    push_section("Employment withholding", &s.employment_withholding);
-    push_section("Social contributions", &s.social_contributions);
-    push_section("Savings income", &s.savings_income);
-    push_section("Savings withholding", &s.savings_withholding);
-    push_section(
-        &format!("Return settled in {}", s.settlement_year),
-        &s.settlement,
-    );
-    push_section("Exempt income", &s.exempt);
-    out.push(row("Realized gains", "Gains", "", s.realized.gains));
-    out.push(row("Realized gains", "Losses", "", s.realized.losses));
-    out.push(row("Realized gains", "Net", "", s.realized.net));
-    if let Some(d) = &s.deductible {
-        out.push(row("Deductible expenses", &d.tag_name, "", d.total));
-    }
-    out.push(row("Summary", "Gross income", "", s.gross_income));
-    out.push(row("Summary", "Income tax", "", s.income_tax));
-    out
 }
 
 /// Writes the tax summary for one year as CSV.
@@ -704,23 +848,15 @@ pub async fn export_tax_summary_csv(
     state: State<'_, AppState>,
     input: TaxSummaryExportInput,
 ) -> Result<(), AppError> {
-    let delimiter = validate_delimiter(&input.delimiter)?;
-    validate_export_path(&input.path)?;
-    state.ensure_not_active_book(&PathBuf::from(input.path.trim()))?;
     let year = input.year;
-    let summary = run_blocking(state.db.clone(), move |conn| {
-        fetch_tax_summary_inner(conn, year)
-    })
-    .await?;
-    let bytes = build_csv_bytes(
-        delimiter,
+    run_csv_export(
+        &state,
+        &input.path,
+        &input.delimiter,
         &TAX_SUMMARY_EXPORT_HEADERS,
-        &tax_summary_cells(&summary),
-    )?;
-    let path = input.path;
-    run_io(move || {
-        std::fs::write(&path, bytes).map_err(|e| AppError::Io(format!("Failed to write file: {e}")))
-    })
+        move |conn| fetch_tax_summary_inner(conn, year),
+        |writer, summary| write_tax_summary_rows(writer, &summary),
+    )
     .await
 }
 
@@ -800,11 +936,11 @@ mod tests {
         assert_eq!(t1[0].account_name, "Broker");
         assert_eq!(t1[0].full_account_name, "Assets:Broker");
         assert_eq!(t1[0].post_date, "2024-03-01");
-        assert_eq!(t1[0].amount, 1000.0);
+        assert_eq!(t1[0].amount, Units::new(10_000_000));
         assert_eq!(t1[0].price, 100.0);
         assert_eq!(t1[0].commodity.as_deref(), Some("AAPL"));
         assert_eq!(t1[1].full_account_name, "Assets:Checking");
-        assert_eq!(t1[1].amount, -50.0);
+        assert_eq!(t1[1].amount, Units::new(-500_000));
         assert_eq!(t1[1].price, 1.0);
         assert_eq!(t1[1].memo.as_deref(), Some("card"));
         assert_eq!(t1[1].reconcile_state.as_deref(), Some("c"));
@@ -817,12 +953,12 @@ mod tests {
 
     #[test]
     fn export_csv_bytes_have_bom_headers_and_escaping() {
-        let rows = vec![vec![
-            "a,b".to_string(),
-            "line\nbreak".to_string(),
-            "plain".to_string(),
-        ]];
-        let bytes = build_csv_bytes(b',', &["H1", "H2", "H3"], &rows).unwrap();
+        let bytes = write_csv_to_writer(Vec::new(), b',', &["H1", "H2", "H3"], |writer| {
+            writer
+                .write_record(["a,b", "line\nbreak", "plain"])
+                .map_err(csv_write_err)
+        })
+        .unwrap();
         assert!(bytes.starts_with(b"\xEF\xBB\xBF"));
         let text = String::from_utf8(bytes[3..].to_vec())
             .unwrap()
@@ -831,7 +967,7 @@ mod tests {
     }
 
     #[test]
-    fn realized_gain_cells_round_money_and_format_dates() {
+    fn realized_gain_rows_round_money_and_format_dates() {
         let row = RealizedGainRow {
             date: "2024-03-10".to_string(),
             commodity_guid: "c".to_string(),
@@ -844,8 +980,15 @@ mod tests {
             gain: 20.004,
         };
         let locale = ("dmy".to_string(), "/".to_string());
+        let bytes = write_csv_to_writer(Vec::new(), b',', &REALIZED_GAINS_EXPORT_HEADERS, |w| {
+            write_realized_gain_rows(w, &[row], "EUR", Some(&locale))
+        })
+        .unwrap();
+        let mut rdr = csv::Reader::from_reader(&bytes[3..]);
+        let record = rdr.records().next().unwrap().unwrap();
+        let cells: Vec<&str> = record.iter().collect();
         assert_eq!(
-            realized_gain_cells(&row, "EUR", Some(&locale)),
+            cells,
             [
                 "10/03/2024",
                 "AAPL",
@@ -862,11 +1005,113 @@ mod tests {
 
     #[test]
     fn export_csv_supports_semicolon() {
-        let bytes = build_csv_bytes(b';', &["A", "B"], &[vec!["1".into(), "2".into()]]).unwrap();
+        let bytes = write_csv_to_writer(Vec::new(), b';', &["A", "B"], |writer| {
+            writer.write_record(["1", "2"]).map_err(csv_write_err)
+        })
+        .unwrap();
         let text = String::from_utf8(bytes[3..].to_vec())
             .unwrap()
             .replace("\r\n", "\n");
         assert_eq!(text, "A;B\n1;2\n");
+    }
+
+    #[test]
+    fn split_export_formats_exact_units_without_f64_precision_loss() {
+        let conn = setup();
+        // 90_071_992_547_409_931 units = 9007199254740.9931 — exceeds 53-bit f64
+        // precision (2^53 = 9_007_199_254_740_992), plus a 4-decimal sub-cent
+        // split (0.0001).
+        let huge_units: i64 = 90_071_992_547_409_931;
+        conn.execute(
+            "INSERT INTO transactions (guid, post_date, description) VALUES
+             ('t-exact', '2025-06-15 09:00:00', 'Exact precision')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units, reconcile_state) VALUES
+             ('s-huge', 't-exact', 'checking', ?1, 100000000, 'n'),
+             ('s-tiny', 't-exact', 'checking', 1, 10000, 'n')",
+            [huge_units],
+        )
+        .unwrap();
+
+        let rows = fetch_export_transactions_inner(&conn).unwrap();
+        let exact_rows: Vec<ExportSplitRow> = rows
+            .into_iter()
+            .filter(|r| r.tx_guid == "t-exact")
+            .collect();
+        let bytes = write_csv_to_writer(Vec::new(), b',', &TRANSACTIONS_EXPORT_HEADERS, |writer| {
+            write_split_rows(writer, &exact_rows, None)
+        })
+        .unwrap();
+        assert!(bytes.starts_with(b"\xEF\xBB\xBF"));
+        let mut rdr = csv::Reader::from_reader(&bytes[3..]);
+        let amounts: Vec<String> = rdr
+            .records()
+            .map(|r| r.unwrap().get(9).unwrap().to_string())
+            .collect();
+        assert_eq!(amounts, ["9007199254740.9931", "0.0001"]);
+    }
+
+    #[test]
+    fn trimmed_path_checked_and_written_atomically() {
+        let dir =
+            std::env::temp_dir().join(format!("spendo-export-atomic-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let active_book = dir.join("live.spendo");
+        std::fs::write(&active_book, b"book").unwrap();
+
+        // Untrimmed input matching the active book is trimmed once and refused.
+        let padded_book = format!("  {}  ", active_book.display());
+        let trimmed_book = validate_export_path(&padded_book).unwrap();
+        assert_eq!(trimmed_book, active_book);
+        assert_eq!(
+            check_not_active_book(Some(&active_book), &trimmed_book)
+                .unwrap_err()
+                .kind(),
+            "validation"
+        );
+        assert_eq!(
+            validate_export_path("   ").unwrap_err().kind(),
+            "validation"
+        );
+
+        // Atomic streaming write produces BOM + CSV and leaves no temp files.
+        let out_file = dir.join("out.csv");
+        let trimmed_out = validate_export_path(&format!("  {} \n", out_file.display())).unwrap();
+        assert_eq!(trimmed_out, out_file);
+        check_not_active_book(Some(&active_book), &trimmed_out).unwrap();
+        write_csv_atomic(&trimmed_out, b',', &["A", "B"], |w| {
+            w.write_record(["x", "y"]).map_err(csv_write_err)
+        })
+        .unwrap();
+        let raw = std::fs::read(&out_file).unwrap();
+        assert!(raw.starts_with(b"\xEF\xBB\xBF"));
+        assert_eq!(
+            String::from_utf8(raw[3..].to_vec())
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "A,B\nx,y\n"
+        );
+
+        // If rename fails (target is an existing directory), temp file is cleaned up.
+        let target_dir = dir.join("dir.csv");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        assert_eq!(
+            write_csv_atomic(&target_dir, b',', &["A"], |_| Ok(()))
+                .unwrap_err()
+                .kind(),
+            "io"
+        );
+        let temps: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(temps.is_empty(), "{temps:?}");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
