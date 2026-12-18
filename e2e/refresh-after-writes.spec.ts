@@ -133,6 +133,7 @@ const BOOK: BackendMocks = {
     candidate('s-cafe', 'Café', 'n'),
     candidate('s-power', 'Power', 'c')
   ]),
+  fetch_reconcile_statements: { pending: [], finished: [] },
   fetch_account_balance_trend: [],
   fetch_account_detail: {
     account: {

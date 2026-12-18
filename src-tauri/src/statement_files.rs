@@ -193,6 +193,11 @@ pub(crate) fn fetch_reconcile_statements_inner(
     };
 
     let mut pending = Vec::new();
+    // A book another device holds opens unmigrated: one from before version 8
+    // lists its statements without files.
+    if !has_statement_files(conn)? {
+        return Ok(ReconcileStatements { pending, finished });
+    }
     let mut stmt = conn.prepare(
         "SELECT batch_guid, guid, filename, mime_type, byte_size, created_at
          FROM reconcile_statement_files
@@ -276,16 +281,20 @@ fn fetch_blob(conn: &Connection, guid: &str) -> Result<(String, Vec<u8>), AppErr
     .ok_or_else(not_found)
 }
 
-/// Bytes of statement files in the book. A book another device holds opens
-/// unmigrated, so one from before version 8 counts none.
-pub(crate) fn statement_file_bytes(conn: &Connection) -> Result<u64, AppError> {
-    let has_table: bool = conn.query_row(
+/// Whether the book has `reconcile_statement_files`: a book another device
+/// holds opens unmigrated, so one from before version 8 has none.
+fn has_statement_files(conn: &Connection) -> Result<bool, AppError> {
+    Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_master
                         WHERE type = 'table' AND name = 'reconcile_statement_files')",
         [],
         |row| row.get(0),
-    )?;
-    if !has_table {
+    )?)
+}
+
+/// Bytes of statement files in the book (none before version 8).
+pub(crate) fn statement_file_bytes(conn: &Connection) -> Result<u64, AppError> {
+    if !has_statement_files(conn)? {
         return Ok(0);
     }
     let bytes: i64 = conn.query_row(
@@ -568,8 +577,14 @@ mod tests {
     }
 
     #[test]
-    fn statement_file_bytes_is_zero_without_the_table() {
-        let conn = Connection::open_in_memory().unwrap();
+    fn a_book_from_before_version_8_lists_statements_without_files() {
+        let conn = setup();
+        conn.execute_batch("DROP TABLE reconcile_statement_files;")
+            .unwrap();
         assert_eq!(statement_file_bytes(&conn).unwrap(), 0);
+        let out = fetch_reconcile_statements_inner(&conn, "bank").unwrap();
+        assert!(out.pending.is_empty());
+        assert_eq!(out.finished.len(), 2);
+        assert!(out.finished.iter().all(|s| s.files.is_empty()));
     }
 }
