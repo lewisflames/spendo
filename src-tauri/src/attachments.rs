@@ -1,6 +1,8 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tauri::State;
 
@@ -81,9 +83,78 @@ fn mime_for_path(
         })
 }
 
+fn too_many_attachments_message() -> String {
+    format!("Keep it to at most {MAX_ATTACHMENTS_PER_TX} attachments per transaction")
+}
+
+/// Shared `AttachmentInfo` row mapper for `attachments` and
+/// `reconcile_statement_files`.
+pub(crate) fn attachment_info_from_row(
+    row: &rusqlite::Row<'_>,
+    offset: usize,
+) -> rusqlite::Result<AttachmentInfo> {
+    Ok(AttachmentInfo {
+        guid: row.get(offset)?,
+        filename: row.get(offset + 1)?,
+        mime_type: row.get(offset + 2)?,
+        byte_size: row.get(offset + 3)?,
+        created_at: row.get(offset + 4)?,
+    })
+}
+
+/// Truncate a filename to at most `max_chars` characters while keeping its
+/// `.ext` suffix intact when it has one, so long names still pass extension
+/// checks on open.
+fn cap_filename(name: &str, max_chars: usize) -> String {
+    if name.chars().count() <= max_chars {
+        return name.to_string();
+    }
+    if let Some((stem, ext)) = name.rsplit_once('.') {
+        let ext_len = ext.chars().count();
+        if !stem.is_empty() && !ext.is_empty() && ext_len + 2 <= max_chars {
+            let keep = max_chars - ext_len - 1;
+            let trimmed_stem: String = stem.chars().take(keep).collect();
+            let trimmed_stem = trimmed_stem.trim_end_matches('.');
+            if !trimmed_stem.is_empty() {
+                return format!("{trimmed_stem}.{ext}");
+            }
+        }
+    }
+    name.chars().take(max_chars).collect()
+}
+
+/// Read + validate a batch of picked/dropped files whose extensions are in
+/// `allowed`, refusing oversized batches before touching disk.
+pub(crate) fn prepare_files(
+    paths: &[String],
+    allowed: &[(&'static str, &'static str)],
+    max_count: usize,
+    too_many_message: &str,
+) -> Result<Vec<PreparedAttachment>, AppError> {
+    if paths.len() > max_count {
+        return Err(AppError::Validation(too_many_message.to_string()));
+    }
+    paths
+        .iter()
+        .map(|path| prepare_file(path, allowed))
+        .collect()
+}
+
 /// Read + validate one picked/dropped transaction attachment.
+#[cfg(test)]
 fn prepare_attachment(path: &str) -> Result<PreparedAttachment, AppError> {
     prepare_file(path, &ALLOWED_TYPES)
+}
+
+/// Validate count and read + validate transaction attachments before taking
+/// the DB lock.
+fn prepare_attachments(paths: &[String]) -> Result<Vec<PreparedAttachment>, AppError> {
+    prepare_files(
+        paths,
+        &ALLOWED_TYPES,
+        MAX_ATTACHMENTS_PER_TX,
+        &too_many_attachments_message(),
+    )
 }
 
 /// Read + validate one picked/dropped file whose extension is in `allowed`
@@ -92,6 +163,40 @@ fn prepare_attachment(path: &str) -> Result<PreparedAttachment, AppError> {
 pub(crate) fn prepare_file(
     path: &str,
     allowed: &[(&'static str, &'static str)],
+) -> Result<PreparedAttachment, AppError> {
+    prepare_file_with_limit(path, allowed, MAX_ATTACHMENT_BYTES)
+}
+
+fn read_bounded(
+    reader: impl Read,
+    initial_cap: usize,
+    max_bytes: u64,
+    filename: &str,
+    read_err: impl FnOnce(std::io::Error) -> AppError,
+) -> Result<Vec<u8>, AppError> {
+    let mut data = Vec::with_capacity(initial_cap);
+    // Cap the read to `max_bytes + 1` so a file growing during read never
+    // allocates unbounded memory.
+    reader
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut data)
+        .map_err(read_err)?;
+    if data.is_empty() {
+        return Err(AppError::Validation(format!("{filename} is empty")));
+    }
+    if data.len() as u64 > max_bytes {
+        return Err(AppError::Validation(format!(
+            "{filename} is larger than {} MB",
+            MAX_ATTACHMENT_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(data)
+}
+
+fn prepare_file_with_limit(
+    path: &str,
+    allowed: &[(&'static str, &'static str)],
+    max_bytes: u64,
 ) -> Result<PreparedAttachment, AppError> {
     let source = Path::new(path);
     let filename = source
@@ -103,33 +208,37 @@ pub(crate) fn prepare_file(
             AppError::Validation(format!("Unreadable file name: {}", source.display()))
         })?;
     let mime_type = mime_for_path(source, allowed)?;
-    let metadata = std::fs::metadata(source)
-        .map_err(|e| AppError::Io(format!("Failed to read {}: {e}", source.display())))?;
-    if !metadata.is_file() {
+    let read_err =
+        |e: std::io::Error| AppError::Io(format!("Failed to read {}: {e}", source.display()));
+    // Check path metadata first so non-regular paths (directories, FIFOs) are
+    // rejected before `File::open` could block.
+    let path_meta = std::fs::metadata(source).map_err(read_err)?;
+    if !path_meta.is_file() {
         return Err(AppError::Validation(format!(
             "Not a file: {}",
             source.display()
         )));
     }
-    if metadata.len() == 0 {
+    if path_meta.len() == 0 {
         return Err(AppError::Validation(format!("{filename} is empty")));
     }
-    if metadata.len() > MAX_ATTACHMENT_BYTES {
+    if path_meta.len() > max_bytes {
         return Err(AppError::Validation(format!(
             "{filename} is larger than {} MB",
             MAX_ATTACHMENT_BYTES / (1024 * 1024)
         )));
     }
-    let data = std::fs::read(source)
-        .map_err(|e| AppError::Io(format!("Failed to read {}: {e}", source.display())))?;
-    // The file could have grown between `metadata` and `read`.
-    if data.len() as u64 > MAX_ATTACHMENT_BYTES {
+    let file = std::fs::File::open(source).map_err(read_err)?;
+    let fd_meta = file.metadata().map_err(read_err)?;
+    if !fd_meta.is_file() {
         return Err(AppError::Validation(format!(
-            "{filename} is larger than {} MB",
-            MAX_ATTACHMENT_BYTES / (1024 * 1024)
+            "Not a file: {}",
+            source.display()
         )));
     }
-    let filename: String = filename.chars().take(255).collect();
+    let initial_cap = usize::try_from(fd_meta.len().min(max_bytes)).unwrap_or(0);
+    let data = read_bounded(file, initial_cap, max_bytes, &filename, read_err)?;
+    let filename = cap_filename(&filename, 255);
     Ok(PreparedAttachment {
         filename,
         mime_type,
@@ -153,12 +262,57 @@ pub(crate) fn sanitize_file_name(name: &str) -> String {
         .collect();
     let collapsed = cleaned.replace("..", "_");
     let trimmed = collapsed.trim().trim_matches('.');
-    let capped: String = trimmed.chars().take(120).collect();
+    let capped = cap_filename(trimmed, 120);
     if capped.is_empty() {
         "attachment".to_string()
     } else {
         capped
     }
+}
+
+/// Safe filename prefix for a preview copy's `guid`. Keeps plain ASCII
+/// identifiers (`[A-Za-z0-9_-]`, up to 64 chars) readable and hashes anything
+/// else (path separators, dots, empty strings, oversized ids) into a
+/// fixed-length hex digest so a crafted book can never traverse out of
+/// `preview_dir` or collide on an empty prefix.
+fn preview_guid_key(guid: &str) -> String {
+    if !guid.is_empty()
+        && guid.len() <= 64
+        && guid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        guid.to_string()
+    } else {
+        use std::fmt::Write;
+        let digest = Sha256::digest(guid.as_bytes());
+        let mut hex = String::with_capacity(32);
+        for byte in &digest[..16] {
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        hex
+    }
+}
+
+/// Validate that `file_name` is a single normal path component and resolves
+/// directly inside `dir` (never escaping via `..`, separators, or an absolute
+/// path).
+fn checked_preview_path(dir: &Path, file_name: &str) -> Result<PathBuf, AppError> {
+    let mut components = Path::new(file_name).components();
+    let is_single_normal = matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    );
+    if !is_single_normal {
+        return Err(AppError::Validation(
+            "Invalid preview file name".to_string(),
+        ));
+    }
+    let file = dir.join(file_name);
+    if file.parent() != Some(dir) {
+        return Err(AppError::Validation("Invalid preview path".to_string()));
+    }
+    Ok(file)
 }
 
 /// Delete the preview copies in `dir` last modified before `now - grace`
@@ -198,17 +352,21 @@ pub(crate) fn clear_preview_dir(dir: &Path) {
     }
 }
 
-/// Delete the preview copies of one attachment (`<guid>-*`), all of them
+/// Delete the preview copies of one attachment (`<safe-guid>-*`), all of them
 /// whatever their age: the attachment is gone.
 pub(crate) fn remove_previews_for(dir: &Path, guid: &str) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let prefix = format!("{guid}-");
+    let prefix = format!("{}-", preview_guid_key(guid));
     for entry in entries.flatten() {
-        let is_file = entry.path().symlink_metadata().is_ok_and(|m| !m.is_dir());
+        let path = entry.path();
+        if path.parent() != Some(dir) {
+            continue;
+        }
+        let is_file = path.symlink_metadata().is_ok_and(|m| !m.is_dir());
         if is_file && entry.file_name().to_string_lossy().starts_with(&prefix) {
-            if let Err(e) = std::fs::remove_file(entry.path()) {
+            if let Err(e) = std::fs::remove_file(&path) {
                 log::warn!("could not remove attachment preview: {e}");
             }
         }
@@ -217,31 +375,82 @@ pub(crate) fn remove_previews_for(dir: &Path, guid: &str) {
 
 /// Write one preview copy, readable by this user only on Unix (folder `0700`,
 /// file `0600`, also when either already existed with looser modes).
+/// Removes any pre-existing file or symlink first and creates the file
+/// exclusively (`create_new`, i.e. `O_CREAT | O_EXCL`), so a symlink at the
+/// preview path is never followed.
 fn write_preview(dir: &Path, file_name: &str, data: &[u8]) -> Result<PathBuf, AppError> {
     let dir_err = |e: std::io::Error| AppError::Io(format!("Failed to create preview folder: {e}"));
     let file_err = |e: std::io::Error| AppError::Io(format!("Failed to write preview file: {e}"));
+    let file = checked_preview_path(dir, file_name)?;
+    if dir
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return Err(AppError::Io(
+            "Preview folder must not be a symlink".to_string(),
+        ));
+    }
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(dir).map_err(dir_err)?;
-    let file = dir.join(file_name);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(dir_err)?;
+    }
+    match std::fs::remove_file(&file) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(file_err(e)),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
-        // `mode` only applies to a new file; tighten one left by an older version.
-        if file.exists() {
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
-                .map_err(file_err)?;
-        }
     }
     let mut handle = options.open(&file).map_err(file_err)?;
-    std::io::Write::write_all(&mut handle, data).map_err(file_err)?;
+    if let Err(e) = std::io::Write::write_all(&mut handle, data) {
+        drop(handle);
+        let _ = std::fs::remove_file(&file);
+        return Err(file_err(e));
+    }
     Ok(file)
+}
+
+/// Write an exported attachment atomically via a temp file in the destination's
+/// folder + rename, so a failed write never truncates an existing file.
+fn write_export_file(dest: &Path, data: &[u8]) -> Result<(), AppError> {
+    let err = |e: std::io::Error| AppError::Io(format!("Failed to write file: {e}"));
+    let file_name = dest
+        .file_name()
+        .ok_or_else(|| AppError::Validation("Choose a valid destination file".to_string()))?;
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temp_name = std::ffi::OsString::from(".");
+    temp_name.push(file_name);
+    temp_name.push(format!(".{}.partial", uuid::Uuid::new_v4()));
+    let temp = parent.join(temp_name);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(err)?;
+    if let Err(e) = std::io::Write::write_all(&mut file, data) {
+        drop(file);
+        let _ = std::fs::remove_file(&temp);
+        return Err(err(e));
+    }
+    drop(file);
+    std::fs::rename(&temp, dest).map_err(|e| {
+        let _ = std::fs::remove_file(&temp);
+        err(e)
+    })
 }
 
 pub(crate) fn list_attachments(
@@ -255,15 +464,7 @@ pub(crate) fn list_attachments(
          ORDER BY created_at ASC, guid ASC",
     )?;
     let rows = stmt
-        .query_map(params![tx_guid], |row| {
-            Ok(AttachmentInfo {
-                guid: row.get(0)?,
-                filename: row.get(1)?,
-                mime_type: row.get(2)?,
-                byte_size: row.get(3)?,
-                created_at: row.get(4)?,
-            })
-        })?
+        .query_map(params![tx_guid], |row| attachment_info_from_row(row, 0))?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
 }
@@ -283,9 +484,7 @@ fn insert_attachments(
         ));
     }
     if prepared.len() > MAX_ATTACHMENTS_PER_TX {
-        return Err(AppError::Validation(format!(
-            "Keep it to at most {MAX_ATTACHMENTS_PER_TX} attachments per transaction"
-        )));
+        return Err(AppError::Validation(too_many_attachments_message()));
     }
     with_tx_err(conn, || {
         let exists = conn
@@ -308,9 +507,7 @@ fn insert_attachments(
             |row| row.get(0),
         )?;
         if existing as usize + prepared.len() > MAX_ATTACHMENTS_PER_TX {
-            return Err(AppError::Validation(format!(
-                "Keep it to at most {MAX_ATTACHMENTS_PER_TX} attachments per transaction"
-            )));
+            return Err(AppError::Validation(too_many_attachments_message()));
         }
 
         let mut infos = Vec::with_capacity(prepared.len());
@@ -395,17 +592,19 @@ pub async fn add_attachments(
     state: State<'_, AppState>,
     input: AttachmentAddInput,
 ) -> Result<Vec<AttachmentInfo>, AppError> {
+    if input.paths.is_empty() {
+        return Err(AppError::Validation(
+            "Pick a file to attach first".to_string(),
+        ));
+    }
+    if input.paths.len() > MAX_ATTACHMENTS_PER_TX {
+        return Err(AppError::Validation(too_many_attachments_message()));
+    }
     let tx_guid = input.tx_guid;
+    let paths = input.paths;
     // Disk I/O first (house rule): read + validate the file before touching
     // the DB lock; a bad file fails with its own message.
-    let prepared = run_io(move || {
-        input
-            .paths
-            .iter()
-            .map(|path| prepare_attachment(path))
-            .collect::<Result<Vec<_>, _>>()
-    })
-    .await?;
+    let prepared = run_io(move || prepare_attachments(&paths)).await?;
     run_blocking(state.db.clone(), move |conn| {
         insert_attachments(conn, &tx_guid, prepared)
     })
@@ -437,13 +636,15 @@ pub async fn export_attachment(
     guid: String,
     dest_path: String,
 ) -> Result<(), AppError> {
-    state.ensure_not_active_book(Path::new(dest_path.trim()))?;
+    let dest_path = dest_path.trim().to_string();
+    if dest_path.is_empty() {
+        return Err(AppError::Validation(
+            "Choose a destination file".to_string(),
+        ));
+    }
+    state.ensure_not_active_book(Path::new(&dest_path))?;
     let (_, _, data) = run_blocking(state.db.clone(), move |conn| fetch_blob(conn, &guid)).await?;
-    run_io(move || {
-        std::fs::write(&dest_path, data)
-            .map_err(|e| AppError::Io(format!("Failed to write file: {e}")))
-    })
-    .await
+    run_io(move || write_export_file(Path::new(&dest_path), &data)).await
 }
 
 /// Write the bytes to the preview folder (`AppState::preview_dir`) and hand
@@ -458,22 +659,36 @@ pub async fn open_attachment(state: State<'_, AppState>, guid: String) -> Result
     let (filename, _, data) =
         run_blocking(state.db.clone(), move |conn| fetch_blob(conn, &blob_guid)).await?;
     let dir = state.preview_dir.clone();
-    run_io(move || open_preview(&dir, &guid, &filename, &data)).await
+    run_io(move || open_preview(&dir, &guid, &filename, &data, &ALLOWED_TYPES)).await
 }
 
-/// Write a preview copy of `data` as `<guid>-<file name>` in `dir` and hand
-/// it to the OS default application. Runs inside `run_io`.
+/// Validate the sanitized filename against `allowed`, confine the path inside
+/// `dir` with a sanitized `guid`, and write the preview file.
+pub(crate) fn stage_preview(
+    dir: &Path,
+    guid: &str,
+    filename: &str,
+    data: &[u8],
+    allowed: &[(&'static str, &'static str)],
+) -> Result<PathBuf, AppError> {
+    let safe_name = sanitize_file_name(filename);
+    // Re-validate the sanitized filename's extension before writing or opening
+    // so a crafted `.spendo` row (e.g. `receipt.desktop`) is never launched.
+    mime_for_path(Path::new(&safe_name), allowed)?;
+    let safe_guid = preview_guid_key(guid);
+    write_preview(dir, &format!("{safe_guid}-{safe_name}"), data)
+}
+
+/// Write a validated preview copy of `data` in `dir` and hand it to the OS
+/// default application. Runs inside `run_io`.
 pub(crate) fn open_preview(
     dir: &Path,
     guid: &str,
     filename: &str,
     data: &[u8],
+    allowed: &[(&'static str, &'static str)],
 ) -> Result<(), AppError> {
-    let path = write_preview(
-        dir,
-        &format!("{guid}-{}", sanitize_file_name(filename)),
-        data,
-    )?;
+    let path = stage_preview(dir, guid, filename, data, allowed)?;
     tauri_plugin_opener::open_path(path.to_string_lossy().to_string(), None::<&str>)
         .map_err(|e| AppError::Io(format!("Failed to open file: {e}")))
 }
@@ -752,5 +967,163 @@ mod tests {
                 "unsafe sanitized name {out:?} for {name:?}"
             );
         }
+        // Long filenames preserve their extension so they remain openable.
+        let long_name = format!("{}.pdf", "a".repeat(200));
+        let capped = sanitize_file_name(&long_name);
+        assert!(capped.chars().count() <= 120);
+        assert!(capped.ends_with(".pdf"), "{capped}");
+    }
+
+    #[test]
+    fn preview_confines_traversal_and_absolute_guids_inside_preview_dir() {
+        let root = tmp_dir("previews-traversal");
+        let dir = root.join(PREVIEW_DIR_NAME);
+        let outside = root.join("evil-receipt.pdf");
+        let abs_target = root.join("abs-target");
+        let abs_guid = abs_target.to_string_lossy().to_string();
+
+        for guid in [
+            "../evil",
+            "../../.config/autostart/evil",
+            "/tmp/evil",
+            &abs_guid,
+            "..",
+            "",
+        ] {
+            let written = stage_preview(&dir, guid, "receipt.pdf", b"%PDF", &ALLOWED_TYPES)
+                .unwrap_or_else(|e| panic!("staging sanitized guid {guid:?} failed: {e}"));
+            assert_eq!(
+                written.parent(),
+                Some(dir.as_path()),
+                "escaped dir for {guid:?}"
+            );
+            assert_eq!(std::fs::read(&written).unwrap(), b"%PDF");
+            remove_previews_for(&dir, guid);
+            assert!(!written.exists(), "cleanup missed preview for {guid:?}");
+        }
+        assert!(
+            !outside.exists(),
+            "traversal guid wrote outside preview dir"
+        );
+        assert!(!Path::new("/tmp/evil-receipt.pdf").exists());
+        assert!(!root.join("abs-target-receipt.pdf").exists());
+
+        // `write_preview` itself rejects any non-normal or escaping filename.
+        for bad in [
+            "../evil-receipt.pdf",
+            "/tmp/evil-receipt.pdf",
+            "a/b.pdf",
+            "..",
+            ".",
+        ] {
+            let err = write_preview(&dir, bad, b"%PDF").unwrap_err();
+            assert_eq!(err.kind(), "validation", "expected validation for {bad:?}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn open_preview_rejects_disallowed_extensions_before_writing() {
+        let root = tmp_dir("previews-ext");
+        let dir = root.join(PREVIEW_DIR_NAME);
+        for bad in [
+            "receipt.desktop",
+            "receipt.command",
+            "receipt.webloc",
+            "receipt.sh",
+            "receipt.pdf.desktop",
+            "receipt",
+            "...",
+            ".pdf",
+        ] {
+            let err = open_preview(&dir, "g1", bad, b"#!/bin/sh\n", &ALLOWED_TYPES).unwrap_err();
+            assert_eq!(err.kind(), "validation", "accepted {bad:?}");
+            assert!(
+                !dir.exists(),
+                "disallowed filename {bad:?} must not create preview dir or file"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn prepare_attachments_rejects_excess_count_before_reading_disk() {
+        // Non-existent paths: if disk I/O happened first this would fail with `io`,
+        // not the count limit's `validation`.
+        let too_many: Vec<String> = (0..=MAX_ATTACHMENTS_PER_TX)
+            .map(|i| format!("/definitely/missing/file-{i}.pdf"))
+            .collect();
+        let err = prepare_attachments(&too_many).unwrap_err();
+        assert_eq!(err.kind(), "validation", "unexpected error: {err:?}");
+        assert!(err.to_string().contains("at most"), "{err}");
+    }
+
+    #[test]
+    fn prepare_file_caps_read_with_limit() {
+        let dir = tmp_dir("bounded-read");
+        let ok_path = write_file(&dir, "small.pdf", b"12345");
+        let ok = prepare_file_with_limit(&ok_path, &ALLOWED_TYPES, 5).unwrap();
+        assert_eq!(ok.data, b"12345");
+
+        let big_path = write_file(&dir, "big.pdf", b"123456");
+        let err = prepare_file_with_limit(&big_path, &ALLOWED_TYPES, 5).unwrap_err();
+        assert_eq!(err.kind(), "validation");
+        assert!(err.to_string().contains("larger than"), "{err}");
+
+        // Even an unbounded stream stops immediately at `limit + 1`.
+        let err = read_bounded(std::io::repeat(b'a'), 0, 5, "grow.pdf", |e| {
+            AppError::Io(e.to_string())
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), "validation");
+        assert!(err.to_string().contains("larger than"), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_preview_replaces_symlink_without_following_target() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tmp_dir("previews-symlink");
+        let dir = root.join(PREVIEW_DIR_NAME);
+        std::fs::create_dir(&dir).unwrap();
+        let target = PathBuf::from(write_file(&root, "secret.pdf", b"keep-me"));
+        let link = dir.join("g1-receipt.pdf");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let written = write_preview(&dir, "g1-receipt.pdf", b"preview").unwrap();
+        assert_eq!(written, link);
+        assert!(
+            !written.symlink_metadata().unwrap().file_type().is_symlink(),
+            "preview must be a regular file, not the pre-existing symlink"
+        );
+        assert_eq!(
+            written.symlink_metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::read(&written).unwrap(), b"preview");
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"keep-me",
+            "symlink target must never be overwritten"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn write_export_file_writes_atomically_and_overwrites_cleanly() {
+        let dir = tmp_dir("export");
+        let dest = dir.join("receipt.pdf");
+        write_export_file(&dest, b"first").unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"first");
+        write_export_file(&dest, b"second").unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"second");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".partial"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -9,6 +9,7 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use tauri::State;
 
 use crate::attachments::{self, AttachmentInfo, PreparedAttachment};
@@ -67,29 +68,20 @@ pub struct StatementFilesAddInput {
 pub(crate) fn prepare_statement_files(
     paths: &[String],
 ) -> Result<Vec<PreparedAttachment>, AppError> {
-    if paths.len() > MAX_STATEMENT_FILES {
-        return Err(too_many());
-    }
-    paths
-        .iter()
-        .map(|path| attachments::prepare_file(path, &STATEMENT_TYPES))
-        .collect()
+    attachments::prepare_files(
+        paths,
+        &STATEMENT_TYPES,
+        MAX_STATEMENT_FILES,
+        &too_many_message(),
+    )
+}
+
+fn too_many_message() -> String {
+    format!("Keep it to at most {MAX_STATEMENT_FILES} files per statement")
 }
 
 fn too_many() -> AppError {
-    AppError::Validation(format!(
-        "Keep it to at most {MAX_STATEMENT_FILES} files per statement"
-    ))
-}
-
-fn file_info(row: &rusqlite::Row<'_>, offset: usize) -> rusqlite::Result<AttachmentInfo> {
-    Ok(AttachmentInfo {
-        guid: row.get(offset)?,
-        filename: row.get(offset + 1)?,
-        mime_type: row.get(offset + 2)?,
-        byte_size: row.get(offset + 3)?,
-        created_at: row.get(offset + 4)?,
-    })
+    AppError::Validation(too_many_message())
 }
 
 fn insert_files(
@@ -206,17 +198,22 @@ pub(crate) fn fetch_reconcile_statements_inner(
     )?;
     let files = stmt
         .query_map(params![account_guid], |row| {
-            Ok((row.get::<_, Option<String>>(0)?, file_info(row, 1)?))
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                attachments::attachment_info_from_row(row, 1)?,
+            ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    let mut by_batch: HashMap<String, Vec<AttachmentInfo>> = HashMap::new();
     for (batch, info) in files {
         match batch {
             None => pending.push(info),
-            Some(batch) => {
-                if let Some(statement) = finished.iter_mut().find(|s| s.guid == batch) {
-                    statement.files.push(info);
-                }
-            }
+            Some(batch) => by_batch.entry(batch).or_default().push(info),
+        }
+    }
+    for statement in &mut finished {
+        if let Some(batch_files) = by_batch.remove(&statement.guid) {
+            statement.files = batch_files;
         }
     }
     Ok(ReconcileStatements { pending, finished })
@@ -323,6 +320,14 @@ pub async fn add_reconcile_statement_files(
     state: State<'_, AppState>,
     input: StatementFilesAddInput,
 ) -> Result<Vec<AttachmentInfo>, AppError> {
+    if input.paths.is_empty() {
+        return Err(AppError::Validation(
+            "Pick a file to attach first".to_string(),
+        ));
+    }
+    if input.paths.len() > MAX_STATEMENT_FILES {
+        return Err(too_many());
+    }
     let batch_guid = input.batch_guid;
     let paths = input.paths;
     let prepared = run_io(move || prepare_statement_files(&paths)).await?;
@@ -364,7 +369,7 @@ pub async fn open_reconcile_statement_file(
     let (filename, data) =
         run_blocking(state.db.clone(), move |conn| fetch_blob(conn, &blob_guid)).await?;
     let dir = state.preview_dir.clone();
-    run_io(move || attachments::open_preview(&dir, &guid, &filename, &data)).await
+    run_io(move || attachments::open_preview(&dir, &guid, &filename, &data, &STATEMENT_TYPES)).await
 }
 
 #[cfg(test)]
@@ -586,5 +591,30 @@ mod tests {
         assert!(out.pending.is_empty());
         assert_eq!(out.finished.len(), 2);
         assert!(out.finished.iter().all(|s| s.files.is_empty()));
+    }
+
+    #[test]
+    fn statement_preview_allows_csv_and_rejects_disallowed_extensions() {
+        let root = tmp_dir("preview-types");
+        let dir = root.join(attachments::PREVIEW_DIR_NAME);
+        let csv = attachments::stage_preview(
+            &dir,
+            "sf-1",
+            "statement.csv",
+            b"date,amount\n",
+            &STATEMENT_TYPES,
+        )
+        .unwrap();
+        assert_eq!(csv.parent(), Some(dir.as_path()));
+        let err = attachments::open_preview(
+            &dir,
+            "sf-2",
+            "statement.desktop",
+            b"[Desktop Entry]\n",
+            &STATEMENT_TYPES,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), "validation");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

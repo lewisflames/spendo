@@ -170,7 +170,9 @@ pub(crate) fn with_conn<T>(
     if wrote && result.is_ok() {
         crate::book_file::keep_write_if_replaced(&conn)?;
     }
-    crate::book_file::refresh(&conn);
+    if wrote {
+        crate::book_file::refresh(&conn);
+    }
     // Swaps bump it under the same lock, so this is the book written to.
     let generation = db.generation.load(Ordering::SeqCst);
     drop(conn);
@@ -274,6 +276,42 @@ where
     let out = f()?;
     tx.commit().map_err(E::from)?;
     Ok(out)
+}
+
+/// RAII guard that disables `PRAGMA foreign_keys` for a scope and restores it
+/// to `ON` on drop (including panic unwind) or via [`Self::restore`].
+///
+/// `PRAGMA foreign_keys` cannot change while a transaction is active, so call
+/// [`Self::disable`] outside any transaction and keep the guard alive until
+/// after the transaction has committed or rolled back.
+pub(crate) struct ForeignKeysGuard<'a> {
+    conn: &'a Connection,
+    restored: bool,
+}
+
+impl<'a> ForeignKeysGuard<'a> {
+    pub(crate) fn disable(conn: &'a Connection) -> Result<Self> {
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+        Ok(Self {
+            conn,
+            restored: false,
+        })
+    }
+
+    pub(crate) fn restore(mut self) -> Result<()> {
+        self.restored = true;
+        self.conn.execute_batch("PRAGMA foreign_keys = ON;")
+    }
+}
+
+impl Drop for ForeignKeysGuard<'_> {
+    fn drop(&mut self) {
+        if !self.restored {
+            if let Err(e) = self.conn.execute_batch("PRAGMA foreign_keys = ON;") {
+                log::error!("failed to restore foreign_keys pragma: {e}");
+            }
+        }
+    }
 }
 
 /// Abort a background operation whose active book changed while it was
@@ -448,7 +486,7 @@ const SCHEMA: &str = "
 -- split amounts are integer units (version 4); `book_meta` holds the
 -- compatibility minimums (version 5); prices record their source (version 6),
 -- hand-entered ones too (`manual`, version 7); finished reconciliations keep
--- their statement files (version 8).
+-- their statement files (version 8); query performance indexes (version 9).
 -- Account deletion stays guarded in `accounts_mut.rs`; the FKs back it up.
 CREATE TABLE IF NOT EXISTS commodities (
 	guid TEXT PRIMARY KEY,
@@ -504,16 +542,17 @@ CREATE TABLE IF NOT EXISTS prices (
 	source TEXT
 ) STRICT;
 
-CREATE INDEX IF NOT EXISTS idx_transactions_post_date ON transactions(post_date);
 CREATE INDEX IF NOT EXISTS idx_transactions_post_date_guid ON transactions(post_date, guid);
-CREATE INDEX IF NOT EXISTS idx_splits_tx_guid ON splits(tx_guid);
-CREATE INDEX IF NOT EXISTS idx_splits_account_guid ON splits(account_guid);
+CREATE INDEX IF NOT EXISTS idx_splits_tx_account ON splits(tx_guid, account_guid);
+CREATE INDEX IF NOT EXISTS idx_splits_account_rec_tx ON splits(account_guid, COALESCE(reconcile_state, 'n'), tx_guid);
 CREATE INDEX IF NOT EXISTS idx_accounts_account_type ON accounts(account_type);
 CREATE INDEX IF NOT EXISTS idx_accounts_parent_guid ON accounts(parent_guid);
+CREATE INDEX IF NOT EXISTS idx_accounts_commodity_guid ON accounts(commodity_guid);
 CREATE INDEX IF NOT EXISTS idx_prices_commodity_guid_date ON prices(commodity_guid, date);
 CREATE INDEX IF NOT EXISTS idx_prices_currency_guid_date ON prices(currency_guid, date);
+CREATE INDEX IF NOT EXISTS idx_prices_day_rank_desc ON prices(commodity_guid, substr(date, 1, 10) DESC, (source IS 'manual') DESC, date DESC, guid DESC);
 CREATE INDEX IF NOT EXISTS idx_commodities_mnemonic ON commodities(mnemonic);
-CREATE INDEX IF NOT EXISTS idx_transactions_payee ON transactions(payee_guid);
+CREATE INDEX IF NOT EXISTS idx_transactions_payee_date ON transactions(payee_guid, post_date DESC) WHERE payee_guid IS NOT NULL;
 
 -- Yearly budget per expense account, in hundredths of the report currency.
 CREATE TABLE IF NOT EXISTS budgets (
@@ -529,8 +568,6 @@ CREATE TABLE IF NOT EXISTS refresh_log (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	refreshed_at TEXT NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS idx_budgets_account_year ON budgets(account_guid, year);
 
 CREATE TABLE IF NOT EXISTS symbol_overrides (
 	commodity_guid TEXT PRIMARY KEY,
@@ -611,6 +648,8 @@ CREATE TABLE IF NOT EXISTS reconcile_batch_splits (
 	split_guid TEXT NOT NULL REFERENCES splits(guid) ON DELETE CASCADE,
 	PRIMARY KEY (batch_guid, split_guid)
 );
+
+CREATE INDEX IF NOT EXISTS idx_reconcile_batch_splits_split ON reconcile_batch_splits(split_guid);
 
 -- Statement files kept with a finished reconciliation (version 8): a PDF,
 -- the statement CSV or a picture, at most `MAX_STATEMENT_FILES` per batch
@@ -750,12 +789,19 @@ pub fn connect_db(db_path: &PathBuf) -> Result<Connection> {
     Ok(conn)
 }
 
-/// Shared connection configuration: FK enforcement on every connection, a busy
-/// timeout so a second process or tool touching the file waits instead of
-/// failing instantly with `database is locked`, and rollback-journal mode for
-/// file-backed books (in-memory DBs have no journal file).
+/// Shared connection configuration: FK enforcement, connection-local page cache
+/// and in-memory temp store, prepared statement caching, a busy timeout so a
+/// second process or tool touching the file waits instead of failing instantly
+/// with `database is locked`, and rollback-journal mode for file-backed books
+/// (in-memory DBs have no journal file). Deliberately leaves `mmap_size` off
+/// so sync tools replacing the file never trigger `SIGBUS`.
 fn configure_connection(conn: &Connection, file_backed: bool) -> Result<()> {
-    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         PRAGMA cache_size = -32000;
+         PRAGMA temp_store = MEMORY;",
+    )?;
+    conn.set_prepared_statement_cache_capacity(64);
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     if file_backed {
         use_rollback_journal(conn)?;
@@ -880,17 +926,17 @@ pub fn clear_db(conn: &Connection) -> Result<()> {
         let rows = stmt.query_map([], |r| r.get(0))?;
         rows.collect::<Result<_>>()?
     };
-    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    let fk = ForeignKeysGuard::disable(conn)?;
     let drops = tables.iter().try_for_each(|table| {
         conn.execute_batch(&format!(
             "DROP TABLE IF EXISTS \"{}\";",
             table.replace('"', "\"\"")
         ))
     });
-    // Restore foreign keys on every path: a failed drop must not leave the
-    // live connection with FK enforcement off (orphan handling depends on real
-    // FK errors).
-    let restore = conn.execute_batch("PRAGMA foreign_keys = ON;");
+    // Restore foreign keys on every path: a failed drop (or panic) must not
+    // leave the live connection with FK enforcement off (orphan handling
+    // depends on real FK errors).
+    let restore = fk.restore();
     drops?;
     restore?;
     init_db(conn)
@@ -1137,14 +1183,112 @@ mod tests {
             assert!(tables.contains(&expected.to_string()), "missing {expected}");
         }
 
-        let indexes: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_budgets_account_year'",
-                [],
-                |r| r.get(0),
-            )
+        for expected in [
+            "idx_prices_day_rank_desc",
+            "idx_accounts_commodity_guid",
+            "idx_reconcile_batch_splits_split",
+            "idx_splits_account_rec_tx",
+            "idx_splits_tx_account",
+            "idx_transactions_payee_date",
+        ] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [expected],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "missing index {expected}");
+        }
+        for dropped in [
+            "idx_transactions_post_date",
+            "idx_budgets_account_year",
+            "idx_splits_tx_guid",
+            "idx_splits_account_guid",
+            "idx_transactions_payee",
+        ] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [dropped],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0, "redundant index {dropped} should not exist");
+        }
+    }
+
+    #[test]
+    fn configure_connection_applies_tuning_pragmas() {
+        let (dir, path) = tmp_book("tuning");
+        let conn = connect_db(&path).unwrap();
+        init_db(&conn).unwrap();
+        let fk: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(indexes, 1);
+        let cache: i64 = conn
+            .query_row("PRAGMA cache_size", [], |r| r.get(0))
+            .unwrap();
+        let temp: i64 = conn
+            .query_row("PRAGMA temp_store", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(fk, 1);
+        assert_eq!(cache, -32000);
+        assert_eq!(temp, 2); // MEMORY
+        drop(conn);
+
+        let ro = connect_book_read_only(&path).unwrap();
+        let ro_cache: i64 = ro.query_row("PRAGMA cache_size", [], |r| r.get(0)).unwrap();
+        let ro_temp: i64 = ro.query_row("PRAGMA temp_store", [], |r| r.get(0)).unwrap();
+        assert_eq!(ro_cache, -32000);
+        assert_eq!(ro_temp, 2);
+        drop(ro);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn foreign_keys_guard_restores_on_restore_drop_and_panic() {
+        let conn = Connection::open_in_memory().unwrap();
+        configure_connection(&conn, false).unwrap();
+        init_db(&conn).unwrap();
+        let fk_enabled = |c: &Connection| -> bool {
+            c.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+                == 1
+        };
+        assert!(fk_enabled(&conn));
+
+        // Explicit restore.
+        let guard = ForeignKeysGuard::disable(&conn).unwrap();
+        assert!(!fk_enabled(&conn));
+        guard.restore().unwrap();
+        assert!(fk_enabled(&conn));
+
+        // Implicit drop.
+        {
+            let _guard = ForeignKeysGuard::disable(&conn).unwrap();
+            assert!(!fk_enabled(&conn));
+        }
+        assert!(fk_enabled(&conn));
+
+        // Panic unwind (including with an active transaction rolled back first).
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = ForeignKeysGuard::disable(&conn).unwrap();
+            let _ = with_tx_err(&conn, || -> Result<(), AppError> {
+                conn.execute(
+                    "INSERT INTO commodities (guid, mnemonic, namespace) VALUES ('c-p', 'EUR', 'CURRENCY')",
+                    [],
+                )?;
+                panic!("unwind inside fk guard");
+            });
+        }));
+        assert!(panicked.is_err());
+        assert!(fk_enabled(&conn), "FK must be restored after panic unwind");
+        assert!(conn.is_autocommit());
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM commodities", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
     }
 
     #[test]

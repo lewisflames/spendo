@@ -32,7 +32,7 @@ use crate::backups::{self, BackupReason};
 use crate::db::AppError;
 
 /// Schema version `db::SCHEMA` creates and every opened book is migrated to.
-pub const CURRENT_VERSION: i32 = 8;
+pub const CURRENT_VERSION: i32 = 9;
 
 /// What a migration breaks for Spendo versions older than it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +84,10 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         run: statement_files,
+        breaks: Breaks::Nothing,
+    },
+    Migration {
+        run: query_indexes,
         breaks: Breaks::Nothing,
     },
 ];
@@ -638,6 +642,33 @@ fn statement_files(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch(V8_RECONCILE_STATEMENT_FILES)
 }
 
+/// v9 index changes, frozen as `db::SCHEMA` creates them: the `CREATE INDEX`
+/// text must match `db::SCHEMA` exactly (`migrated_books_match_a_fresh_one`).
+const V9_INDEXES: &str = "
+DROP INDEX IF EXISTS idx_transactions_post_date;
+DROP INDEX IF EXISTS idx_budgets_account_year;
+DROP INDEX IF EXISTS idx_splits_tx_guid;
+DROP INDEX IF EXISTS idx_splits_account_guid;
+DROP INDEX IF EXISTS idx_transactions_payee;
+
+CREATE INDEX IF NOT EXISTS idx_prices_day_rank_desc ON prices(commodity_guid, substr(date, 1, 10) DESC, (source IS 'manual') DESC, date DESC, guid DESC);
+CREATE INDEX IF NOT EXISTS idx_accounts_commodity_guid ON accounts(commodity_guid);
+CREATE INDEX IF NOT EXISTS idx_reconcile_batch_splits_split ON reconcile_batch_splits(split_guid);
+CREATE INDEX IF NOT EXISTS idx_splits_account_rec_tx ON splits(account_guid, COALESCE(reconcile_state, 'n'), tx_guid);
+CREATE INDEX IF NOT EXISTS idx_splits_tx_account ON splits(tx_guid, account_guid);
+CREATE INDEX IF NOT EXISTS idx_transactions_payee_date ON transactions(payee_guid, post_date DESC) WHERE payee_guid IS NOT NULL;
+";
+
+/// v8 → v9: replace redundant and narrow indexes with covering/expression
+/// indexes for hot queries (`DAY_PRICES`, holdings search, reconcile splits,
+/// payee history, and `reconcile_batch_splits` FK deletes).
+///
+/// Breaks nothing: indexes only. Older writers (`>= 7`) keep reading and
+/// writing the book and SQLite maintains the indexes automatically.
+fn query_indexes(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(V9_INDEXES)
+}
+
 /// Schema version stored in the book (`0` for books saved before versioning).
 pub fn schema_version(conn: &Connection) -> rusqlite::Result<i32> {
     conn.query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -765,10 +796,10 @@ fn run_migrations(
         backups::before_change(conn, dir, BackupReason::BeforeMigrate)?;
     }
     // `foreign_keys` can't change inside a transaction, so it is switched off
-    // around it and restored on every path.
-    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    // around it and restored on every path (including unwind).
+    let fk = crate::db::ForeignKeysGuard::disable(conn)?;
     let result = apply(conn, migrations, version.max(1));
-    let restore = conn.execute_batch("PRAGMA foreign_keys = ON;");
+    let restore = fk.restore();
     result.map_err(|e| {
         log::error!("book upgrade to schema v{target} failed, rolled back: {e}");
         AppError::Internal(format!(
@@ -776,6 +807,9 @@ fn run_migrations(
         ))
     })?;
     restore?;
+    if let Err(e) = conn.execute_batch("PRAGMA optimize;") {
+        log::warn!("PRAGMA optimize after book upgrade failed: {e}");
+    }
     log::info!("book upgraded to schema v{target}");
     Ok(())
 }
@@ -858,6 +892,9 @@ mod tests {
     /// The same household at version 7, with a hand-entered price on a
     /// security priced by hand only.
     const FIXTURE_V7: &str = include_str!("migrations/fixtures/v7.sql");
+    /// The same household at version 8, with a statement file kept on its
+    /// finished reconciliation batch.
+    const FIXTURE_V8: &str = include_str!("migrations/fixtures/v8.sql");
 
     /// Tables a version 3 book no longer has.
     const GONE_IN_V3: &[&str] = &[
@@ -896,10 +933,15 @@ mod tests {
             .unwrap()
     }
 
-    /// `(type, name, sql)` of every schema object, for comparing books.
+    /// `(type, name, sql)` of every schema object (excluding SQLite's analyzer
+    /// stats tables created by `PRAGMA optimize`), for comparing books.
     fn schema_of(conn: &Connection) -> Vec<(String, String, Option<String>)> {
         let mut stmt = conn
-            .prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")
+            .prepare(
+                "SELECT type, name, sql FROM sqlite_master
+                 WHERE name NOT LIKE 'sqlite\\_stat%' ESCAPE '\\'
+                 ORDER BY type, name",
+            )
             .unwrap();
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .unwrap()
@@ -960,6 +1002,7 @@ mod tests {
             (5, FIXTURE_V5, 20, 46, ("t-rent1", "Landlord")),
             (6, FIXTURE_V6, 20, 46, ("t-rent1", "Landlord")),
             (7, FIXTURE_V7, 20, 46, ("t-rent1", "Landlord")),
+            (8, FIXTURE_V8, 20, 46, ("t-rent1", "Landlord")),
         ] {
             let dir = tmp_dir(&format!("v{version}"));
             let app = dir.join("app");
@@ -1336,6 +1379,7 @@ mod tests {
             (FIXTURE_V5, 5),
             (FIXTURE_V6, 6),
             (FIXTURE_V7, 7),
+            (FIXTURE_V8, 8),
         ] {
             let conn = memory_book(sql, version);
             migrate(&conn, None).unwrap();
@@ -1647,5 +1691,67 @@ mod tests {
             .unwrap();
         assert_eq!(batch, None);
         assert_healthy(&conn);
+    }
+
+    #[test]
+    fn v9_updates_indexes_and_stays_compatible_with_v7_and_v8_writers() {
+        let conn = memory_book(FIXTURE_V8, 8);
+        migrate(&conn, None).unwrap();
+        assert_healthy(&conn);
+        assert_eq!(schema_version(&conn).unwrap(), CURRENT_VERSION);
+        assert_eq!(stored_minimums(&conn).unwrap(), Some((4, 7)));
+        assert_eq!(access_at(&conn, 8).unwrap(), BookAccess::ReadWrite);
+        assert_eq!(access_at(&conn, 7).unwrap(), BookAccess::ReadWrite);
+        assert_eq!(count(&conn, "reconcile_statement_files"), 1);
+
+        let has_index = |name: &str| -> bool {
+            conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
+                [name],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        for added in [
+            "idx_prices_day_rank_desc",
+            "idx_accounts_commodity_guid",
+            "idx_reconcile_batch_splits_split",
+            "idx_splits_account_rec_tx",
+            "idx_splits_tx_account",
+            "idx_transactions_payee_date",
+        ] {
+            assert!(has_index(added), "missing v9 index {added}");
+        }
+        for dropped in [
+            "idx_transactions_post_date",
+            "idx_budgets_account_year",
+            "idx_splits_tx_guid",
+            "idx_splits_account_guid",
+            "idx_transactions_payee",
+        ] {
+            assert!(!has_index(dropped), "dropped index {dropped} survived");
+        }
+    }
+
+    #[test]
+    fn migrate_does_not_touch_current_or_read_only_books() {
+        let dir = tmp_dir("unchanged-v9");
+        let path = dir.join("book.spendo");
+        let conn = db::connect_db(&path).unwrap();
+        db::init_db(&conn).unwrap();
+        drop(conn);
+        let before = std::fs::read(&path).unwrap();
+
+        let conn = db::connect_db(&path).unwrap();
+        migrate(&conn, None).unwrap();
+        drop(conn);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        let ro = db::connect_book_read_only(&path).unwrap();
+        migrate(&ro, None).unwrap();
+        drop(ro);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

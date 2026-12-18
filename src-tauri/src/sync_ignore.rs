@@ -25,6 +25,8 @@ const IGNORE_FILE: &str = ".stignore";
 const FOLDER_MARKER: &str = ".stfolder";
 /// Brace alternatives expanded per pattern before giving up on it.
 const MAX_ALTERNATIVES: usize = 256;
+/// Maximum brace nesting (and expansion recursion) depth before giving up.
+const MAX_BRACE_DEPTH: usize = 16;
 /// A larger ignore file isn't read: it's not something a person wrote.
 const MAX_IGNORE_BYTES: u64 = 1 << 20;
 
@@ -71,8 +73,15 @@ struct Rule {
 }
 
 /// Expand `{a,b}` alternatives (nested too) into separate patterns. `None`
-/// for an unbalanced brace or too many alternatives.
+/// for an unbalanced brace, excessive nesting/recursion, or too many alternatives.
 fn expand_braces(pattern: &str, escapes: bool) -> Option<Vec<String>> {
+    expand_braces_inner(pattern, escapes, 0)
+}
+
+fn expand_braces_inner(pattern: &str, escapes: bool, recursion: usize) -> Option<Vec<String>> {
+    if recursion > MAX_BRACE_DEPTH {
+        return None;
+    }
     let chars: Vec<char> = pattern.chars().collect();
     // The first top-level `{` and its matching `}`.
     let mut open = None;
@@ -86,6 +95,9 @@ fn expand_braces(pattern: &str, escapes: bool) -> Option<Vec<String>> {
                     open = Some(i);
                 }
                 depth += 1;
+                if depth > MAX_BRACE_DEPTH {
+                    return None;
+                }
             }
             '}' => {
                 depth = depth.checked_sub(1)?;
@@ -93,9 +105,17 @@ fn expand_braces(pattern: &str, escapes: bool) -> Option<Vec<String>> {
                     let start = open?;
                     let prefix: String = chars[..start].iter().collect();
                     let suffix: String = chars[i + 1..].iter().collect();
+                    let alts = split_alternatives(&chars[start + 1..i], escapes);
+                    if alts.len() > MAX_ALTERNATIVES {
+                        return None;
+                    }
                     let mut out = Vec::new();
-                    for alt in split_alternatives(&chars[start + 1..i], escapes) {
-                        for tail in expand_braces(&format!("{prefix}{alt}{suffix}"), escapes)? {
+                    for alt in alts {
+                        for tail in expand_braces_inner(
+                            &format!("{prefix}{alt}{suffix}"),
+                            escapes,
+                            recursion + 1,
+                        )? {
                             out.push(tail);
                             if out.len() > MAX_ALTERNATIVES {
                                 return None;
@@ -154,10 +174,18 @@ fn tokenize(glob: &str, escapes: bool) -> Option<Vec<Tok>> {
                 i += 1;
             }
             '*' if chars.get(i + 1) == Some(&'*') => {
-                toks.push(Tok::Super);
+                match toks.last_mut() {
+                    Some(Tok::Super) => {}
+                    Some(last @ Tok::Star) => *last = Tok::Super,
+                    _ => toks.push(Tok::Super),
+                }
                 i += 1;
             }
-            '*' => toks.push(Tok::Star),
+            '*' => {
+                if !matches!(toks.last(), Some(Tok::Star | Tok::Super)) {
+                    toks.push(Tok::Star);
+                }
+            }
             '?' => toks.push(Tok::One),
             '[' => {
                 let mut j = i + 1;
@@ -196,31 +224,57 @@ fn tokenize(glob: &str, escapes: bool) -> Option<Vec<Tok>> {
     Some(toks)
 }
 
+/// Iterative O(|toks| * |s|) two-row DP glob matcher (no exponential
+/// backtracking on repeated `*`/`**` wildcards).
 fn matches(toks: &[Tok], s: &[char]) -> bool {
-    let Some((tok, rest)) = toks.split_first() else {
-        return s.is_empty();
-    };
-    match tok {
-        Tok::Star => {
-            let run = s.iter().position(|&c| c == '/').unwrap_or(s.len());
-            (0..=run).any(|i| matches(rest, &s[i..]))
-        }
-        Tok::Super => (0..=s.len()).any(|i| matches(rest, &s[i..])),
-        _ => {
-            let Some((&c, tail)) = s.split_first() else {
-                return false;
-            };
-            let hit = match tok {
-                Tok::Lit(l) => *l == c,
-                Tok::One => c != '/',
-                Tok::Class { negated, ranges } => {
-                    c != '/' && ranges.iter().any(|&(lo, hi)| lo <= c && c <= hi) != *negated
+    let n = s.len();
+    let mut prev = vec![false; n + 1];
+    let mut curr = vec![false; n + 1];
+    prev[0] = true;
+
+    for tok in toks {
+        match tok {
+            Tok::Super => {
+                let mut seen = false;
+                for j in 0..=n {
+                    seen |= prev[j];
+                    curr[j] = seen;
                 }
-                Tok::Star | Tok::Super => unreachable!(),
-            };
-            hit && matches(rest, tail)
+            }
+            Tok::Star => {
+                curr[0] = prev[0];
+                for j in 1..=n {
+                    curr[j] = if s[j - 1] == '/' {
+                        prev[j]
+                    } else {
+                        prev[j] || curr[j - 1]
+                    };
+                }
+            }
+            Tok::Lit(_) | Tok::One | Tok::Class { .. } => {
+                curr[0] = false;
+                for j in 1..=n {
+                    let c = s[j - 1];
+                    let hit = match tok {
+                        Tok::Lit(l) => *l == c,
+                        Tok::One => c != '/',
+                        Tok::Class { negated, ranges } => {
+                            c != '/'
+                                && ranges.iter().any(|&(lo, hi)| lo <= c && c <= hi) != *negated
+                        }
+                        Tok::Star | Tok::Super => unreachable!(),
+                    };
+                    curr[j] = prev[j - 1] && hit;
+                }
+            }
+        }
+        std::mem::swap(&mut prev, &mut curr);
+        if !prev.iter().any(|&v| v) {
+            return false;
         }
     }
+
+    prev[n]
 }
 
 /// Parse one `.stignore` line the way Syncthing does. `Ok(None)` for blank
@@ -569,5 +623,60 @@ mod tests {
         assert_eq!(check_book(&book, false), None);
 
         std::fs::remove_dir_all(&outer).unwrap();
+    }
+
+    #[test]
+    fn tokenize_collapses_consecutive_wildcards() {
+        assert_eq!(tokenize("***", true), Some(vec![Tok::Super]));
+        assert_eq!(tokenize("****", true), Some(vec![Tok::Super]));
+        assert_eq!(
+            tokenize("a***b", true),
+            Some(vec![Tok::Lit('a'), Tok::Super, Tok::Lit('b')])
+        );
+        assert_eq!(
+            tokenize("**/**", true),
+            Some(vec![Tok::Super, Tok::Lit('/'), Tok::Super])
+        );
+    }
+
+    #[test]
+    fn pathological_wildcard_patterns_and_deep_braces_finish_immediately() {
+        // Patterns that caused exponential backtracking in the old recursive matcher.
+        let long_path = format!(
+            "{}/abcdefabcdefabcdefabcdefabcdef.spendo-journal",
+            "dir/".repeat(25)
+        );
+        for pattern in [
+            "**/*a*b*c*d*e*f*x",
+            "**/*a*a*a*a*a*a*a*a*a*a*x",
+            "***/*a**b**c**d**e**f*x",
+            "**/a/**/b/**/c/**/d/**/e/**/f/**/x",
+        ] {
+            assert_eq!(
+                evaluate(pattern, &long_path, false),
+                Verdict::Synced,
+                "{pattern}"
+            );
+        }
+        // Positive match with many wildcards still succeeds.
+        assert_eq!(
+            evaluate("**/*a*b*c*d*e*f*.spendo-journal", &long_path, false),
+            Verdict::Ignored
+        );
+
+        // Deeply nested braces and long sequential brace chains bail out safely
+        // as Unknown instead of overflowing the stack.
+        let deeply_nested = format!(
+            "{}journal{}",
+            "{".repeat(MAX_BRACE_DEPTH + 10),
+            "}".repeat(MAX_BRACE_DEPTH + 10)
+        );
+        assert_eq!(verdict(&deeply_nested), Verdict::Unknown);
+
+        let many_groups = "{a}".repeat(MAX_BRACE_DEPTH + 10);
+        assert_eq!(verdict(&many_groups), Verdict::Unknown);
+
+        let many_alts = format!("{{{}}}", vec!["a"; MAX_ALTERNATIVES + 5].join(","));
+        assert_eq!(verdict(&many_alts), Verdict::Unknown);
     }
 }

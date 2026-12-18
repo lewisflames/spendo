@@ -36,7 +36,7 @@ pub struct UndoEntry {
 
 struct Entry {
     public: UndoEntry,
-    inverse: Vec<u8>,
+    inverse: Arc<[u8]>,
     /// Bulk changes take a safety snapshot before they are undone, like the
     /// bulk edit itself.
     bulk: bool,
@@ -83,7 +83,7 @@ impl UndoStack {
         inner
     }
 
-    fn push(&self, label: String, inverse: Vec<u8>, bulk: bool) -> Option<UndoEntry> {
+    fn push(&self, label: String, inverse: Arc<[u8]>, bulk: bool) -> Option<UndoEntry> {
         if inverse.len() > MAX_BYTES {
             log::info!(
                 "change too large to undo ({} bytes), not recorded",
@@ -159,9 +159,13 @@ pub(crate) fn record<T>(
     // The change is committed now; failing to record it must not report the
     // command as failed.
     let entry = match label(&out) {
-        Some(label) if !session.is_empty() => match inverse_of(&mut session) {
+        Some(label) if !session.is_empty() => match inverse_of_bounded(&mut session, MAX_BYTES) {
             Ok(inverse) => stack.push(label, inverse, bulk),
-            Err(e) => {
+            Err(InverseError::TooLarge) => {
+                log::info!("change too large to undo (>{MAX_BYTES} bytes), not recorded");
+                None
+            }
+            Err(InverseError::Db(e)) => {
                 log::error!("couldn't record a change for undo: {e}");
                 None
             }
@@ -171,12 +175,72 @@ pub(crate) fn record<T>(
     Ok((out, entry))
 }
 
-fn inverse_of(session: &mut Session<'_>) -> rusqlite::Result<Vec<u8>> {
-    let mut changeset = Vec::new();
-    session.changeset_strm(&mut changeset)?;
-    let mut inverse = Vec::new();
-    rusqlite::session::invert_strm(&mut changeset.as_slice(), &mut inverse)?;
-    Ok(inverse)
+const UNDO_TOO_LARGE: &str = "undo changeset exceeded memory cap";
+
+/// Sink for SQLite session streaming that aborts once `limit` bytes would be
+/// exceeded, so huge changes (e.g. bulk-deleting transactions with large
+/// attachments) never buffer unbounded memory before being discarded.
+struct BoundedWriter {
+    buf: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl BoundedWriter {
+    fn new(limit: usize) -> Self {
+        Self {
+            buf: Vec::new(),
+            limit,
+            exceeded: false,
+        }
+    }
+
+    fn into_inner(self) -> Vec<u8> {
+        self.buf
+    }
+}
+
+impl std::io::Write for BoundedWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.buf.len().saturating_add(data.len()) > self.limit {
+            self.exceeded = true;
+            return Err(std::io::Error::other(UNDO_TOO_LARGE));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+enum InverseError {
+    TooLarge,
+    Db(rusqlite::Error),
+}
+
+fn inverse_of_bounded(session: &mut Session<'_>, limit: usize) -> Result<Arc<[u8]>, InverseError> {
+    let mut changeset = BoundedWriter::new(limit);
+    if let Err(e) = session.changeset_strm(&mut changeset) {
+        return Err(if changeset.exceeded {
+            InverseError::TooLarge
+        } else {
+            InverseError::Db(e)
+        });
+    }
+    let changeset = changeset.into_inner();
+    let mut inverse = BoundedWriter::new(limit);
+    if let Err(e) = rusqlite::session::invert_strm(&mut changeset.as_slice(), &mut inverse) {
+        return Err(if inverse.exceeded {
+            InverseError::TooLarge
+        } else {
+            InverseError::Db(e)
+        });
+    }
+    drop(changeset);
+    Ok(Arc::from(inverse.into_inner()))
 }
 
 /// Why an inverse couldn't be applied: the entry is useless from now on.
@@ -210,7 +274,7 @@ pub(crate) fn undo_inner(
     let (public, inverse, bulk) = {
         let inner = stack.current();
         let entry = &inner.entries[UndoStack::position(&inner, id)?];
-        (entry.public.clone(), entry.inverse.clone(), entry.bulk)
+        (entry.public.clone(), Arc::clone(&entry.inverse), entry.bulk)
     };
     db::ensure_writable(conn)?;
     if bulk {
@@ -238,8 +302,8 @@ pub(crate) fn undo_inner(
 /// deleted that a restored split needs) refuses the undo.
 fn apply_inverse(conn: &Connection, inverse: &[u8]) -> Result<Result<(), Refused>, AppError> {
     // `foreign_keys` can't change inside a transaction, so it is switched off
-    // around it and restored on every path.
-    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    // around it and restored on every path (including unwind).
+    let fk = db::ForeignKeysGuard::disable(conn)?;
     let result = db::with_tx_err(conn, || {
         let violations_before = crate::migrations::foreign_key_violations(conn)?;
         let applied = conn.apply_strm(
@@ -261,7 +325,7 @@ fn apply_inverse(conn: &Connection, inverse: &[u8]) -> Result<Result<(), Refused
         }
         Ok(())
     });
-    let restore = conn.execute_batch("PRAGMA foreign_keys = ON;");
+    let restore = fk.restore();
     let outcome = match result {
         Ok(()) => Ok(Ok(())),
         Err(Undo::Refused(refused)) => Ok(Err(refused)),
@@ -644,5 +708,79 @@ mod tests {
         })
         .unwrap();
         assert_eq!(writes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn bounded_writer_and_session_streaming_abort_past_cap() {
+        use std::io::Write;
+        let mut writer = BoundedWriter::new(4);
+        assert_eq!(writer.write(b"ab").unwrap(), 2);
+        assert_eq!(writer.write(b"cd").unwrap(), 2);
+        assert!(!writer.exceeded);
+        let err = writer.write(b"e").unwrap_err();
+        assert!(writer.exceeded);
+        assert!(err.to_string().contains(UNDO_TOO_LARGE), "{err}");
+        assert_eq!(writer.into_inner(), b"abcd");
+
+        // End-to-end with a real SQLite session: a blob change exceeding the
+        // streaming cap returns `TooLarge` instead of buffering the whole blob.
+        let (conn, _, _) = setup();
+        let big_blob = vec![0x42u8; 4096];
+        let mut session = Session::new(&conn).unwrap();
+        session.attach::<&str>(None).unwrap();
+        conn.execute(
+            "INSERT INTO attachments (guid, tx_guid, filename, mime_type, byte_size, data, created_at)
+             VALUES ('a-big', 't1', 'big.pdf', 'application/pdf', 4096, ?1, '2026-01-01')",
+            [&big_blob],
+        )
+        .unwrap();
+        assert!(matches!(
+            inverse_of_bounded(&mut session, 1024),
+            Err(InverseError::TooLarge)
+        ));
+        let inverse = inverse_of_bounded(&mut session, 16 * 1024).unwrap();
+        assert!(inverse.len() > 4096);
+    }
+
+    #[test]
+    fn apply_inverse_restores_foreign_keys_on_refusal_and_error() {
+        let (conn, stack, _) = setup();
+        let fk_on = |c: &Connection| -> i64 {
+            c.query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+                .unwrap()
+        };
+
+        // Malformed changeset triggers an error inside `apply_inverse`.
+        assert!(apply_inverse(&conn, b"not-a-valid-changeset").is_err());
+        assert_eq!(fk_on(&conn), 1, "FK restored after apply_strm error");
+
+        // Refused::Changed also leaves foreign keys enabled.
+        rec(
+            &conn,
+            &stack,
+            "Edit",
+            "UPDATE transactions SET num = '1' WHERE guid = 't1'",
+        )
+        .unwrap();
+        conn.execute("UPDATE transactions SET num = '2' WHERE guid = 't1'", [])
+            .unwrap();
+        assert!(undo_inner(&conn, &stack, None, None).is_err());
+        assert_eq!(fk_on(&conn), 1, "FK restored after conflict refusal");
+
+        // Refused::Linked also leaves foreign keys enabled.
+        rec(
+            &conn,
+            &stack,
+            "Add",
+            "INSERT INTO transactions (guid, post_date) VALUES ('t2', '2026-01-06')",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO transaction_tags (tx_guid, tag_guid) VALUES ('t2', 'g1')",
+            [],
+        )
+        .unwrap();
+        assert!(undo_inner(&conn, &stack, None, None).is_err());
+        assert_eq!(fk_on(&conn), 1, "FK restored after FK check refusal");
     }
 }
