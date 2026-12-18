@@ -1008,10 +1008,7 @@ export type ImportRuleInput = {
 
 /**  Who replaces this install's files with a new release. */
 export type InstallKind = 
-/**
- *  The updater can: the macOS app bundle, a running AppImage, or a
- *  Windows installer.
- */
+/**  The updater can: the macOS app bundle or a running AppImage. */
 "selfUpdate" | 
 /**
  *  A system package (deb or rpm, such as the AUR's `spendo-bin`) owns the
