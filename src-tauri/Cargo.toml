@@ -5,13 +5,11 @@ edition = "2021"
 
 [lib]
 name = "spendo_app_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [features]
-production = ["tauri/custom-protocol"]
 # Debug builds of the smoke suite only (`bun run test:smoke`, `src/smoke.rs`).
 smoke = []
 
@@ -22,7 +20,8 @@ tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 rusqlite = { version = "0.40", features = ["bundled", "backup", "session"] }
-reqwest = { version = "0.13", features = ["json"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "http2", "system-proxy", "charset", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tokio = { version = "1", features = ["rt", "macros", "sync"] }
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
@@ -44,8 +43,13 @@ tauri-plugin-window-state = "2"
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }
 
+[lints.clippy]
+unwrap_used = "warn"
+todo = "warn"
+unimplemented = "warn"
+
 [profile.release]
 codegen-units = 1
 lto = true
-opt-level = "s"
+opt-level = 2
 strip = true

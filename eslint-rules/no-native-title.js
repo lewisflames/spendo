@@ -2,11 +2,11 @@
  * AGENTS.md: hints use the `tooltip` attachment, never a native `title`.
  *
  * Reports a `title` attribute on an HTML element, and on a component imported
- * from `$lib/components/ui/` or `bits-ui`: those pass unknown props on to
- * their DOM element. Hand-written components with a `title` prop (PageHeader,
- * KpiCard, …) are fine.
+ * from `$lib/components/ui/`, `bits-ui` or `write-button`: those pass unknown
+ * props on to their DOM element. Hand-written components with a `title` prop
+ * (PageHeader, KpiCard, …) are fine.
  */
-const PASS_THROUGH = /^(\$lib\/components\/ui\/|bits-ui$)/;
+const PASS_THROUGH = /^(\$lib\/components\/ui\/|bits-ui$)|(?:^|\/)write-button(?:\.svelte)?$/;
 
 /** The root identifier of `Command.Item` or `Button`. */
 function rootName(name) {

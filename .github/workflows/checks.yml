@@ -26,6 +26,13 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+
       - run: bun install --frozen-lockfile
 
       - run: bun run check
@@ -33,6 +40,8 @@ jobs:
       - run: bun run lint
 
       - run: bun run test
+
+      - run: bun run build
 
   rust:
     runs-on: ubuntu-22.04
@@ -52,10 +61,19 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
 
+      # A third-party list the image ships sometimes fails the update; the
+      # install still fails on a missing package.
       - name: Install Linux dependencies
         run: |
-          sudo apt-get update
+          sudo apt-get update || echo "::warning::apt-get update failed; installing from the lists it got"
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
 
       # The Tauri CLI comes from the JS workspace; `generate_context!` needs the
       # gitignored icon set at compile time.
@@ -71,6 +89,10 @@ jobs:
       - name: cargo clippy
         working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings
+
+      - name: cargo clippy (smoke)
+        working-directory: src-tauri
+        run: cargo clippy --all-targets --features smoke -- -D warnings
 
       - name: cargo test
         working-directory: src-tauri
@@ -103,6 +125,13 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
 
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+
       - run: bun install --frozen-lockfile
 
       - name: Generate icons
@@ -134,10 +163,29 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+
       - run: bun install --frozen-lockfile
 
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-webkit-${{ hashFiles('bun.lock') }}
+
       - name: Install Playwright browsers
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: bunx playwright install --with-deps webkit
+
+      - name: Install Playwright system dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: bunx playwright install-deps webkit
 
       - run: bun run test:e2e --project=webkit
 
@@ -176,12 +224,27 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
 
+      # Restored after rust-cache (and saved before rust-cache's post cleanup)
+      # so tauri-driver isn't recompiled from scratch on every run.
+      - name: Cache tauri-driver
+        uses: actions/cache@v4
+        with:
+          path: src-tauri/target/smoke-tools
+          key: ${{ runner.os }}-tauri-driver-${{ hashFiles('scripts/smoke-setup.ts') }}
+
       # A third-party list the image ships (packages.microsoft.com) sometimes
       # fails the update with a 403; the install still fails on a missing package.
       - name: Install Linux dependencies
         run: |
           sudo apt-get update || echo "::warning::apt-get update failed; installing from the lists it got"
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf webkit2gtk-driver xvfb
+
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
 
       - run: bun install --frozen-lockfile
 

@@ -8,6 +8,12 @@ on:
       - 'docs/screenshots/**'
       - 'src-tauri/icons/app-icon.svg'
       - '.github/workflows/pages.yml'
+  pull_request:
+    paths:
+      - 'site/**'
+      - 'docs/screenshots/**'
+      - 'src-tauri/icons/app-icon.svg'
+      - '.github/workflows/pages.yml'
   # Releases are created with GITHUB_TOKEN, which never fires `release` events,
   # so rebuild after the release workflow to pick up the new download links.
   workflow_run:
@@ -16,7 +22,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: pages
+  group: ${{ github.event_name == 'pull_request' && format('pages-pr-{0}', github.event.pull_request.number) || 'pages' }}
   cancel-in-progress: true
 
 jobs:
@@ -36,7 +42,15 @@ jobs:
           bun-version: '1.4.5'
 
       - id: pages
+        if: github.event_name != 'pull_request'
         uses: actions/configure-pages@v5
+
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-site-${{ hashFiles('site/bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-site-
 
       - run: bun install --frozen-lockfile
 
@@ -46,14 +60,16 @@ jobs:
       - name: Build
         run: bun run build
         env:
-          BASE_PATH: ${{ steps.pages.outputs.base_path }}
+          BASE_PATH: ${{ steps.pages.outputs.base_path || '' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: actions/upload-pages-artifact@v4
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v4
         with:
           path: site/build
 
   deploy:
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     permissions:

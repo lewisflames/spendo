@@ -113,43 +113,58 @@ export function lexRust(source: string): {
 type RustRule = {
   id: string;
   message: string;
-  /** Files (by name) the rule doesn't apply to. */
+  /** Repo-relative paths (or directory prefixes ending in `/`) the rule doesn't apply to. */
   exempt: string[];
   /** Offsets of violations inside one string literal. */
   matches: (text: string) => number[];
 };
 
-const offsets = (text: string, pattern: RegExp) =>
-  [...text.matchAll(new RegExp(pattern.source, pattern.flags + 'g'))].map((m) => m.index);
+const offsets = (text: string, pattern: RegExp) => {
+  const flags = pattern.flags.includes('g') ? pattern.flags : pattern.flags + 'g';
+  return [...text.matchAll(new RegExp(pattern.source, flags))].map((m) => m.index);
+};
+
+const isExempt = (rel: string, patterns: string[]) =>
+  patterns.some((ex) => (ex.endsWith('/') ? rel.startsWith(ex) : rel === ex));
 
 export const RUST_RULES: RustRule[] = [
   {
     id: 'visibility-predicate',
     message:
       'hand-written visibility window: use utils::VISIBLE_TX_FILTER, WhereBuilder::visible() or VISIBLE_NOW_EXPR',
-    exempt: ['utils.rs'],
+    exempt: ['src-tauri/src/utils.rs'],
     matches: (text) => [
-      ...offsets(text, /\b(?:date|datetime|julianday)\(\s*'now'[^)]*'\+1 days?'/),
-      ...offsets(text, /\bpost_date\s*<=?\s*(?:date|datetime)\(\s*'now'/)
+      ...offsets(text, /\b(?:date|datetime|julianday)\(\s*'now'[^)]*'\+1 days?'/i),
+      ...offsets(text, /\bpost_date\s*<=?\s*(?:date|datetime)\(\s*'now'/i)
     ]
   },
   {
     id: 'prices-table',
     message:
       'security prices are read through prices::DAY_PRICES, never FROM prices (exchange rates live in fx.rs)',
-    exempt: ['prices.rs', 'manual_prices.rs', 'fx.rs', 'migrations.rs'],
+    exempt: [
+      'src-tauri/src/prices.rs',
+      'src-tauri/src/prices/',
+      'src-tauri/src/manual_prices.rs',
+      'src-tauri/src/fx.rs',
+      'src-tauri/src/migrations.rs'
+    ],
     matches: (text) =>
-      offsets(text, /\b(?:FROM|JOIN)\s+prices\b/).filter(
-        (at) => !/\bDELETE\s+$/.test(text.slice(Math.max(0, at - 16), at))
+      offsets(text, /\b(?:FROM|JOIN)\s+prices\b/i).filter(
+        (at) => !/\bDELETE\s+$/i.test(text.slice(Math.max(0, at - 16), at))
       )
   },
   {
     id: 'manual-transaction',
     message: 'use db::with_tx_err instead of BEGIN/COMMIT/ROLLBACK/SAVEPOINT statements',
-    exempt: ['db.rs'],
+    exempt: ['src-tauri/src/db.rs'],
     matches: (text) =>
-      // At the start of a statement only: a trigger's BEGIN … END follows its ON clause.
-      offsets(text, /(?<=^\s*|;\s*)(?:BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/)
+      // At the start of a SQL statement only: a trigger's BEGIN … END follows its ON clause,
+      // and requiring valid SQLite transaction syntax keeps English messages like "commit runs" clean.
+      offsets(
+        text,
+        /(?<=^\s*|;\s*)(?:BEGIN(?:\s+(?:DEFERRED|IMMEDIATE|EXCLUSIVE))?(?:\s+TRANSACTION)?|COMMIT(?:\s+TRANSACTION)?|ROLLBACK(?:\s+TRANSACTION)?(?:\s+TO(?:\s+SAVEPOINT)?\s+\S+)?|(?:SAVEPOINT|RELEASE(?:\s+SAVEPOINT)?)\s+[A-Za-z0-9_"`[\]]+)(?=\s*(?:;|$))/i
+      )
   },
   {
     id: 'no-wal',
@@ -163,19 +178,19 @@ export const RUST_RULES: RustRule[] = [
     message:
       'recursive CTEs use UNION, not UNION ALL, so a parent_guid cycle terminates (allow one that cannot cycle)',
     exempt: [],
-    matches: (text) => (/\bWITH\s+RECURSIVE\b/.test(text) ? offsets(text, /\bUNION\s+ALL\b/) : [])
+    matches: (text) => (/\bWITH\s+RECURSIVE\b/i.test(text) ? offsets(text, /\bUNION\s+ALL\b/i) : [])
   }
 ];
 
 /** Test-only hooks (the `smoke` feature) live in smoke.rs; lib.rs wires them up. */
 const SMOKE_FEATURE = /\bfeature\s*=\s*"smoke"/;
-const SMOKE_FILES = ['lib.rs', 'smoke.rs'];
+const SMOKE_FILES = ['src-tauri/src/lib.rs', 'src-tauri/src/smoke.rs'];
 
 const ALLOW = /lint-allow\(([a-z-]+)\)(?::\s*(.*))?/;
 
 export function checkRust(file: string, source: string): Problem[] {
   const { literals, comments, code } = lexRust(source);
-  const name = basename(file);
+  const rel = file.replace(/\\/g, '/');
   const problems: Problem[] = [];
   const allows = comments.flatMap((c) => {
     const m = ALLOW.exec(c.text);
@@ -185,7 +200,7 @@ export function checkRust(file: string, source: string): Problem[] {
     problems.push({ file, line, rule, message });
 
   for (const rule of RUST_RULES) {
-    if (rule.exempt.includes(name)) continue;
+    if (isExempt(rel, rule.exempt)) continue;
     for (const literal of literals) {
       const hits = rule.matches(literal.text);
       if (hits.length === 0) continue;
@@ -203,7 +218,7 @@ export function checkRust(file: string, source: string): Problem[] {
     }
   }
 
-  if (!SMOKE_FILES.includes(name)) {
+  if (!isExempt(rel, SMOKE_FILES)) {
     code.split('\n').forEach((text, index) => {
       if (SMOKE_FEATURE.test(text)) {
         report(index + 1, 'smoke-hooks', 'test-only hooks go in src-tauri/src/smoke.rs');
@@ -239,7 +254,7 @@ export function checkRouteFile(file: string): Problem[] {
 }
 
 function filesUnder(dir: string): string[] {
-  return readdirSync(dir, { recursive: true, withFileTypes: true })
+  return readdirSync(dir, { recursive: true, withFileTypes: true, encoding: 'utf8' })
     .filter((entry) => entry.isFile())
     .map((entry) => join(entry.parentPath, entry.name));
 }

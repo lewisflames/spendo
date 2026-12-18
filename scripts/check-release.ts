@@ -88,12 +88,11 @@ console.log(`Release ${release.tag_name} has every platform's assets and a compl
 
 // Several platforms share one bundle, so each asset is fetched once.
 function download(asset: Asset): Promise<string> {
-  let text = downloads.get(asset.id);
-  if (!text) {
-    const path = `repos/{owner}/{repo}/releases/assets/${asset.id}`;
-    text = $`gh api -H ${'Accept: application/octet-stream'} ${path}`.text();
-    downloads.set(asset.id, text);
-  }
+  const existing = downloads.get(asset.id);
+  if (existing) return existing;
+  const path = `repos/{owner}/{repo}/releases/assets/${asset.id}`;
+  const text = $`gh api -H ${'Accept: application/octet-stream'} ${path}`.text();
+  downloads.set(asset.id, text);
   return text;
 }
 

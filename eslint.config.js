@@ -48,10 +48,14 @@ export default defineConfig(
   prettier,
   svelte.configs.prettier,
   {
-    languageOptions: { globals: { ...globals.browser, ...globals.node } },
+    languageOptions: { globals: { ...globals.browser } },
     rules: {
       'no-undef': 'off'
     }
+  },
+  {
+    files: ['scripts/**', 'e2e/**', '*.config.*'],
+    languageOptions: { globals: { ...globals.node } }
   },
   {
     files: ['**/*.svelte', '**/*.svelte.ts', '**/*.svelte.js'],
@@ -61,6 +65,9 @@ export default defineConfig(
         extraFileExtensions: ['.svelte'],
         parser: ts.parser
       }
+    },
+    rules: {
+      '@typescript-eslint/await-thenable': 'error'
     }
   },
   {

@@ -4,6 +4,8 @@
 # rules. Every path here must resolve on every target (Linux, macOS, Windows),
 # or clippy warns about the config itself.
 
+allow-unwrap-in-tests = true
+
 disallowed-methods = [
   { path = "std::sync::Mutex::lock", reason = "lock through db::lock, which recovers a poisoned lock" },
   { path = "rusqlite::Connection::transaction", reason = "use db::with_tx_err, which rolls back on drop" },

@@ -1,6 +1,5 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
-@plugin '@tailwindcss/typography';
 @custom-variant dark (&:is(.dark *));
 
 /* Bundled UI font (self-hosted, offline-safe) so macOS and Linux render alike. */

@@ -59,6 +59,9 @@ use db::AppState;
 use tauri::Manager;
 
 pub fn run() {
+    // Share the `ring` crypto provider with `tauri-plugin-updater` so reqwest
+    // doesn't pull in a second TLS stack (`aws-lc-rs`).
+    let _ = rustls::crypto::ring::default_provider().install_default();
     #[cfg(feature = "smoke")]
     smoke::require_isolation();
     #[cfg(feature = "smoke")]
@@ -194,9 +197,10 @@ pub fn run() {
             // instead of waiting for our marker to go stale.
             // Attachment previews don't outlive the session either.
             if let tauri::RunEvent::Exit = event {
-                let state = app.state::<AppState>();
-                state.presence.release();
-                attachments::clear_preview_dir(&state.preview_dir);
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.presence.release();
+                    attachments::clear_preview_dir(&state.preview_dir);
+                }
             }
         });
 }
