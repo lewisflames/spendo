@@ -27,9 +27,9 @@ use crate::db::{self, AppError};
 /// What a file looked like when last seen by this process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileIdentity {
-    /// `(device, inode)` on Unix. Windows has no stable equivalent in std, but
-    /// there SQLite holds the file open without delete sharing, so it can't be
-    /// renamed over while the book is open; size and mtime still catch edits.
+    /// `(device, inode)` on Unix, the only platforms Spendo supports (macOS
+    /// and Linux). Elsewhere it is `None`: a rename-over is then caught only
+    /// when size or mtime differ.
     file_id: Option<(u64, u64)>,
     len: u64,
     modified: Option<SystemTime>,

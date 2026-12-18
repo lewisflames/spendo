@@ -17,8 +17,7 @@ use tauri::utils::{config::BundleType, platform};
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum InstallKind {
-    /// The updater can: the macOS app bundle, a running AppImage, or a
-    /// Windows installer.
+    /// The updater can: the macOS app bundle or a running AppImage.
     SelfUpdate,
     /// A system package (deb or rpm, such as the AUR's `spendo-bin`) owns the
     /// files, so updates come through the package manager.
@@ -32,7 +31,6 @@ pub enum InstallKind {
 enum Os {
     Mac,
     Linux,
-    Windows,
     Other,
 }
 
@@ -52,8 +50,6 @@ fn current_os() -> Os {
         Os::Mac
     } else if cfg!(target_os = "linux") {
         Os::Linux
-    } else if cfg!(target_os = "windows") {
-        Os::Windows
     } else {
         Os::Other
     }
@@ -80,7 +76,6 @@ fn decide(facts: &InstallFacts) -> InstallKind {
     match facts.bundle {
         Some(BundleType::Deb | BundleType::Rpm) => InstallKind::PackageManager,
         Some(BundleType::AppImage) if facts.appimage_env => InstallKind::SelfUpdate,
-        Some(BundleType::Msi | BundleType::Nsis) => InstallKind::SelfUpdate,
         // Every macOS binary reports `App`, `tauri dev` included: only one
         // inside an app bundle has something the updater can replace.
         Some(BundleType::App | BundleType::Dmg)
@@ -192,19 +187,6 @@ mod tests {
             "/Users/a/spendo/src-tauri/target/debug/spendo",
         );
         assert_eq!(decide(&dev), InstallKind::Unbundled);
-    }
-
-    #[test]
-    fn windows_installers_update_themselves() {
-        for bundle in [BundleType::Msi, BundleType::Nsis] {
-            let f = facts(
-                Os::Windows,
-                Some(bundle),
-                false,
-                r"C:\Program Files\Spendo\spendo.exe",
-            );
-            assert_eq!(decide(&f), InstallKind::SelfUpdate);
-        }
     }
 
     #[test]

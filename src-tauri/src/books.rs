@@ -132,8 +132,8 @@ fn connect_book(
 
 /// Create (or replace) a `.spendo` file and seed it as an empty book.
 /// `clear_db` on the fresh connection keeps this correct when the target is
-/// the currently open file too (deleting an open SQLite file fails on
-/// Windows, dropping tables does not).
+/// the currently open file too (deleting it would leave the open connection
+/// on an unlinked file; dropping tables does not).
 fn create_book_at_inner(path: &Path, currency: &str) -> Result<rusqlite::Connection, AppError> {
     let mnemonic = crate::init::normalize_mnemonic(currency)?;
     if let Some(parent) = path.parent() {
