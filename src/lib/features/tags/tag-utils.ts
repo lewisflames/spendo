@@ -38,6 +38,36 @@ export function addTagName(
   return { tags: [...tags, spelled], error: null };
 }
 
+/**
+ * Commit every comma-terminated token in `draft` (e.g. a pasted `"a, b, c"`).
+ * If a token fails validation, earlier valid tokens stay committed and the
+ * invalid token plus everything after it remain in `draft` instead of being
+ * discarded.
+ */
+export function commitDelimitedTags(
+  tags: readonly string[],
+  draft: string,
+  known: readonly string[] = []
+): { tags: string[]; draft: string; error: string | null } {
+  const parts = draft.split(',');
+  const rest = parts.pop() ?? '';
+  let next = [...tags];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part.trim()) continue;
+    const result = addTagName(next, part, known);
+    if (result.error) {
+      return {
+        tags: next,
+        draft: [...parts.slice(i), rest].join(',').trimStart(),
+        error: result.error
+      };
+    }
+    next = result.tags;
+  }
+  return { tags: next, draft: rest.trimStart(), error: null };
+}
+
 /** Known tags not already picked, matching `query` anywhere (prefix matches first). */
 export function tagSuggestions(
   known: readonly string[],

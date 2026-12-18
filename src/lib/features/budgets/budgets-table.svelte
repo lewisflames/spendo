@@ -34,21 +34,21 @@
   import WriteButton from '$lib/components/shared/write-button.svelte';
   import { resolve } from '$app/paths';
   import * as Table from '$lib/components/ui/table';
-  import { cn } from '$lib/utils';
+  import Amount from '$lib/components/shared/amount.svelte';
   import TableShell from '$lib/components/shared/table-shell.svelte';
   import TableSkeleton from '$lib/components/shared/table-skeleton.svelte';
   import EmptyState from '$lib/components/shared/empty-state.svelte';
   import FilteredEmptyState from '$lib/components/shared/filtered-empty-state.svelte';
   import EmptyValue from '$lib/components/shared/empty-value.svelte';
   import AccountLabel from '$lib/features/accounts/account-label.svelte';
-  import { formatCurrency, formatSignedCurrency, resultColor } from '$lib/utils/format.svelte';
+  import { clampZero, formatCurrency, formatSignedCurrency } from '$lib/utils/format.svelte';
   import NavRow from '$lib/components/shared/nav-row.svelte';
   import { openBudget } from '$lib/utils/navigation';
   import { PiggyBank, Plus } from '@lucide/svelte';
   import type { BudgetActualRow } from '$lib/tauri';
   import type { ColumnVisibility } from '$lib/hooks/use-column-visibility.svelte';
   import PacingBar from './pacing-bar.svelte';
-  import { budgetTotals, monthlyBudget, paceColor } from './budget-utils';
+  import { budgetTotals, monthlyBudget, paceColor, type BudgetTotals } from './budget-utils';
   import { fromUnits, type Units } from '$lib/utils/units';
 
   let {
@@ -71,14 +71,98 @@
 
   let skeletonCols = $derived(cols.visibleColumns.length + 1);
 
+  function fmtDec(n: number): string {
+    return formatCurrency(n, currency);
+  }
+
+  function fmtSignedDec(n: number): string {
+    return formatSignedCurrency(n, currency);
+  }
+
   function fmt(amount: Units): string {
     return formatCurrency(fromUnits(amount), currency);
   }
 
-  function fmtSigned(amount: Units): string {
-    return formatSignedCurrency(fromUnits(amount), currency);
+  function rowMetrics(item: BudgetActualRow): BudgetTotals {
+    return {
+      budgetAmount: item.budgetAmount,
+      monthlyAmount: monthlyBudget(item.budgetAmount),
+      rolloverBalance: item.rolloverBalance,
+      actualAmount: item.actualAmount,
+      expectedYtd: item.expectedYtd,
+      delta: item.delta,
+      remaining: item.remaining,
+      pacingPercentage: item.pacingPercentage,
+      elapsedMonths: item.elapsedMonths
+    };
   }
 </script>
+
+{#snippet metricCells(m: BudgetTotals, weight: 'normal' | 'semibold')}
+  {#if cols.isVisible('budget')}
+    <Table.Cell class="py-2.5 text-right">
+      <Amount units={m.budgetAmount} format={fmtDec} {weight} />
+    </Table.Cell>
+  {/if}
+  {#if cols.isVisible('monthly')}
+    <Table.Cell class="hidden py-2.5 text-right @4xl:table-cell">
+      <Amount units={m.monthlyAmount} format={fmtDec} {weight} />
+    </Table.Cell>
+  {/if}
+  {#if cols.isVisible('carryIn')}
+    <Table.Cell class="py-2.5 text-right">
+      <Amount units={m.rolloverBalance} format={fmtDec} tone {weight} />
+    </Table.Cell>
+  {/if}
+  {#if cols.isVisible('spent')}
+    <Table.Cell class="py-2.5 text-right">
+      <Amount units={m.actualAmount} format={fmtDec} {weight} />
+    </Table.Cell>
+  {/if}
+  {#if cols.isVisible('expectedYtd')}
+    <Table.Cell class="py-2.5 text-right">
+      {#if m.elapsedMonths > 0}
+        <Amount units={m.expectedYtd} format={fmtDec} {weight} />
+      {:else}
+        <EmptyValue />
+      {/if}
+    </Table.Cell>
+  {/if}
+  {#if cols.isVisible('aheadBehind')}
+    <Table.Cell class="py-2.5 text-right">
+      {#if m.elapsedMonths > 0}
+        <Amount
+          units={m.delta}
+          format={fmtSignedDec}
+          {weight}
+          class={paceColor(clampZero(fromUnits(m.delta)))}
+        />
+      {:else}
+        <EmptyValue />
+      {/if}
+    </Table.Cell>
+  {/if}
+  {#if cols.isVisible('pacing')}
+    <Table.Cell class="py-2.5">
+      {#if m.elapsedMonths > 0}
+        <PacingBar
+          pacingPercentage={m.pacingPercentage}
+          actualAmount={m.actualAmount}
+          expectedYtd={m.expectedYtd}
+          delta={m.delta}
+          {fmt}
+        />
+      {:else}
+        <EmptyValue />
+      {/if}
+    </Table.Cell>
+  {/if}
+  {#if cols.isVisible('remaining')}
+    <Table.Cell class="py-2.5 text-right">
+      <Amount units={m.remaining} format={fmtDec} tone {weight} />
+    </Table.Cell>
+  {/if}
+{/snippet}
 
 {#if rows === null}
   <TableSkeleton cols={skeletonCols} rows={4} />
@@ -156,142 +240,14 @@
               />
             </a>
           </Table.Cell>
-          {#if cols.isVisible('budget')}
-            <Table.Cell class="py-2.5 text-right tabular-nums">
-              {fmt(item.budgetAmount)}
-            </Table.Cell>
-          {/if}
-          {#if cols.isVisible('monthly')}
-            <Table.Cell class="hidden py-2.5 text-right tabular-nums @4xl:table-cell">
-              {fmt(monthlyBudget(item.budgetAmount))}
-            </Table.Cell>
-          {/if}
-          {#if cols.isVisible('carryIn')}
-            <Table.Cell
-              class={cn('py-2.5 text-right tabular-nums', resultColor(item.rolloverBalance))}
-            >
-              {fmtSigned(item.rolloverBalance)}
-            </Table.Cell>
-          {/if}
-          {#if cols.isVisible('spent')}
-            <Table.Cell class="py-2.5 text-right tabular-nums">
-              {fmt(item.actualAmount)}
-            </Table.Cell>
-          {/if}
-          {#if cols.isVisible('expectedYtd')}
-            <Table.Cell class="py-2.5 text-right tabular-nums">
-              {#if item.elapsedMonths > 0}
-                {fmt(item.expectedYtd)}
-              {:else}
-                <EmptyValue />
-              {/if}
-            </Table.Cell>
-          {/if}
-          {#if cols.isVisible('aheadBehind')}
-            <Table.Cell
-              class={cn(
-                'py-2.5 text-right tabular-nums',
-                item.elapsedMonths > 0 && paceColor(item.delta)
-              )}
-            >
-              {#if item.elapsedMonths > 0}
-                {fmtSigned(item.delta)}
-              {:else}
-                <EmptyValue />
-              {/if}
-            </Table.Cell>
-          {/if}
-          {#if cols.isVisible('pacing')}
-            <Table.Cell class="py-2.5">
-              {#if item.elapsedMonths > 0}
-                <PacingBar
-                  pacingPercentage={item.pacingPercentage}
-                  actualAmount={item.actualAmount}
-                  expectedYtd={item.expectedYtd}
-                  delta={item.delta}
-                  {fmt}
-                />
-              {:else}
-                <EmptyValue />
-              {/if}
-            </Table.Cell>
-          {/if}
-          {#if cols.isVisible('remaining')}
-            <Table.Cell class={cn('py-2.5 text-right tabular-nums', resultColor(item.remaining))}>
-              {fmtSigned(item.remaining)}
-            </Table.Cell>
-          {/if}
+          {@render metricCells(rowMetrics(item), 'normal')}
         </NavRow>
       {/each}
     </Table.Body>
     <Table.Footer>
       <Table.Row class="border-t bg-muted/50 font-semibold">
         <Table.Cell class="py-2.5 text-xs font-semibold tracking-wider uppercase">Total</Table.Cell>
-        {#if cols.isVisible('budget')}
-          <Table.Cell class="py-2.5 text-right tabular-nums">
-            {fmt(totals.budgetAmount)}
-          </Table.Cell>
-        {/if}
-        {#if cols.isVisible('monthly')}
-          <Table.Cell class="hidden py-2.5 text-right tabular-nums @4xl:table-cell">
-            {fmt(totals.monthlyAmount)}
-          </Table.Cell>
-        {/if}
-        {#if cols.isVisible('carryIn')}
-          <Table.Cell
-            class={cn('py-2.5 text-right tabular-nums', resultColor(totals.rolloverBalance))}
-          >
-            {fmtSigned(totals.rolloverBalance)}
-          </Table.Cell>
-        {/if}
-        {#if cols.isVisible('spent')}
-          <Table.Cell class="py-2.5 text-right tabular-nums">
-            {fmt(totals.actualAmount)}
-          </Table.Cell>
-        {/if}
-        {#if cols.isVisible('expectedYtd')}
-          <Table.Cell class="py-2.5 text-right tabular-nums">
-            {#if totals.elapsedMonths > 0}
-              {fmt(totals.expectedYtd)}
-            {:else}
-              <EmptyValue />
-            {/if}
-          </Table.Cell>
-        {/if}
-        {#if cols.isVisible('aheadBehind')}
-          <Table.Cell
-            class={cn(
-              'py-2.5 text-right tabular-nums',
-              totals.elapsedMonths > 0 && paceColor(totals.delta)
-            )}
-          >
-            {#if totals.elapsedMonths > 0}
-              {fmtSigned(totals.delta)}
-            {:else}
-              <EmptyValue />
-            {/if}
-          </Table.Cell>
-        {/if}
-        {#if cols.isVisible('pacing')}
-          <Table.Cell class="py-2.5">
-            {#if totals.elapsedMonths > 0}
-              <PacingBar
-                pacingPercentage={totals.pacingPercentage}
-                actualAmount={totals.actualAmount}
-                expectedYtd={totals.expectedYtd}
-                delta={totals.delta}
-                {fmt}
-              />
-            {:else}
-              <EmptyValue />
-            {/if}
-          </Table.Cell>
-        {/if}
-        {#if cols.isVisible('remaining')}
-          <Table.Cell class={cn('py-2.5 text-right tabular-nums', resultColor(totals.remaining))}>
-            {fmtSigned(totals.remaining)}
-          </Table.Cell>
-        {/if}
+        {@render metricCells(totals, 'semibold')}
       </Table.Row>
     </Table.Footer>
   </TableShell>

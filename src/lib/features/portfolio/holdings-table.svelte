@@ -3,6 +3,7 @@
   import * as Table from '$lib/components/ui/table';
   import { Badge } from '$lib/components/ui/badge';
   import { resolve } from '$app/paths';
+  import Amount from '$lib/components/shared/amount.svelte';
   import TableShell from '$lib/components/shared/table-shell.svelte';
   import TableSkeleton from '$lib/components/shared/table-skeleton.svelte';
   import ToolbarSkeleton from '$lib/components/shared/toolbar-skeleton.svelte';
@@ -25,78 +26,27 @@
   import { useColumnVisibility } from '$lib/hooks/use-column-visibility.svelte';
   import { useUrlParams, debouncedSearchParam } from '$lib/hooks/use-url-params.svelte';
   import { computeRebalance, TRADE_DUST } from './rebalance';
+  import {
+    HOLDING_COLUMNS,
+    HOLDING_DEFAULT_COLUMNS,
+    HOLDING_DESC_FIRST,
+    HOLDING_NARROW_HIDDEN,
+    filterHoldings,
+    sortHoldings,
+    sumHoldingTotals,
+    type HoldingColumnId,
+    type HoldingSortKey
+  } from './holdings-columns';
   import EmptyValue from '$lib/components/shared/empty-value.svelte';
   import {
+    clampPctZero,
     formatCurrency,
     formatDate,
     resultColor,
-    clampZero,
     fmtPct,
-    formatSignedCurrency,
     formatShares,
     formatAllocPct
   } from '$lib/utils/format.svelte';
-
-  type SortKey =
-    | 'name'
-    | 'shares'
-    | 'avgCost'
-    | 'price'
-    | 'marketValue'
-    | 'costBasis'
-    | 'openBasis'
-    | 'unrealized'
-    | 'realized'
-    | 'dividends'
-    | 'totalReturn'
-    | 'gainLoss'
-    | 'xirr'
-    | 'alloc'
-    | 'target'
-    | 'buy';
-
-  type ColumnId = Exclude<SortKey, 'name'>;
-
-  const COLUMNS: { id: ColumnId; label: string }[] = [
-    { id: 'shares', label: 'Shares' },
-    { id: 'avgCost', label: 'Avg cost' },
-    { id: 'price', label: 'Price' },
-    { id: 'marketValue', label: 'Market value' },
-    { id: 'costBasis', label: 'Net invested' },
-    { id: 'openBasis', label: 'Cost basis' },
-    { id: 'unrealized', label: 'Unrealized' },
-    { id: 'realized', label: 'Realized' },
-    { id: 'dividends', label: 'Dividends' },
-    { id: 'totalReturn', label: 'Total return' },
-    { id: 'gainLoss', label: 'Gain / loss' },
-    { id: 'xirr', label: 'XIRR' },
-    { id: 'alloc', label: 'Alloc' },
-    { id: 'target', label: 'Target' },
-    { id: 'buy', label: 'Buy' }
-  ];
-
-  const DEFAULT_COLUMNS: ColumnId[] = [
-    'shares',
-    'price',
-    'marketValue',
-    'unrealized',
-    'realized',
-    'alloc',
-    'target',
-    'buy'
-  ];
-
-  // Narrower windows drop the default columns that matter least first, so
-  // Market value, Unrealized and Alloc never scroll out of sight: Realized
-  // under the 1280 px window, Target and Buy under the default 1200 px one,
-  // Price where the 900 px window keeps the sidebar open. Columns someone
-  // turned on themselves always show.
-  const NARROW_HIDDEN: Partial<Record<ColumnId, string>> = {
-    price: 'hidden @2xl:table-cell',
-    realized: 'hidden @5xl:table-cell',
-    target: 'hidden @[52rem]:table-cell',
-    buy: 'hidden @[52rem]:table-cell'
-  };
 
   let {
     holdings = [] as PortfolioHolding[],
@@ -110,27 +60,14 @@
     loading?: boolean;
   } = $props();
 
-  let sort = useTableSort<SortKey>({ sortBy: 'marketValue', sortDir: 'desc' }, [
-    'shares',
-    'avgCost',
-    'price',
-    'marketValue',
-    'costBasis',
-    'openBasis',
-    'unrealized',
-    'realized',
-    'dividends',
-    'totalReturn',
-    'gainLoss',
-    'xirr',
-    'alloc',
-    'target',
-    'buy'
-  ]);
+  let sort = useTableSort<HoldingSortKey>(
+    { sortBy: 'marketValue', sortDir: 'desc' },
+    HOLDING_DESC_FIRST
+  );
   let sortBy = $derived(sort.sortBy);
   let sortDir = $derived(sort.sortDir);
 
-  const cols = useColumnVisibility<ColumnId>(DEFAULT_COLUMNS, 'cols:holdings');
+  const cols = useColumnVisibility<HoldingColumnId>(HOLDING_DEFAULT_COLUMNS, 'cols:holdings');
   let visibleColumns = $derived(cols.visibleColumns);
 
   let searchInput = $state('');
@@ -147,13 +84,7 @@
     )
   ]);
 
-  let filteredHoldings = $derived.by(() => {
-    const q = search.value.trim().toLowerCase();
-    if (!q) return holdings;
-    return holdings.filter(
-      (h) => (h.fullName ?? '').toLowerCase().includes(q) || h.mnemonic.toLowerCase().includes(q)
-    );
-  });
+  let filteredHoldings = $derived(filterHoldings(holdings, search.value));
 
   let result = $derived(computeRebalance(holdings, targets));
   let rebalanceByGuid = $derived(new Map(result.rows.map((r) => [r.commodityGuid, r])));
@@ -162,122 +93,12 @@
 
   // Hiding the active sort column would leave an invisible sort in effect;
   // fall back to the always-visible name column.
-  function handleHideColumn(id: ColumnId) {
+  function handleHideColumn(id: HoldingColumnId) {
     if (sortBy === id) sort.toggle('name');
   }
 
-  let sortedHoldings = $derived.by(() => {
-    const dir = sortDir === 'asc' ? 1 : -1;
-    return [...filteredHoldings].sort((a, b) => {
-      // Nulls (missing data) always sort to the bottom.
-      const nullCmp = (va: number | null, vb: number | null) =>
-        va === null && vb === null ? 0 : va === null ? 1 : vb === null ? -1 : 0;
-      let cmp = 0;
-      switch (sortBy) {
-        case 'name':
-          cmp = (a.fullName ?? a.mnemonic).localeCompare(b.fullName ?? b.mnemonic);
-          break;
-        case 'shares':
-          cmp = a.shares - b.shares;
-          break;
-        case 'avgCost':
-          cmp = a.avgCostPerShare - b.avgCostPerShare;
-          break;
-        case 'price':
-          cmp = nullCmp(a.price, b.price) || (a.price ?? 0) - (b.price ?? 0);
-          break;
-        case 'marketValue':
-          cmp = a.marketValue - b.marketValue;
-          break;
-        case 'costBasis':
-          cmp = a.costBasis - b.costBasis;
-          break;
-        case 'openBasis':
-          cmp = a.openCostBasis - b.openCostBasis;
-          break;
-        case 'unrealized':
-          cmp =
-            nullCmp(a.unrealizedGain, b.unrealizedGain) ||
-            (a.unrealizedGain ?? 0) - (b.unrealizedGain ?? 0);
-          break;
-        case 'realized':
-          cmp = a.realizedGain - b.realizedGain;
-          break;
-        case 'dividends':
-          cmp = a.dividends - b.dividends;
-          break;
-        case 'totalReturn':
-          cmp =
-            nullCmp(a.totalReturn, b.totalReturn) || (a.totalReturn ?? 0) - (b.totalReturn ?? 0);
-          break;
-        case 'gainLoss':
-          cmp = a.gainLoss - b.gainLoss;
-          break;
-        case 'xirr':
-          cmp = nullCmp(a.xirr, b.xirr) || (a.xirr ?? 0) - (b.xirr ?? 0);
-          break;
-        case 'alloc':
-          cmp = a.allocationPct - b.allocationPct;
-          break;
-        case 'target': {
-          const ra = rebalanceByGuid.get(a.commodityGuid)?.targetPct ?? null;
-          const rb = rebalanceByGuid.get(b.commodityGuid)?.targetPct ?? null;
-          cmp = nullCmp(ra, rb) || (ra ?? 0) - (rb ?? 0);
-          break;
-        }
-        case 'buy': {
-          const ra = rebalanceByGuid.get(a.commodityGuid)?.buyAmount ?? null;
-          const rb = rebalanceByGuid.get(b.commodityGuid)?.buyAmount ?? null;
-          cmp = nullCmp(ra, rb) || (ra ?? 0) - (rb ?? 0);
-          break;
-        }
-      }
-      return cmp * dir;
-    });
-  });
-
-  let totals = $derived.by(() => {
-    let marketValue = 0;
-    let costBasis = 0;
-    let openBasis = 0;
-    let unrealized = 0;
-    let realized = 0;
-    let dividends = 0;
-    let totalReturn = 0;
-    let gainLoss = 0;
-    let alloc = 0;
-    let targetPct = 0;
-    let buyAmount = 0;
-    for (const h of filteredHoldings) {
-      marketValue += h.marketValue;
-      costBasis += h.costBasis;
-      openBasis += h.openCostBasis;
-      unrealized += h.unrealizedGain ?? 0;
-      realized += h.realizedGain;
-      dividends += h.dividends;
-      totalReturn += h.totalReturn ?? 0;
-      gainLoss += h.gainLoss;
-      alloc += h.allocationPct;
-      const row = rebalanceByGuid.get(h.commodityGuid);
-      if (row) {
-        targetPct += row.targetPct;
-        buyAmount += row.buyAmount;
-      }
-    }
-    return {
-      marketValue,
-      costBasis,
-      openBasis,
-      unrealized,
-      realized,
-      dividends,
-      totalReturn,
-      gainLoss,
-      alloc,
-      targetPct,
-      buyAmount
-    };
-  });
+  let sortedHoldings = $derived(sortHoldings(filteredHoldings, sortBy, sortDir, rebalanceByGuid));
+  let totals = $derived(sumHoldingTotals(filteredHoldings, rebalanceByGuid));
 
   function fmt(n: number): string {
     return formatCurrency(n, currency);
@@ -311,7 +132,7 @@
   <div class="flex flex-col gap-4">
     <FilterBar>
       {#snippet extra()}
-        <ColumnsMenu columns={COLUMNS} {cols} onHide={handleHideColumn} />
+        <ColumnsMenu columns={HOLDING_COLUMNS} {cols} onHide={handleHideColumn} />
       {/snippet}
       <SearchInput
         id="holdings-search"
@@ -348,7 +169,7 @@
               dir={sortDir}
               onclick={() => sort.toggle('name')}
             />
-            {#each COLUMNS as col (col.id)}
+            {#each HOLDING_COLUMNS as col (col.id)}
               {#if cols.isVisible(col.id)}
                 <SortHead
                   label={col.label}
@@ -356,7 +177,7 @@
                   dir={sortDir}
                   onclick={() => sort.toggle(col.id)}
                   align="right"
-                  class={NARROW_HIDDEN[col.id]}
+                  class={HOLDING_NARROW_HIDDEN[col.id]}
                 />
               {/if}
             {/each}
@@ -405,12 +226,16 @@
                 >
               {/if}
               {#if cols.isVisible('avgCost')}
-                <Table.Cell class="py-2.5 text-right tabular-nums">
-                  {#if h.shares > 0}{fmt(h.avgCostPerShare)}{:else}<EmptyValue />{/if}
+                <Table.Cell class="py-2.5 text-right">
+                  {#if h.shares > 0}
+                    <Amount value={h.avgCostPerShare} format={fmt} weight="normal" />
+                  {:else}
+                    <EmptyValue />
+                  {/if}
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('price')}
-                <Table.Cell class="py-2.5 text-right tabular-nums {NARROW_HIDDEN.price}">
+                <Table.Cell class="py-2.5 text-right {HOLDING_NARROW_HIDDEN.price}">
                   {#if h.price !== null}
                     {@const stale =
                       h.priceDate !== null && priceStaleDays(h.priceDate) > STALE_PRICE_DAYS}
@@ -418,7 +243,7 @@
                       class={stale ? 'text-warning-text' : ''}
                       {@attach tooltip(h.priceDate === null ? undefined : formatDate(h.priceDate))}
                     >
-                      {fmt(h.price)}
+                      <Amount value={h.price} format={fmt} weight="normal" />
                     </span>
                   {:else}
                     <EmptyValue />
@@ -426,71 +251,57 @@
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('marketValue')}
-                <Table.Cell class="py-2.5 text-right font-medium tabular-nums">
-                  {fmt(h.marketValue)}
+                <Table.Cell class="py-2.5 text-right">
+                  <Amount value={h.marketValue} format={fmt} />
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('costBasis')}
-                <Table.Cell class="py-2.5 text-right tabular-nums">
-                  {fmt(h.costBasis)}
+                <Table.Cell class="py-2.5 text-right">
+                  <Amount value={h.costBasis} format={fmt} weight="normal" />
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('openBasis')}
-                <Table.Cell class="py-2.5 text-right tabular-nums">
-                  {fmt(h.openCostBasis)}
+                <Table.Cell class="py-2.5 text-right">
+                  <Amount value={h.openCostBasis} format={fmt} weight="normal" />
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('unrealized')}
-                <Table.Cell
-                  class="py-2.5 text-right tabular-nums {h.unrealizedGain !== null
-                    ? resultColor(clampZero(h.unrealizedGain))
-                    : ''}"
-                >
+                <Table.Cell class="py-2.5 text-right">
                   {#if h.unrealizedGain !== null}
-                    {formatSignedCurrency(h.unrealizedGain, currency)}
+                    <Amount value={h.unrealizedGain} format={fmt} tone weight="normal" />
                   {:else}
                     <EmptyValue />
                   {/if}
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('realized')}
-                <Table.Cell
-                  class="py-2.5 text-right tabular-nums {resultColor(
-                    clampZero(h.realizedGain)
-                  )} {NARROW_HIDDEN.realized}"
-                >
-                  {formatSignedCurrency(h.realizedGain, currency)}
+                <Table.Cell class="py-2.5 text-right {HOLDING_NARROW_HIDDEN.realized}">
+                  <Amount value={h.realizedGain} format={fmt} tone weight="normal" />
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('dividends')}
-                <Table.Cell class="py-2.5 text-right tabular-nums">
-                  {fmt(h.dividends)}
+                <Table.Cell class="py-2.5 text-right">
+                  <Amount value={h.dividends} format={fmt} weight="normal" />
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('totalReturn')}
-                <Table.Cell
-                  class="py-2.5 text-right tabular-nums {h.totalReturn !== null
-                    ? resultColor(clampZero(h.totalReturn))
-                    : ''}"
-                >
+                <Table.Cell class="py-2.5 text-right">
                   {#if h.totalReturn !== null}
-                    {formatSignedCurrency(h.totalReturn, currency)}
+                    <Amount value={h.totalReturn} format={fmt} tone weight="normal" />
                   {:else}
                     <EmptyValue />
                   {/if}
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('gainLoss')}
-                <Table.Cell
-                  class="py-2.5 text-right tabular-nums {resultColor(clampZero(h.gainLoss))}"
-                >
-                  {formatSignedCurrency(h.gainLoss, currency)}
+                <Table.Cell class="py-2.5 text-right">
+                  <Amount value={h.gainLoss} format={fmt} tone weight="normal" />
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('xirr')}
                 <Table.Cell
                   class="py-2.5 text-right tabular-nums {h.xirr !== null
-                    ? resultColor(h.xirr)
+                    ? resultColor(clampPctZero(h.xirr))
                     : 'text-muted-foreground'}"
                 >
                   {fmtPct(h.xirr)}
@@ -502,7 +313,7 @@
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('target')}
-                <Table.Cell class="py-2.5 text-right tabular-nums {NARROW_HIDDEN.target}">
+                <Table.Cell class="py-2.5 text-right tabular-nums {HOLDING_NARROW_HIDDEN.target}">
                   {#if rebalance && rebalance.targetPct > 0}
                     {formatAllocPct(rebalance.targetPct)}
                   {:else}
@@ -511,9 +322,9 @@
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('buy')}
-                <Table.Cell class="py-2.5 text-right tabular-nums {NARROW_HIDDEN.buy}">
+                <Table.Cell class="py-2.5 text-right tabular-nums {HOLDING_NARROW_HIDDEN.buy}">
                   {#if rebalance && rebalance.buyAmount >= TRADE_DUST}
-                    <span class="font-medium">{fmt(rebalance.buyAmount)}</span>
+                    <Amount value={rebalance.buyAmount} format={fmt} />
                     {#if rebalance.buyShares !== null}
                       <span class="block text-xs text-muted-foreground"
                         >≈ {formatShares(rebalance.buyShares)} shares</span
@@ -532,33 +343,27 @@
             <Table.Cell class="py-2.5 text-xs font-semibold tracking-wider uppercase"
               >Total</Table.Cell
             >
-            {#each COLUMNS as col (col.id)}
+            {#each HOLDING_COLUMNS as col (col.id)}
               {#if cols.isVisible(col.id)}
-                <Table.Cell class="py-2.5 text-right tabular-nums {NARROW_HIDDEN[col.id] ?? ''}">
+                <Table.Cell
+                  class="py-2.5 text-right tabular-nums {HOLDING_NARROW_HIDDEN[col.id] ?? ''}"
+                >
                   {#if col.id === 'marketValue'}
-                    {fmt(totals.marketValue)}
+                    <Amount value={totals.marketValue} format={fmt} weight="semibold" />
                   {:else if col.id === 'costBasis'}
-                    {fmt(totals.costBasis)}
+                    <Amount value={totals.costBasis} format={fmt} weight="semibold" />
                   {:else if col.id === 'openBasis'}
-                    {fmt(totals.openBasis)}
+                    <Amount value={totals.openBasis} format={fmt} weight="semibold" />
                   {:else if col.id === 'unrealized'}
-                    <span class={resultColor(clampZero(totals.unrealized))}>
-                      {formatSignedCurrency(totals.unrealized, currency)}
-                    </span>
+                    <Amount value={totals.unrealized} format={fmt} tone weight="semibold" />
                   {:else if col.id === 'realized'}
-                    <span class={resultColor(clampZero(totals.realized))}>
-                      {formatSignedCurrency(totals.realized, currency)}
-                    </span>
+                    <Amount value={totals.realized} format={fmt} tone weight="semibold" />
                   {:else if col.id === 'dividends'}
-                    {fmt(totals.dividends)}
+                    <Amount value={totals.dividends} format={fmt} weight="semibold" />
                   {:else if col.id === 'totalReturn'}
-                    <span class={resultColor(clampZero(totals.totalReturn))}>
-                      {formatSignedCurrency(totals.totalReturn, currency)}
-                    </span>
+                    <Amount value={totals.totalReturn} format={fmt} tone weight="semibold" />
                   {:else if col.id === 'gainLoss'}
-                    <span class={resultColor(clampZero(totals.gainLoss))}>
-                      {formatSignedCurrency(totals.gainLoss, currency)}
-                    </span>
+                    <Amount value={totals.gainLoss} format={fmt} tone weight="semibold" />
                   {:else if col.id === 'xirr'}
                     <!-- Rates don’t sum: the portfolio XIRR lives on the KPI card. -->
                     <EmptyValue />
@@ -572,7 +377,7 @@
                     {/if}
                   {:else if col.id === 'buy'}
                     {#if totals.targetPct > 0}
-                      {fmt(totals.buyAmount)}
+                      <Amount value={totals.buyAmount} format={fmt} weight="semibold" />
                     {:else}
                       <EmptyValue />
                     {/if}

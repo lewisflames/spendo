@@ -38,7 +38,9 @@
 
   function sync() {
     draft.clear();
-    for (const [guid, pct] of targets) draft.set(guid, pct);
+    for (const [guid, pct] of targets) {
+      if (pct > 0) draft.set(guid, pct);
+    }
     saving = false;
     formError = '';
   }
@@ -46,9 +48,11 @@
   let result = $derived(computeRebalance(holdings, draft));
 
   let dirty = $derived.by(() => {
-    if (draft.size !== targets.size) return true;
-    for (const [guid, pct] of draft) {
-      if (targets.get(guid) !== pct) return true;
+    const keys = new Set([...targets.keys(), ...draft.keys()]);
+    for (const guid of keys) {
+      const a = targets.get(guid) ?? 0;
+      const b = draft.get(guid) ?? 0;
+      if (!Object.is(a, b) && !(a === 0 && b === 0)) return true;
     }
     return false;
   });
@@ -73,7 +77,8 @@
   }
 
   function inputValue(commodityGuid: string): number | '' {
-    const raw = rawTarget(commodityGuid);
+    if (!draft.has(commodityGuid)) return '';
+    const raw = draft.get(commodityGuid)!;
     return Number.isFinite(raw) ? raw : '';
   }
 
@@ -82,17 +87,26 @@
     return !Number.isFinite(raw) || raw < 0 || raw > 100;
   }
 
-  function setTarget(commodityGuid: string, value: number) {
+  function handleTargetInput(commodityGuid: string, input: HTMLInputElement) {
     formError = '';
-    draft.set(commodityGuid, value);
+    // Backspacing an input to blank leaves `valueAsNumber` as NaN; treat an
+    // empty valid field as unset (0) rather than flagging the row invalid.
+    if (input.value === '' && !input.validity.badInput) {
+      draft.delete(commodityGuid);
+      return;
+    }
+    draft.set(commodityGuid, input.valueAsNumber);
   }
 
   async function handleSave() {
+    if (saving || !canSave) return;
     saving = true;
     formError = '';
     try {
       const rows = await saveAllocationTargets(
-        [...draft].map(([commodityGuid, targetPct]) => ({ commodityGuid, targetPct }))
+        [...draft]
+          .filter(([, targetPct]) => targetPct > 0)
+          .map(([commodityGuid, targetPct]) => ({ commodityGuid, targetPct }))
       );
       onSaved(new Map(rows.map((r) => [r.commodityGuid, r.targetPct])));
       open = false;
@@ -106,7 +120,7 @@
 </script>
 
 <Dialog.Root bind:open>
-  <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+  <Dialog.Content>
     <Dialog.Header>
       <Dialog.Title>Allocation targets</Dialog.Title>
       <Dialog.Description>
@@ -128,10 +142,11 @@
               min="0"
               max="100"
               step="0.1"
+              placeholder="0"
               class="h-8 w-24 pr-7 text-right tabular-nums"
               aria-invalid={targetInvalid(row.commodityGuid)}
               value={inputValue(row.commodityGuid)}
-              oninput={(e) => setTarget(row.commodityGuid, e.currentTarget.valueAsNumber)}
+              oninput={(e) => handleTargetInput(row.commodityGuid, e.currentTarget)}
             />
             <span
               class="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-xs text-muted-foreground"

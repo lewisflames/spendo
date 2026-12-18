@@ -83,10 +83,13 @@ export function roleRows(trees: AccountNode[] | null | undefined): RoleRow[] {
 /** The role an account gets from its nearest ancestor with one, if any. */
 export function inheritedRole(
   guid: string,
-  rows: readonly RoleRow[],
+  rowsOrByGuid: readonly RoleRow[] | ReadonlyMap<string, RoleRow>,
   roles: ReadonlyMap<string, TaxRole>
 ): TaxRole | null {
-  const byGuid = new Map(rows.map((r) => [r.guid, r]));
+  const byGuid =
+    rowsOrByGuid instanceof Map
+      ? rowsOrByGuid
+      : new Map((rowsOrByGuid as readonly RoleRow[]).map((r) => [r.guid, r]));
   const seen = new Set<string>();
   let parent = byGuid.get(guid)?.parentGuid ?? null;
   while (parent && !seen.has(parent)) {

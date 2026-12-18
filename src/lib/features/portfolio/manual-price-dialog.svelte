@@ -7,7 +7,7 @@
   import { deleteManualPrice, saveManualPrice } from '$lib/tauri';
   import type { PriceHistoryEntry } from '$lib/tauri';
   import { errMsg } from '$lib/utils/error';
-  import { todayStr } from '$lib/utils/date-utils.svelte';
+  import { today } from '$lib/utils/date-utils.svelte';
   import { formatDate } from '$lib/utils/format.svelte';
   import { manualPriceError, priceSourceLabel } from './price-utils';
 
@@ -43,12 +43,11 @@
   let formError = $state('');
 
   let editing = $derived(entry !== null);
-  let today = $derived(todayStr());
 
   useDialogReset(() => open, sync);
 
   function sync() {
-    date = entry?.date ?? todayStr();
+    date = entry?.date ?? today.value;
     price = entry ? String(entry.price) : '';
     saving = false;
     deleting = false;
@@ -58,7 +57,7 @@
   }
 
   let dateError = $derived(
-    !date ? 'Pick a date' : date > today ? 'A price can’t be dated after today' : ''
+    !date ? 'Pick a date' : date > today.value ? 'A price can’t be dated after today' : ''
   );
   let priceError = $derived(manualPriceError(price));
 
@@ -97,7 +96,7 @@
   }
 
   async function handleDelete() {
-    if (!entry) return;
+    if (!entry || saving || deleting) return;
     if (!confirmDelete) {
       confirmDelete = true;
       return;
@@ -117,7 +116,7 @@
 </script>
 
 <Dialog.Root bind:open>
-  <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-md">
+  <Dialog.Content class="sm:max-w-md">
     <Dialog.Header>
       <Dialog.Title>{editing ? 'Edit price' : 'Add price'}</Dialog.Title>
       <Dialog.Description>
@@ -131,7 +130,7 @@
         <DatePicker
           id="manual-price-date"
           bind:value={date}
-          max={today}
+          max={today.value}
           invalid={showErrors && !!dateError}
           describedBy={showErrors && dateError ? 'manual-price-date-error' : undefined}
         />

@@ -3,7 +3,6 @@
   import * as Card from '$lib/components/ui/card';
   import { Input } from '$lib/components/ui/input';
   import * as Select from '$lib/components/ui/select';
-  import { Select as SelectPrimitive } from 'bits-ui';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import {
     appSettings,
@@ -132,7 +131,7 @@
         items={themes}
       >
         <Select.Trigger id="setting-theme" class="w-36">
-          <SelectPrimitive.Value placeholder="Select theme" />
+          <Select.Value placeholder="Select theme" />
         </Select.Trigger>
         <Select.Content>
           {#each themes as t (t.value)}
@@ -204,7 +203,11 @@
         <p aria-live="polite" class="text-xs text-destructive">Enter a hex color like #3b82f6.</p>
       {/if}
     {/if}
-    <SettingSelectRow label="Density" description="Squeeze a little more onto each page">
+    <SettingSelectRow
+      label="Density"
+      labelFor="setting-density"
+      description="Squeeze a little more onto each page"
+    >
       <Select.Root
         type="single"
         value={appSettings.value.density}
@@ -213,8 +216,8 @@
         }}
         items={densities}
       >
-        <Select.Trigger class="w-36">
-          <SelectPrimitive.Value placeholder="Select density" />
+        <Select.Trigger id="setting-density" class="w-36">
+          <Select.Value placeholder="Select density" />
         </Select.Trigger>
         <Select.Content>
           {#each densities as d (d.value)}
@@ -226,7 +229,7 @@
     <SettingSelectRow
       label="Sidebar"
       labelFor="setting-sidebar"
-      description={`Automatic shows icons only in narrow windows (${modKey}B toggles)`}
+      description={`Automatic shows icons only in narrow windows (${modKey}+B toggles)`}
     >
       <Select.Root
         type="single"
@@ -238,7 +241,7 @@
         items={sidebarChoices}
       >
         <Select.Trigger id="setting-sidebar" class="w-36">
-          <SelectPrimitive.Value placeholder="Select sidebar" />
+          <Select.Value placeholder="Select sidebar" />
         </Select.Trigger>
         <Select.Content>
           {#each sidebarChoices as c (c.value)}
@@ -261,7 +264,7 @@
           items={titleBarStyles}
         >
           <Select.Trigger id="setting-title-bar" class="w-36">
-            <SelectPrimitive.Value placeholder="Select title bar" />
+            <Select.Value placeholder="Select title bar" />
           </Select.Trigger>
           <Select.Content>
             {#each titleBarStyles as s (s.value)}

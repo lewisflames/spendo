@@ -2,7 +2,7 @@
   import * as Popover from '$lib/components/ui/popover';
   import { X } from '@lucide/svelte';
   import { cn } from '$lib/utils';
-  import { addTagName, MAX_TAG_LEN, tagSuggestions } from './tag-utils';
+  import { addTagName, commitDelimitedTags, MAX_TAG_LEN, tagSuggestions } from './tag-utils';
 
   /**
    * Chip input for transaction tags. Enter, comma or Tab commits the typed
@@ -58,12 +58,14 @@
   function handleInput() {
     error = '';
     highlight = -1;
-    // A pasted "a, b" commits every complete name before the last comma.
+    // A pasted "a, b" commits every complete name before the last comma; if
+    // one fails, keep it and any trailing text in `draft` instead of wiping it.
     if (draft.includes(',')) {
-      const parts = draft.split(',');
-      const rest = parts.pop() ?? '';
-      for (const part of parts) if (part.trim() && !commit(part)) return;
-      draft = rest;
+      const result = commitDelimitedTags(value, draft, known);
+      value = result.tags;
+      draft = result.draft;
+      error = result.error ?? '';
+      if (result.error) return;
     }
     open = true;
   }

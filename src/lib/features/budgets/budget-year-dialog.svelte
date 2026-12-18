@@ -3,7 +3,6 @@
   import SaveFooter from '$lib/components/shared/save-footer.svelte';
   import { useDialogReset } from '$lib/hooks/use-dialog-reset.svelte';
   import * as Select from '$lib/components/ui/select';
-  import { Select as SelectPrimitive } from 'bits-ui';
   import { Input } from '$lib/components/ui/input';
 
   import { fetchBudgetYears, setBudgetYearAmount } from '$lib/tauri';
@@ -52,6 +51,7 @@
   // (no account selected yet, or not fetched).
   let existingYears = $state<number[] | null>(null);
   let yearsLoading = $state(false);
+  let fetchSeq = $state(0);
 
   let target = $derived(accountGuid ?? (pickedAccountGuid || null));
 
@@ -90,6 +90,7 @@
     if (!open || !target) {
       return;
     }
+    void fetchSeq;
     const guid = target;
     let cancelled = false;
     yearsLoading = true;
@@ -142,29 +143,7 @@
   function retryFetchYears() {
     existingYears = null;
     fetchError = '';
-    yearsLoading = false;
-    // Trigger refetch by touching target via reload: simplest is to re-run
-    // the effect by bumping yearSel twice (no-op) — instead, fetch directly.
-    const guid = target;
-    if (!guid) return;
-    yearsLoading = true;
-    fetchBudgetYears(guid)
-      .then((years) => {
-        existingYears = years;
-        if (years.includes(Number(by.yearSel))) {
-          const fallback = yearOptions.find((o) => !years.includes(Number(o.value)));
-          if (fallback) by.yearSel = fallback.value;
-        }
-      })
-      .catch((e: unknown) => {
-        existingYears = null;
-        const msg = errMsg(e, 'We couldn’t load your budgets');
-        fetchError = msg;
-        onError?.(msg);
-      })
-      .finally(() => {
-        yearsLoading = false;
-      });
+    fetchSeq += 1;
   }
 
   async function handleSave() {
@@ -189,7 +168,7 @@
 </script>
 
 <Dialog.Root bind:open>
-  <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+  <Dialog.Content>
     <Dialog.Header>
       <Dialog.Title>New budget</Dialog.Title>
       <Dialog.Description>
@@ -216,7 +195,7 @@
               aria-invalid={showErrors && !!accountError}
               aria-describedby={showErrors && accountError ? 'account-error' : undefined}
             >
-              <SelectPrimitive.Value placeholder="Select an expense account" />
+              <Select.Value placeholder="Select an expense account" />
             </Select.Trigger>
             <Select.Content>
               {#each expenseAccounts as a (a.guid)}
@@ -265,7 +244,7 @@
             aria-invalid={showErrors && !!yearError}
             aria-describedby={showErrors && yearError ? 'year-error' : undefined}
           >
-            <SelectPrimitive.Value />
+            <Select.Value />
           </Select.Trigger>
           <Select.Content>
             {#each yearOptions as o (o.value)}

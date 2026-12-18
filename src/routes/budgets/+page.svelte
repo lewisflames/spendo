@@ -69,26 +69,28 @@
     )
   ]);
 
-  const res = useAsyncData({
+  const metaRes = useAsyncData({
     enabled: () => !!dbSession.value,
     fetch: async () => {
-      const [budgetRows, accounts, range] = await Promise.all([
-        fetchBudgetVsActual(by.year),
-        fetchAccounts(),
-        fetchBudgetDateRange()
-      ]);
-      return { budgetRows, accounts, range };
+      const [accounts, range] = await Promise.all([fetchAccounts(), fetchBudgetDateRange()]);
+      return { accounts, range };
     },
     // Keep the selection within the transaction date range once the range
     // (and the URL-driven selection) is known.
     onSuccess: () => by.clampSelection(),
+    label: 'We couldn’t load your accounts'
+  });
+
+  const res = useAsyncData({
+    enabled: () => !!dbSession.value,
+    fetch: () => fetchBudgetVsActual(by.year),
     label: 'We couldn’t load your budgets'
   });
 
   // Only accounts with a budget for the selected year are listed.
-  let rows = $derived(res.data?.budgetRows ?? null);
-  let accountsData = $derived(res.data?.accounts ?? null);
-  let dateRange = $derived(res.data?.range ?? null);
+  let rows = $derived(res.data ?? null);
+  let accountsData = $derived(metaRes.data?.accounts ?? null);
+  let dateRange = $derived(metaRes.data?.range ?? null);
 
   let formError = $state<string | null>(null);
   // Dim during refetches only; the initial load shows the skeleton instead.
@@ -117,7 +119,6 @@
   let hasBudgets = $derived(rows !== null && rows.length > 0);
 
   function handleSaveSuccess(accountGuid: string, createdYear: number) {
-    res.reload();
     formError = null;
     toast.success('Budget saved');
     openBudget(accountGuid, createdYear);
@@ -162,6 +163,9 @@
 
     {#if formError}
       <ErrorCard message={formError} />
+    {/if}
+    {#if metaRes.error}
+      <ErrorCard message={metaRes.error} onRetry={() => metaRes.reload()} />
     {/if}
     {#if res.error}
       <ErrorCard message={res.error} onRetry={() => res.reload()} />
@@ -234,14 +238,12 @@
   </div>
 </BookGate>
 
-{#key showAddDialog}
-  <BudgetYearDialog
-    bind:open={showAddDialog}
-    {accountsData}
-    {currency}
-    {dateRange}
-    initialYear={by.year}
-    onSave={handleSaveSuccess}
-    onError={(msg) => (formError = msg)}
-  />
-{/key}
+<BudgetYearDialog
+  bind:open={showAddDialog}
+  {accountsData}
+  {currency}
+  {dateRange}
+  initialYear={by.year}
+  onSave={handleSaveSuccess}
+  onError={(msg) => (formError = msg)}
+/>

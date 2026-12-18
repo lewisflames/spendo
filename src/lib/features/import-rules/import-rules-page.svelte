@@ -13,6 +13,7 @@
   import FilterBar from '$lib/components/shared/filter-bar.svelte';
   import FilterClearButton from '$lib/components/shared/filter-clear-button.svelte';
   import FilteredEmptyState from '$lib/components/shared/filtered-empty-state.svelte';
+  import InlineDeleteConfirm from '$lib/components/shared/inline-delete-confirm.svelte';
   import { PaginationNav } from '$lib/components/shared/pagination-nav';
   import { SearchInput } from '$lib/components/shared/search-input';
   import TableShell from '$lib/components/shared/table-shell.svelte';
@@ -37,7 +38,7 @@
   import { errMsg } from '$lib/utils/error';
   import { plural } from '$lib/utils/format.svelte';
   import { foldForSearch, matchesFolded } from '$lib/utils/search';
-  import { ArrowDown, ArrowUp, ListFilter, Pencil, Plus, Trash2 } from '@lucide/svelte';
+  import { ArrowDown, ArrowUp, ListFilter, Pencil, Plus } from '@lucide/svelte';
   import ImportRuleDialog from './import-rule-dialog.svelte';
   import { ruleListHref } from './import-rule-utils';
 
@@ -140,7 +141,6 @@
       await moveImportRule(rule.id, direction);
       // Follow the rule onto the next page when it crosses the edge.
       page = Math.floor((index + direction) / pageSize) + 1;
-      rulesRes.reload();
     } catch (e: unknown) {
       toast.error(errMsg(e, 'We couldn’t reorder your rules'));
     } finally {
@@ -148,17 +148,12 @@
     }
   }
 
-  async function handleDelete(rule: ImportRule) {
-    if (deletingId !== null) return;
-    if (confirmDeleteId !== rule.id) {
-      confirmDeleteId = rule.id;
-      return;
-    }
+  async function confirmDelete(rule: ImportRule) {
+    if (busy) return;
     deletingId = rule.id;
     try {
       await deleteImportRule(rule.id);
       confirmDeleteId = null;
-      rulesRes.reload();
       toast.success('Import rule deleted');
     } catch (e: unknown) {
       toast.error(errMsg(e, 'We couldn’t delete this rule'));
@@ -316,41 +311,20 @@
                             size="icon-sm"
                             aria-label="Edit import rule"
                             {@attach tooltip('Edit')}
-                            disabled={deletingId !== null}
+                            disabled={busy}
                             onclick={() => openEdit(rule)}
                           >
                             <Pencil aria-hidden="true" class="size-4" />
                           </Button>
-                          {#if confirmDeleteId === rule.id}
-                            <Button
-                              variant="destructive"
-                              size="sm"
-                              onclick={() => void handleDelete(rule)}
-                              disabled={deletingId !== null}
-                            >
-                              {deletingId === rule.id ? 'Deleting…' : 'Confirm delete'}
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onclick={() => (confirmDeleteId = null)}
-                              disabled={deletingId !== null}
-                            >
-                              Cancel
-                            </Button>
-                          {:else}
-                            <Button
-                              variant="ghost"
-                              size="icon-sm"
-                              class="text-destructive hover:text-destructive"
-                              aria-label="Delete import rule"
-                              {@attach tooltip('Delete')}
-                              disabled={deletingId !== null}
-                              onclick={() => void handleDelete(rule)}
-                            >
-                              <Trash2 aria-hidden="true" class="size-4" />
-                            </Button>
-                          {/if}
+                          <InlineDeleteConfirm
+                            confirming={confirmDeleteId === rule.id}
+                            deleting={deletingId === rule.id}
+                            disabled={busy}
+                            label="Delete import rule"
+                            onRequest={() => (confirmDeleteId = rule.id)}
+                            onConfirm={() => void confirmDelete(rule)}
+                            onCancel={() => (confirmDeleteId = null)}
+                          />
                         </div>
                       </Table.Cell>
                     {/if}
@@ -379,5 +353,4 @@
   options={pickerOptions}
   rule={editingRule}
   nextPriority={rules.reduce((max, rule) => Math.max(max, rule.priority), 0) + 1}
-  onSaved={() => rulesRes.reload()}
 />

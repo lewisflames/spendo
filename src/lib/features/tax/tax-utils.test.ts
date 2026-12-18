@@ -73,6 +73,14 @@ describe('inheritedRole', () => {
     expect(inheritedRole('interests', rows, roles)).toBeNull();
     expect(inheritedRole('payroll', rows, roles)).toBeNull();
   });
+
+  it('accepts a prebuilt guid map to avoid rebuilding per row', () => {
+    const rows = roleRows(trees);
+    const byGuid = new Map(rows.map((r) => [r.guid, r]));
+    const roles = new Map<string, TaxRole>([['income', 'employment_income']]);
+    expect(inheritedRole('revolut', byGuid, roles)).toBe('employment_income');
+    expect(inheritedRole('taxes', byGuid, roles)).toBeNull();
+  });
 });
 
 describe('toAssignments', () => {

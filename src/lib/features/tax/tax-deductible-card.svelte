@@ -2,7 +2,6 @@
   import { resolve } from '$app/paths';
   import * as Card from '$lib/components/ui/card';
   import * as Select from '$lib/components/ui/select';
-  import { Select as SelectPrimitive } from 'bits-ui';
   import Amount from '$lib/components/shared/amount.svelte';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import { toast } from '$lib/components/ui/sonner';
@@ -22,7 +21,7 @@
     summary: TaxSummary;
     /** Every tag in the book, most used first. */
     tags: TagSummary[];
-    onChanged: () => void;
+    onChanged?: () => void;
   } = $props();
 
   /** Select value for "no deductible tag" (bits-ui items need a non-empty value). */
@@ -45,7 +44,7 @@
     saving = true;
     try {
       await saveBookSetting('taxDeductibleTag', value === NONE ? '' : value);
-      onChanged();
+      onChanged?.();
     } catch (e: unknown) {
       toast.error(errMsg(e, 'We couldn’t save that'));
     } finally {
@@ -74,7 +73,7 @@
         disabled={saving || tags.length === 0 || !bookWritable()}
       >
         <Select.Trigger id="tax-deductible-tag" class="w-44">
-          <SelectPrimitive.Value placeholder="None" />
+          <Select.Value placeholder="None" />
         </Select.Trigger>
         <Select.Content>
           {#each items as item (item.value)}

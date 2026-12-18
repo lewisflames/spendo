@@ -1,8 +1,8 @@
 <script lang="ts">
   import * as Dialog from '$lib/components/ui/dialog';
+  import SaveFooter from '$lib/components/shared/save-footer.svelte';
   import { useDialogReset } from '$lib/hooks/use-dialog-reset.svelte';
   import { Input } from '$lib/components/ui/input';
-  import { Button } from '$lib/components/ui/button';
 
   import { setSymbolOverride, deleteSymbolOverride } from '$lib/tauri';
   import { errMsg } from '$lib/utils/error';
@@ -22,7 +22,7 @@
   } = $props();
 
   let symbol = $state('');
-  let loading = $state(false);
+  let saving = $state(false);
   let resetting = $state(false);
   let confirmReset = $state(false);
   let formError = $state('');
@@ -36,7 +36,7 @@
     formError = '';
     touched = false;
     confirmReset = false;
-    loading = false;
+    saving = false;
     resetting = false;
   }
 
@@ -44,12 +44,13 @@
   let symbolError = $derived(
     touched && !symbol.trim() ? 'Enter a Yahoo symbol (e.g. AAPL, SIE.DE, BTC-EUR)' : ''
   );
-  let saveDisabled = $derived(loading || resetting || !symbol.trim());
+  let saveDisabled = $derived(saving || resetting || !symbol.trim());
 
   async function handleSave() {
+    if (saving || resetting) return;
     const trimmed = symbol.trim();
     if (!trimmed) return;
-    loading = true;
+    saving = true;
     formError = '';
     try {
       await setSymbolOverride(commodityGuid, trimmed);
@@ -58,11 +59,12 @@
     } catch (e: unknown) {
       formError = errMsg(e, 'We couldn’t save this symbol');
     } finally {
-      loading = false;
+      saving = false;
     }
   }
 
   async function handleReset() {
+    if (saving || resetting) return;
     if (!confirmReset) {
       confirmReset = true;
       return;
@@ -82,7 +84,7 @@
 </script>
 
 <Dialog.Root bind:open>
-  <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+  <Dialog.Content>
     <Dialog.Header>
       <Dialog.Title>Which Yahoo symbol is {mnemonic}?</Dialog.Title>
       <Dialog.Description>
@@ -117,7 +119,7 @@
           role="alert"
           class="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
         >
-          This forgets your pick and goes back to guessing. Hit reset again if you’re sure.
+          This forgets your pick and goes back to guessing. Hit delete again if you’re sure.
         </p>
       {:else}
         <p class="text-xs text-muted-foreground">
@@ -126,29 +128,18 @@
       {/if}
     </div>
 
-    <Dialog.Footer class="sm:justify-between">
-      <div>
-        {#if currentSymbol}
-          <Button
-            variant={confirmReset ? 'destructive' : 'outline'}
-            onclick={handleReset}
-            disabled={loading || resetting}
-          >
-            {resetting ? 'Resetting…' : confirmReset ? 'Confirm reset' : 'Reset to automatic'}
-          </Button>
-        {/if}
-      </div>
-      <div class="flex gap-2">
-        <Button
-          variant="outline"
-          onclick={() => {
-            open = false;
-          }}>Cancel</Button
-        >
-        <Button onclick={handleSave} disabled={saveDisabled}>
-          {loading ? 'Saving…' : 'Save'}
-        </Button>
-      </div>
-    </Dialog.Footer>
+    <SaveFooter
+      mode={currentSymbol ? 'edit' : 'create'}
+      {saving}
+      deleting={resetting}
+      confirmDelete={confirmReset}
+      saveLabel="Save"
+      {saveDisabled}
+      onDelete={handleReset}
+      onSave={handleSave}
+      onCancel={() => {
+        open = false;
+      }}
+    />
   </Dialog.Content>
 </Dialog.Root>

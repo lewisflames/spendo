@@ -1,5 +1,6 @@
 /* eslint-disable svelte/prefer-svelte-reactivity -- Date instances are ephemeral, not stored in reactive state */
 import { CalendarDate, parseDate } from '@internationalized/date';
+import { bookSettings } from '$lib/stores/book-settings.svelte';
 
 export interface DatePreset {
   label: string;
@@ -168,10 +169,6 @@ function getThisQuarterRange(): { start: CalendarDate; end: CalendarDate } {
   return getQuarterRange(now.getFullYear(), Math.floor(now.getMonth() / 3) + 1);
 }
 
-function getThisYearRange(): { start: CalendarDate; end: CalendarDate } {
-  return getYearRange(new Date().getFullYear());
-}
-
 /**
  * Fiscal year containing today for a 1-based start month. January behaves as
  * the calendar year; otherwise the window spans two calendar years (e.g.
@@ -212,9 +209,21 @@ export function getPnlPeriodRange(
   }
 }
 
-export const PNL_PRESETS: DatePreset[] = [
-  { label: 'This month', getRange: getThisMonthRange },
-  { label: 'This quarter', getRange: getThisQuarterRange },
-  { label: 'This year', getRange: getThisYearRange },
-  { label: 'Last 12 months', getRange: last12MonthsRange }
-];
+/**
+ * Cash flow report presets. "This year" follows the explicit `fyStartMonth`
+ * when given, or the active book’s `fiscalYearStartMonth` (default January).
+ */
+export function getPnlPresets(fyStartMonth?: number): DatePreset[] {
+  return [
+    { label: 'This month', getRange: getThisMonthRange },
+    { label: 'This quarter', getRange: getThisQuarterRange },
+    {
+      label: 'This year',
+      getRange: () =>
+        getFiscalYearContaining(fyStartMonth ?? bookSettings.value.fiscalYearStartMonth)
+    },
+    { label: 'Last 12 months', getRange: last12MonthsRange }
+  ];
+}
+
+export const PNL_PRESETS: DatePreset[] = getPnlPresets();

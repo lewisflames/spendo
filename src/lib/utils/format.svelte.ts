@@ -64,16 +64,22 @@ export function withSign(text: string, n: number): string {
   return n > 0 && !text.startsWith('+') ? `+${text}` : text;
 }
 
+/** Snap sub-tenth percent dust (e.g. -0.04%) to clean zero so 0.0% never carries a sign or tint. */
+export function clampPctZero(n: number): number {
+  return Math.abs(n) < 0.05 ? 0 : n;
+}
+
 export function fmtPct(n: number | null | undefined): string {
   if (n === null || n === undefined) return EMPTY_DASH;
+  const v = clampPctZero(n);
   // `changePct` is on a 0–100 scale, so render via number formatting (not
   // `style: 'percent'`) to keep one decimal with locale-aware separators
   // and percent placement (e.g. `12,3 %` in fr-FR).
   const formatted = cachedNumberFormat(appSettings.value.locale, {
     minimumFractionDigits: 1,
     maximumFractionDigits: 1
-  }).format(n);
-  return withSign(`${formatted}%`, n);
+  }).format(v);
+  return withSign(`${formatted}%`, v);
 }
 
 /** Snap float dust (e.g. -0.004 from FX math) to a clean zero for display. */
@@ -106,10 +112,11 @@ export function formatShares(n: Decimal): string {
 
 /** Allocation-style percent (1 decimal, no sign prefix). */
 export function formatAllocPct(n: number): string {
+  const v = clampPctZero(n);
   const formatted = cachedNumberFormat(appSettings.value.locale, {
     minimumFractionDigits: 1,
     maximumFractionDigits: 1
-  }).format(n);
+  }).format(v);
   return `${formatted}%`;
 }
 

@@ -40,7 +40,7 @@
   let showErrors = $state(false);
 
   let amountError = $derived(budgetAmountError(amount));
-  let canSave = $derived(!loading && !amountError);
+  let canSave = $derived(!loading && !deleting && !amountError);
 
   // Re-initialize the form whenever the dialog opens (user interaction), so
   // it always reflects the target year.
@@ -56,7 +56,7 @@
   }
 
   async function handleSave() {
-    if (loading) return;
+    if (loading || deleting) return;
     if (!canSave) {
       showErrors = true;
       return;
@@ -75,7 +75,7 @@
   }
 
   async function handleDelete() {
-    if (!exists || deleting) return;
+    if (!exists || loading || deleting) return;
     if (!confirmDelete) {
       confirmDelete = true;
       return;
@@ -95,7 +95,7 @@
 </script>
 
 <Dialog.Root bind:open>
-  <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+  <Dialog.Content>
     <Dialog.Header>
       <Dialog.Title>{exists ? 'Edit budget' : 'Set budget'}</Dialog.Title>
       <Dialog.Description>

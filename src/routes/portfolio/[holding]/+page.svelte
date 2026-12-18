@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { PAGE_META } from '$lib/features/nav/page-meta';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
@@ -51,22 +52,23 @@
   let pageSize = $derived(appSettings.value.pageSize);
   // `pg`, not `page`: the $app/state `page` import above owns that name.
   let pg = $state(1);
+  // Monotonic trigger for user/URL/reset page changes so clamping `pg` to the
+  // already-returned `result.page` updates UI & URL without a second fetch.
+  let pageSeq = $state(0);
 
-  useUrlParams([
-    pageParam(
-      'page',
-      () => pg,
-      (p) => (pg = p)
-    )
-  ]);
+  function setPage(p: number) {
+    if (p === pg) return;
+    pg = p;
+    pageSeq += 1;
+  }
+
+  useUrlParams([pageParam('page', () => pg, setPage)]);
 
   // Reset to page 1 on holding switch. Runs before the fetch effect in the
   // same flush, so the fetch sees the reset page immediately.
   useResetPageOnChange(
     () => holdingGuid,
-    () => {
-      pg = 1;
-    }
+    () => setPage(1)
   );
 
   const res = useAsyncData({
@@ -74,12 +76,17 @@
     fetch: () => {
       const g = holdingGuid;
       if (!g) return Promise.reject(new Error('No holding selected'));
-      return fetchHoldingDetail(g, pg, pageSize);
+      void pageSeq;
+      return fetchHoldingDetail(
+        g,
+        untrack(() => pg),
+        pageSize
+      );
     },
     label: 'We couldn’t load this holding',
     onSuccess: (result) => {
       // The backend clamps out-of-range pages; snap back to the valid page
-      // (possible after shrinking pageSize).
+      // without bumping `pageSeq` (we already have `result.page` in hand).
       if (pg !== result.page) pg = result.page;
     }
   });
@@ -114,14 +121,13 @@
   let savingManualOnly = $state(false);
   async function toggleManualOnly(manualOnly: boolean) {
     const guid = holdingGuid;
-    if (!guid) return;
+    if (!guid || savingManualOnly) return;
     savingManualOnly = true;
     try {
       await setManualPricesOnly(guid, manualOnly);
       toast.success(
         manualOnly ? 'Refresh will skip this holding' : 'Refresh will look this holding up again'
       );
-      res.reload();
     } catch (e: unknown) {
       toast.error(errMsg(e, 'We couldn’t change how this holding is priced'));
     } finally {
@@ -129,7 +135,7 @@
     }
   }
 
-  const priceRefresh = createPriceRefresh(() => res.reload());
+  const priceRefresh = createPriceRefresh();
 
   /** Activity/Prices tab selection (local; activity pagination owns the URL). */
   let tab = $state('activity');
@@ -144,7 +150,6 @@
   }
 
   async function handleSymbolSave() {
-    overridesRes.reload();
     toast.success('Symbol saved. Refreshing prices');
     await priceRefresh.refresh();
   }
@@ -226,11 +231,9 @@
           priceHistory={res.data.priceHistory}
           onSaved={() => {
             toast.success(editingPrice ? 'Price saved' : 'Price added');
-            res.reload();
           }}
           onDeleted={() => {
             toast.success('Price deleted');
-            res.reload();
           }}
         />
         <DividendLinksDialog
@@ -240,7 +243,6 @@
           linked={res.data.dividendAccounts}
           onSave={() => {
             toast.success('Dividend accounts saved');
-            res.reload();
           }}
         />
       {/key}
@@ -329,10 +331,10 @@
             {currency}
             cols={activityCols}
             loading={res.loading}
-            bind:page={pg}
+            bind:page={() => pg, setPage}
             total={res.data.total}
             totalPages={res.data.totalPages}
-            onPageSizeChange={(size) => applyPageSize(size, (v) => (pg = v))}
+            onPageSizeChange={(size) => applyPageSize(size, setPage)}
           />
         </Tabs.Content>
         <Tabs.Content value="lots">

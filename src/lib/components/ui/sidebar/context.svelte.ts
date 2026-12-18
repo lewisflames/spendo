@@ -1,18 +1,7 @@
-import { IsMobile } from '$lib/hooks/is-mobile.svelte.js';
 import { sidebarCollapsed, toggleSidebar } from '$lib/stores/sidebar.svelte';
 import { getContext, setContext } from 'svelte';
 
 class SidebarState {
-  #isMobile: IsMobile;
-
-  constructor() {
-    this.#isMobile = new IsMobile();
-  }
-
-  get isMobile() {
-    return this.#isMobile.current;
-  }
-
   get collapsed() {
     return sidebarCollapsed();
   }

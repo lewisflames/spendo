@@ -2,11 +2,11 @@
   import { SvelteMap } from 'svelte/reactivity';
   import * as Dialog from '$lib/components/ui/dialog';
   import * as Select from '$lib/components/ui/select';
-  import { Select as SelectPrimitive } from 'bits-ui';
   import SaveFooter from '$lib/components/shared/save-footer.svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import AccountLabel from '$lib/features/accounts/account-label.svelte';
   import { useDialogReset } from '$lib/hooks/use-dialog-reset.svelte';
+  import { bookRevision } from '$lib/stores/db.svelte';
   import { fetchAccounts, fetchTaxRoles, saveTaxRoles, type TaxRole } from '$lib/tauri';
   import { errMsg } from '$lib/utils/error';
   import {
@@ -23,33 +23,65 @@
     onSaved
   }: {
     open: boolean;
-    onSaved: () => void;
+    onSaved?: () => void;
   } = $props();
 
   /** Select value for "no role of its own" (bits-ui items need a non-empty value). */
   const NONE = '__none';
 
-  let rows = $state<RoleRow[]>([]);
+  const ACCOUNT_TYPES = ['INCOME', 'EXPENSE'] as const;
+  const ROLE_ITEMS: Record<RoleRow['accountType'], { value: string; label: string }[]> = {
+    INCOME: [
+      { value: NONE, label: 'No role' },
+      ...rolesFor('INCOME').map((r) => ({ value: r, label: TAX_ROLES[r].label }))
+    ],
+    EXPENSE: [
+      { value: NONE, label: 'No role' },
+      ...rolesFor('EXPENSE').map((r) => ({ value: r, label: TAX_ROLES[r].label }))
+    ]
+  };
+
+  let rows = $state.raw<RoleRow[]>([]);
+  let rowsByGuid = $derived(new Map(rows.map((r) => [r.guid, r])));
   const roles = new SvelteMap<string, TaxRole>();
   let loading = $state(false);
   let loadError = $state('');
   let saving = $state(false);
   let error = $state('');
+  let loadSeq = 0;
 
   async function load() {
+    const seq = ++loadSeq;
     loading = true;
     loadError = '';
     try {
       const [accounts, assigned] = await Promise.all([fetchAccounts(), fetchTaxRoles()]);
+      if (seq !== loadSeq || !open) return;
       rows = roleRows(accounts.trees);
       roles.clear();
       for (const r of assigned) roles.set(r.accountGuid, r.role);
     } catch (e: unknown) {
+      if (seq !== loadSeq || !open) return;
       loadError = errMsg(e, 'We couldn’t load your accounts');
     } finally {
-      loading = false;
+      if (seq === loadSeq) loading = false;
     }
   }
+
+  // Clear cached rows and cancel any in-flight load on book switch.
+  $effect(() => {
+    void bookRevision.value;
+    loadSeq += 1;
+    rows = [];
+    roles.clear();
+    loadError = '';
+    loading = false;
+  });
+
+  // Cancel any in-flight load when the dialog closes.
+  $effect(() => {
+    if (!open) loadSeq += 1;
+  });
 
   useDialogReset(
     () => open,
@@ -59,13 +91,6 @@
       void load();
     }
   );
-
-  function itemsFor(row: RoleRow) {
-    return [
-      { value: NONE, label: 'No role' },
-      ...rolesFor(row.accountType).map((r) => ({ value: r, label: TAX_ROLES[r].label }))
-    ];
-  }
 
   function setRole(guid: string, value: string) {
     if (value === NONE) roles.delete(guid);
@@ -79,7 +104,7 @@
     try {
       await saveTaxRoles(toAssignments(roles, rows));
       open = false;
-      onSaved();
+      onSaved?.();
     } catch (e: unknown) {
       error = errMsg(e, 'We couldn’t save the tax roles');
     } finally {
@@ -89,7 +114,7 @@
 </script>
 
 <Dialog.Root bind:open>
-  <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+  <Dialog.Content class="sm:max-w-2xl">
     <Dialog.Header>
       <Dialog.Title>Tax roles</Dialog.Title>
       <Dialog.Description>
@@ -103,8 +128,9 @@
     {:else if loading && rows.length === 0}
       <p class="py-2 text-sm text-muted-foreground">Loading your accounts…</p>
     {:else}
-      {#each ['INCOME', 'EXPENSE'] as type (type)}
+      {#each ACCOUNT_TYPES as type (type)}
         {@const group = rows.filter((r) => r.accountType === type)}
+        {@const items = ROLE_ITEMS[type]}
         {#if group.length > 0}
           <section class="flex flex-col gap-1">
             <h3 class="text-xs font-medium text-muted-foreground">
@@ -113,7 +139,7 @@
             <ul class="flex flex-col">
               {#each group as row (row.guid)}
                 {@const own = roles.get(row.guid) ?? null}
-                {@const inherited = own ? null : inheritedRole(row.guid, rows, roles)}
+                {@const inherited = own ? null : inheritedRole(row.guid, rowsByGuid, roles)}
                 {@const roleText = own
                   ? TAX_ROLES[own].label
                   : inherited
@@ -127,20 +153,20 @@
                     type="single"
                     value={own ?? NONE}
                     onValueChange={(v) => setRole(row.guid, v)}
-                    items={itemsFor(row)}
+                    {items}
                   >
                     <Select.Trigger
                       class="w-56 shrink-0"
                       aria-label="Tax role for {row.name}: {roleText}"
                     >
                       {#if own}
-                        <SelectPrimitive.Value />
+                        <Select.Value />
                       {:else}
                         <span class="truncate text-muted-foreground">{roleText}</span>
                       {/if}
                     </Select.Trigger>
                     <Select.Content>
-                      {#each itemsFor(row) as item (item.value)}
+                      {#each items as item (item.value)}
                         <Select.Item value={item.value} label={item.label}>
                           <span class="flex flex-col">
                             <span>{item.label}</span>

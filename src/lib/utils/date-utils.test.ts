@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { bookSettings, resetBookSettings } from '$lib/stores/book-settings.svelte';
 import {
   calendarDateToStr,
   computePrevRange,
@@ -6,6 +7,7 @@ import {
   getMonthRange,
   getMonthRangeSpan,
   getPnlPeriodRange,
+  getPnlPresets,
   getQuarterRange,
   getYearRange,
   isFutureDate,
@@ -150,13 +152,32 @@ describe('computePrevRange', () => {
 });
 
 describe('PNL_PRESETS', () => {
-  it('offers This year as a full calendar year', () => {
+  it('offers This year as a full calendar year by default', () => {
+    resetBookSettings();
     const preset = PNL_PRESETS.find((p) => p.label === 'This year');
     expect(preset).toBeDefined();
     const year = new Date().getFullYear();
     const { start, end } = preset!.getRange();
     expect(calendarDateToStr(start)).toBe(`${year}-01-01`);
     expect(calendarDateToStr(end)).toBe(`${year}-12-31`);
+  });
+
+  it('respects fiscalYearStartMonth from book settings and explicit overrides', () => {
+    const expected = getPnlPeriodRange('this_year', 4);
+    const explicit = getPnlPresets(4)
+      .find((p) => p.label === 'This year')!
+      .getRange();
+    expect(calendarDateToStr(explicit.start)).toBe(calendarDateToStr(expected.start));
+    expect(calendarDateToStr(explicit.end)).toBe(calendarDateToStr(expected.end));
+
+    try {
+      bookSettings.value = { ...bookSettings.value, fiscalYearStartMonth: 4 };
+      const dynamic = PNL_PRESETS.find((p) => p.label === 'This year')!.getRange();
+      expect(calendarDateToStr(dynamic.start)).toBe(calendarDateToStr(expected.start));
+      expect(calendarDateToStr(dynamic.end)).toBe(calendarDateToStr(expected.end));
+    } finally {
+      resetBookSettings();
+    }
   });
 });
 

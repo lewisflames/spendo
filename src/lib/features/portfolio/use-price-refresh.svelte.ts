@@ -12,9 +12,9 @@ interface PriceFetchError {
 /**
  * Shared Yahoo price-refresh state for portfolio pages. Owns the
  * `refreshing` flag + per-commodity `errors` so a fix in one page lands in
- * the other. Pass a `reload` that refetches page data after new prices land.
+ * the other. Page data refreshes automatically via `book-mutated`.
  */
-export function createPriceRefresh(reload: () => void) {
+export function createPriceRefresh() {
   let refreshing = $state(false);
   let errors = $state<PriceFetchError[]>([]);
 
@@ -26,8 +26,6 @@ export function createPriceRefresh(reload: () => void) {
       const result = await refreshPrices();
       errors = result.errors;
       toastPriceResult(result);
-      // Reload so market values, day change and timestamps pick up the new prices.
-      reload();
     } catch (e: unknown) {
       toast.error(errMsg(e, 'We couldn’t refresh prices'));
     } finally {

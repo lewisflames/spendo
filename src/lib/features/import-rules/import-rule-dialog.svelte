@@ -1,7 +1,6 @@
 <script lang="ts">
   import * as Dialog from '$lib/components/ui/dialog';
   import * as Select from '$lib/components/ui/select';
-  import { Select as SelectPrimitive } from 'bits-ui';
   import { Input } from '$lib/components/ui/input';
   import SaveFooter from '$lib/components/shared/save-footer.svelte';
   import { AccountPicker } from '$lib/components/shared/account-picker';
@@ -21,14 +20,12 @@
     open = $bindable(false),
     options,
     rule = null,
-    nextPriority,
-    onSaved
+    nextPriority
   }: {
     open: boolean;
     options: PickerAccount[];
     rule?: ImportRule | null;
     nextPriority: number;
-    onSaved: () => void;
   } = $props();
 
   let pattern = $state('');
@@ -77,7 +74,6 @@
       }
       toast.success(rule ? 'Rule updated' : 'Rule added');
       open = false;
-      onSaved();
     } catch (e: unknown) {
       toast.error(errMsg(e, 'We couldn’t save this rule'));
     } finally {
@@ -96,7 +92,6 @@
       await deleteImportRule(rule.id);
       toast.success('Import rule deleted');
       open = false;
-      onSaved();
     } catch (e: unknown) {
       toast.error(errMsg(e, 'We couldn’t delete this rule'));
     } finally {
@@ -106,7 +101,7 @@
 </script>
 
 <Dialog.Root bind:open>
-  <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+  <Dialog.Content>
     <Dialog.Header>
       <Dialog.Title>{rule ? 'Edit import rule' : 'New import rule'}</Dialog.Title>
       <Dialog.Description>
@@ -142,7 +137,7 @@
           items={matchItems}
         >
           <Select.Trigger id="rule-match" class="w-full">
-            <SelectPrimitive.Value placeholder="Select match type" />
+            <Select.Value placeholder="Select match type" />
           </Select.Trigger>
           <Select.Content>
             {#each matchItems as m (m.value)}

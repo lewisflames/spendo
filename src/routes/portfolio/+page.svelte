@@ -5,7 +5,7 @@
   import { PAGE_META } from '$lib/features/nav/page-meta';
   import { HandCoins, TrendingDown, TrendingUp, RefreshCw, Pencil } from '@lucide/svelte';
   import { SvelteMap } from 'svelte/reactivity';
-  import { dbBootstrapping, dbSession, activeBookPath } from '$lib/stores/db.svelte';
+  import { dbBootstrapping, dbSession, activeBookPath, bookRevision } from '$lib/stores/db.svelte';
   import { fetchPortfolioData, fetchAllocationTargets } from '$lib/tauri';
   import {
     sessionCurrency,
@@ -47,6 +47,14 @@
   const savedTargets = new SvelteMap<string, number>();
   let targetsOpen = $state(false);
 
+  // Clear previous book’s targets immediately on book switch/close instead of
+  // leaving them on screen until the new book’s targets finish loading.
+  $effect(() => {
+    void bookRevision.value;
+    void activeBookPath.value;
+    savedTargets.clear();
+  });
+
   const targetsRes = useAsyncData({
     enabled: () => !!dbSession.value,
     fetch: () => {
@@ -76,7 +84,7 @@
 
   let currency = $derived(sessionCurrency());
 
-  const priceRefresh = createPriceRefresh(() => res.reload());
+  const priceRefresh = createPriceRefresh();
   // Book-scoped auto-refresh: once per book per page mount. Keyed by the active
   // book path (switching books keeps this page mounted), not by mount alone.
   // When enabled, fetch if cached prices are missing or older than a day (and

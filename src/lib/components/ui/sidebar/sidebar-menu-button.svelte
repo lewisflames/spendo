@@ -55,7 +55,7 @@
 
   const sidebar = useSidebar();
 
-  const showTooltip = $derived(!sidebar.isMobile && sidebar.collapsed);
+  const showTooltip = $derived(sidebar.collapsed);
 
   const buttonProps = $derived({
     class: cn(sidebarMenuButtonVariants({ variant, size }), className),

@@ -19,7 +19,7 @@
   import { navBadges } from '$lib/stores/nav.svelte';
   import { bookWritable } from '$lib/features/book/read-only';
   import { fetchNetWorthTrend, fetchPnlReport, fetchTransactions } from '$lib/tauri';
-  import { todayStr } from '$lib/utils/date-utils.svelte';
+  import { today as sharedToday } from '$lib/utils/date-utils.svelte';
   import { modKeyLabel } from '$lib/utils/platform';
   import { kpiChange, previousMonthToDate } from '$lib/utils/kpi-change';
   import { fromUnits } from '$lib/utils/units';
@@ -39,14 +39,14 @@
   const PILL_CLASS =
     'flex h-8 items-center gap-1.5 rounded-full border bg-card px-3 text-sm transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none';
 
-  let today = todayStr();
-  let monthStart = `${today.slice(0, 7)}-01`;
-  let year = Number(today.slice(0, 4));
+  let today = $derived(sharedToday.value);
+  let monthStart = $derived(`${today.slice(0, 7)}-01`);
+  let year = $derived(Number(today.slice(0, 4)));
 
   // The month cards open their report for the same stretch (query-only suffix).
-  const monthQuery = `?from=${monthStart}&to=${today}`;
-  const pnlMonthHref = resolve('/reports/pnl') + monthQuery;
-  const spendingMonthHref = resolve('/reports/spending') + monthQuery;
+  let monthQuery = $derived(`?from=${monthStart}&to=${today}`);
+  let pnlMonthHref = $derived(resolve('/reports/pnl') + monthQuery);
+  let spendingMonthHref = $derived(resolve('/reports/spending') + monthQuery);
 
   let currency = $derived(sessionCurrency());
   let summary = $derived(dbSession.value?.summary ?? null);

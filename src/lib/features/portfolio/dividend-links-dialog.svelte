@@ -3,6 +3,7 @@
   import { Button } from '$lib/components/ui/button';
   import { X } from '@lucide/svelte';
   import { AccountPicker } from '$lib/components/shared/account-picker';
+  import SaveFooter from '$lib/components/shared/save-footer.svelte';
   import { useDialogReset } from '$lib/hooks/use-dialog-reset.svelte';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { fetchAccounts, setDividendLinks, type DividendAccount } from '$lib/tauri';
@@ -66,6 +67,7 @@
   }
 
   async function handleSave() {
+    if (saving) return;
     saving = true;
     formError = '';
     try {
@@ -81,7 +83,7 @@
 </script>
 
 <Dialog.Root bind:open>
-  <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+  <Dialog.Content>
     <Dialog.Header>
       <Dialog.Title>Dividend accounts for {mnemonic}</Dialog.Title>
       <Dialog.Description>
@@ -130,9 +132,14 @@
       {/if}
     </div>
 
-    <Dialog.Footer>
-      <Button variant="outline" onclick={() => (open = false)}>Cancel</Button>
-      <Button onclick={handleSave} disabled={saving}>{saving ? 'Saving…' : 'Save'}</Button>
-    </Dialog.Footer>
+    <SaveFooter
+      {saving}
+      deleting={false}
+      confirmDelete={false}
+      saveLabel="Save"
+      saveDisabled={saving}
+      onSave={handleSave}
+      onCancel={() => (open = false)}
+    />
   </Dialog.Content>
 </Dialog.Root>

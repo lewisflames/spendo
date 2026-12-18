@@ -41,37 +41,43 @@
     )
   ]);
 
+  const metaRes = useAsyncData({
+    enabled: () => !!dbSession.value,
+    fetch: async () => {
+      const [range, accounts] = await Promise.all([fetchBudgetDateRange(), fetchAccounts()]);
+      return { range, accounts };
+    },
+    onSuccess: () => by.clampSelection(),
+    label: 'We couldn’t load your accounts'
+  });
+
   const res = useAsyncData({
     enabled: () => !!dbSession.value && !!accountGuid,
-    fetch: async () => {
+    fetch: () => {
       const g = accountGuid;
       if (!g) return Promise.reject(new Error('No account selected'));
-      const [detail, range, accounts] = await Promise.all([
-        fetchBudgetDetail(g, by.year),
-        fetchBudgetDateRange(),
-        fetchAccounts()
-      ]);
-      return { detail, range, accounts };
+      return fetchBudgetDetail(g, by.year);
     },
-    label: 'We couldn’t load this budget',
-    onSuccess: () => by.clampSelection()
+    label: 'We couldn’t load this budget'
   });
 
   // Previous data is kept by useAsyncData while refetching: only accept the
-  // detail when it matches the selected year, so switching to a year without
-  // a budget falls through to the empty state instead of showing stale data.
+  // detail when it matches the selected account and year, so switching to a
+  // year without a budget falls through to the empty state instead of showing
+  // stale data.
   let detail = $derived(
-    res.data?.detail && res.data.detail.budget.year === by.year ? res.data.detail : null
+    res.data && res.data.budget.accountGuid === accountGuid && res.data.budget.year === by.year
+      ? res.data
+      : null
   );
-  let dateRange = $derived(res.data?.range ?? null);
-  let accountsData = $derived(res.data?.accounts ?? null);
+  let dateRange = $derived(metaRes.data?.range ?? null);
+  let accountsData = $derived(metaRes.data?.accounts ?? null);
 
   // A missing budget row surfaces as a backend "No budget for …" error.
   // Treat that as an empty state so a year without a target shows the
   // consistent EmptyState instead of an ErrorCard; genuine failures still
   // use ErrorCard. Uses the shared not-found helper with the other details.
   let isMissing = $derived(detail === null && res.errorKind === 'notFound');
-  let formError = $state<string | null>(null);
 
   let showEditDialog = $state(false);
 
@@ -89,8 +95,6 @@
   let accountDescription = $derived(budget?.accountDescription ?? null);
 
   function handleSaveSuccess(message = 'Annual budget saved') {
-    res.reload();
-    formError = null;
     toast.success(message);
   }
 
@@ -131,8 +135,8 @@
       </WriteButton>
     </PageHeader>
 
-    {#if formError}
-      <ErrorCard message={formError} />
+    {#if metaRes.error}
+      <ErrorCard message={metaRes.error} onRetry={() => metaRes.reload()} />
     {/if}
     {#if res.error && detail !== null}
       <ErrorCard message={res.error} onRetry={() => res.reload()} />
@@ -148,7 +152,7 @@
       </DimWrapper>
     {:else if res.loading || dbBootstrapping.value}
       <PageSkeleton variant="budget-detail" />
-    {:else if isMissing || (detail === null && !res.error)}
+    {:else if isMissing || !res.error}
       <EmptyState
         card
         title="No budget for {by.year}"
@@ -164,27 +168,22 @@
           </WriteButton>
         {/snippet}
       </EmptyState>
-    {:else if res.error}
-      <ErrorCard message={res.error} onRetry={() => res.reload()} />
     {:else}
-      <!-- Year-mismatch window before the refetch starts; same placeholder. -->
-      <PageSkeleton variant="budget-detail" />
+      <ErrorCard message={res.error} onRetry={() => res.reload()} />
     {/if}
   </div>
 </BookGate>
 
 {#if accountGuid}
-  {#key `${accountGuid}-${showEditDialog}-${by.year}`}
-    <BudgetEntryDialog
-      bind:open={showEditDialog}
-      {accountGuid}
-      year={detail?.budget.year ?? by.year}
-      amount={detail?.budget.amount ?? ZERO_UNITS}
-      exists={detail !== null}
-      {currency}
-      {accountName}
-      onSave={handleSaveSuccess}
-      onDelete={handleDeleteSuccess}
-    />
-  {/key}
+  <BudgetEntryDialog
+    bind:open={showEditDialog}
+    {accountGuid}
+    year={detail?.budget.year ?? by.year}
+    amount={detail?.budget.amount ?? ZERO_UNITS}
+    exists={detail !== null}
+    {currency}
+    {accountName}
+    onSave={handleSaveSuccess}
+    onDelete={handleDeleteSuccess}
+  />
 {/if}

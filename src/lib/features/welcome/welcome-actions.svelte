@@ -1,9 +1,8 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { FolderOpen, FolderPlus, LoaderCircle } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import Kbd from '$lib/components/shared/kbd.svelte';
-  import { isMacPlatform } from '$lib/utils/platform';
+  import { modKeyLabel } from '$lib/utils/platform';
 
   let {
     busy,
@@ -15,11 +14,7 @@
     onOpen: () => void;
   } = $props();
 
-  // Resolved after mount so prerendered markup matches the hydrated label.
-  let modLabel = $state('Ctrl+');
-  onMount(() => {
-    modLabel = isMacPlatform() ? '⌘' : 'Ctrl+';
-  });
+  const modKey = modKeyLabel();
 
   let newButton = $state<HTMLElement | null>(null);
   let didFocus = false;
@@ -49,7 +44,7 @@
     {/if}
     {busy === 'new' ? 'Creating…' : 'New book…'}
     <Kbd class="border-primary-foreground/25 bg-transparent font-normal text-primary-foreground">
-      {modLabel}N
+      {modKey}+N
     </Kbd>
   </Button>
 
@@ -67,6 +62,6 @@
       <FolderOpen aria-hidden="true" class="size-4" />
     {/if}
     {busy === 'open' ? 'Opening…' : 'Open book…'}
-    <Kbd class="font-normal">{modLabel}O</Kbd>
+    <Kbd class="font-normal">{modKey}+O</Kbd>
   </Button>
 </div>

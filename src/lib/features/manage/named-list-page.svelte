@@ -22,6 +22,7 @@
   import FilterBar from '$lib/components/shared/filter-bar.svelte';
   import FilterClearButton from '$lib/components/shared/filter-clear-button.svelte';
   import FilteredEmptyState from '$lib/components/shared/filtered-empty-state.svelte';
+  import InlineDeleteConfirm from '$lib/components/shared/inline-delete-confirm.svelte';
   import { PaginationNav } from '$lib/components/shared/pagination-nav';
   import { SearchInput } from '$lib/components/shared/search-input';
   import TableShell from '$lib/components/shared/table-shell.svelte';
@@ -35,7 +36,7 @@
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { errMsg } from '$lib/utils/error';
   import { formatDate, formatNumber, plural } from '$lib/utils/format.svelte';
-  import { Check, Pencil, Trash2, X } from '@lucide/svelte';
+  import { Check, Pencil, X } from '@lucide/svelte';
   import { foldForSearch } from '$lib/utils/search';
   import { bookWritable } from '$lib/features/book/read-only';
 
@@ -172,12 +173,8 @@
     }
   }
 
-  async function handleDelete(item: NamedItem) {
+  async function confirmDelete(item: NamedItem) {
     if (busyGuid) return;
-    if (confirmDeleteGuid !== item.guid) {
-      confirmDeleteGuid = item.guid;
-      return;
-    }
     busyGuid = item.guid;
     try {
       await remove(item.guid);
@@ -335,36 +332,16 @@
                             >
                               <Pencil aria-hidden="true" class="size-4" />
                             </Button>
-                            {#if confirmDeleteGuid === item.guid}
-                              <Button
-                                variant="destructive"
-                                size="sm"
-                                onclick={() => void handleDelete(item)}
-                                disabled={busyGuid !== null}
-                              >
-                                {busyGuid === item.guid ? 'Deleting…' : 'Confirm delete'}
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onclick={() => (confirmDeleteGuid = null)}
-                                disabled={busyGuid !== null}
-                              >
-                                Cancel
-                              </Button>
-                            {:else}
-                              <Button
-                                variant="ghost"
-                                size="icon-sm"
-                                class="text-destructive hover:text-destructive"
-                                aria-label="Delete {noun} {item.name}"
-                                {@attach tooltip(deleteHint)}
-                                disabled={busyGuid !== null}
-                                onclick={() => void handleDelete(item)}
-                              >
-                                <Trash2 aria-hidden="true" class="size-4" />
-                              </Button>
-                            {/if}
+                            <InlineDeleteConfirm
+                              confirming={confirmDeleteGuid === item.guid}
+                              deleting={busyGuid === item.guid}
+                              disabled={busyGuid !== null}
+                              label="Delete {noun} {item.name}"
+                              hint={deleteHint}
+                              onRequest={() => (confirmDeleteGuid = item.guid)}
+                              onConfirm={() => void confirmDelete(item)}
+                              onCancel={() => (confirmDeleteGuid = null)}
+                            />
                           </div>
                         </Table.Cell>
                       {/if}

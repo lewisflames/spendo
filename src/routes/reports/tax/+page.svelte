@@ -196,11 +196,7 @@
             <TaxStatement summary={s} />
             <div class="flex flex-col gap-6">
               <TaxGainsCard summary={s} />
-              <TaxDeductibleCard
-                summary={s}
-                tags={tagsRes.data ?? []}
-                onChanged={() => res.reload()}
-              />
+              <TaxDeductibleCard summary={s} tags={tagsRes.data ?? []} />
               {#if s.exempt.lines.length > 0}
                 <p class="px-1 text-xs text-muted-foreground">
                   Left out as exempt: {s.exempt.lines.map((l) => l.accountName).join(', ')}
@@ -217,4 +213,4 @@
   </div>
 </BookGate>
 
-<TaxRolesDialog bind:open={rolesOpen} onSaved={() => res.reload()} />
+<TaxRolesDialog bind:open={rolesOpen} />

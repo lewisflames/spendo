@@ -1,12 +1,7 @@
 <script lang="ts">
   import * as Table from '$lib/components/ui/table';
   import { resolve } from '$app/paths';
-  import {
-    formatSignedSessionCurrency,
-    fmtPct,
-    formatDateRange,
-    resultColor
-  } from '$lib/utils/format.svelte';
+  import { clampPctZero, fmtPct, formatDateRange, resultColor } from '$lib/utils/format.svelte';
   import { subUnits, type Units } from '$lib/utils/units';
   import Amount from '$lib/components/shared/amount.svelte';
   import NavRow from '$lib/components/shared/nav-row.svelte';
@@ -60,12 +55,54 @@
   });
 </script>
 
+{#snippet numericCells(
+  current: Units,
+  previous: Units,
+  pct: number | null,
+  positiveGood: boolean,
+  currentWeight: 'medium' | 'semibold',
+  detailWeight: 'normal' | 'semibold'
+)}
+  {@const variance = subUnits(current, previous)}
+  {@const isZeroVariance = variance === 0}
+  {@const isZeroPct = pct === null || pct === 0}
+  <Table.Cell class="py-2.5 text-right">
+    <Amount units={current} weight={currentWeight} />
+  </Table.Cell>
+  <Table.Cell class="py-2.5 text-right text-muted-foreground">
+    <Amount units={previous} weight={detailWeight} />
+  </Table.Cell>
+  <Table.Cell
+    class={cn(
+      'py-2.5 text-right whitespace-nowrap tabular-nums',
+      isZeroVariance && 'text-muted-foreground'
+    )}
+  >
+    {#if isZeroVariance}
+      <EmptyValue />
+    {:else}
+      <Amount units={variance} tone {positiveGood} weight={detailWeight} />
+    {/if}
+  </Table.Cell>
+  <Table.Cell
+    class={cn(
+      'py-2.5 text-right whitespace-nowrap tabular-nums',
+      !isZeroPct && pct !== null
+        ? resultColor(clampPctZero(pct), positiveGood)
+        : 'text-muted-foreground'
+    )}
+  >
+    {#if isZeroPct}
+      <EmptyValue />
+    {:else}
+      {fmtPct(pct)}
+    {/if}
+  </Table.Cell>
+{/snippet}
+
 {#snippet pnlRows(rows: { node: PnLTreeNode; depth: number }[], positiveGood: boolean)}
   {#each rows as item (item.node.row.accountGuid)}
     {@const row = item.node.row}
-    {@const variance = subUnits(row.currentAmount, row.previousAmount)}
-    {@const isZeroVariance = variance === 0}
-    {@const isZeroPct = row.changePct === null || row.changePct === 0}
     <NavRow
       onNavigate={() => openAccount(row.accountGuid)}
       class="cursor-pointer hover:bg-muted/50"
@@ -77,34 +114,14 @@
         description={row.accountDescription}
         code={row.accountCode}
       />
-      <Table.Cell class="py-2.5 text-right">
-        <Amount units={row.currentAmount} />
-      </Table.Cell>
-      <Table.Cell class="py-2.5 text-right text-muted-foreground">
-        <Amount units={row.previousAmount} weight="normal" />
-      </Table.Cell>
-      <Table.Cell
-        class={'py-2.5 text-right whitespace-nowrap tabular-nums ' +
-          (!isZeroVariance ? resultColor(variance, positiveGood) : 'text-muted-foreground')}
-      >
-        {#if isZeroVariance}
-          <EmptyValue />
-        {:else}
-          <Amount units={variance} format={formatSignedSessionCurrency} weight="normal" />
-        {/if}
-      </Table.Cell>
-      <Table.Cell
-        class={'py-2.5 text-right whitespace-nowrap tabular-nums ' +
-          (!isZeroPct && row.changePct !== null
-            ? resultColor(row.changePct, positiveGood)
-            : 'text-muted-foreground')}
-      >
-        {#if isZeroPct}
-          <EmptyValue />
-        {:else}
-          {fmtPct(row.changePct)}
-        {/if}
-      </Table.Cell>
+      {@render numericCells(
+        row.currentAmount,
+        row.previousAmount,
+        row.changePct,
+        positiveGood,
+        'medium',
+        'normal'
+      )}
     </NavRow>
   {/each}
 {/snippet}
@@ -114,22 +131,14 @@
   guid: string | null,
   current: Units,
   previous: Units,
-  positiveGood: boolean,
-  footer = false
+  positiveGood: boolean
 )}
-  {@const variance = subUnits(current, previous)}
   {@const pct = changePct(current, previous)}
-  {@const isZeroVariance = variance === 0}
-  {@const isZeroPct = pct === null || pct === 0}
   <NavRow
     onNavigate={guid !== null ? () => openAccount(guid) : null}
-    class={footer
-      ? guid !== null
-        ? 'cursor-pointer border-t bg-muted/50 font-semibold hover:bg-muted/50'
-        : 'border-t bg-muted/50 font-semibold'
-      : guid !== null
-        ? 'cursor-pointer border-t border-b bg-muted/50 font-semibold hover:bg-muted/50'
-        : 'border-t bg-muted/50 font-semibold'}
+    class={guid !== null
+      ? 'cursor-pointer border-t bg-muted/50 font-semibold hover:bg-muted/50'
+      : 'border-t bg-muted/50 font-semibold'}
   >
     <Table.Cell class="py-2.5 text-xs font-semibold tracking-wider uppercase">
       {#if guid !== null}
@@ -141,36 +150,7 @@
         {label}
       {/if}
     </Table.Cell>
-    <Table.Cell class="py-2.5 text-right">
-      <Amount units={current} weight="semibold" />
-    </Table.Cell>
-    <Table.Cell class="py-2.5 text-right text-muted-foreground">
-      <Amount units={previous} weight="semibold" />
-    </Table.Cell>
-    <Table.Cell
-      class={cn(
-        'py-2.5 text-right whitespace-nowrap tabular-nums',
-        !isZeroVariance ? resultColor(variance, positiveGood) : 'text-muted-foreground'
-      )}
-    >
-      {#if isZeroVariance}
-        <EmptyValue />
-      {:else}
-        <Amount units={variance} format={formatSignedSessionCurrency} weight="semibold" />
-      {/if}
-    </Table.Cell>
-    <Table.Cell
-      class={cn(
-        'py-2.5 text-right whitespace-nowrap tabular-nums',
-        !isZeroPct && pct !== null ? resultColor(pct, positiveGood) : 'text-muted-foreground'
-      )}
-    >
-      {#if isZeroPct}
-        <EmptyValue />
-      {:else}
-        {fmtPct(pct)}
-      {/if}
-    </Table.Cell>
+    {@render numericCells(current, previous, pct, positiveGood, 'semibold', 'semibold')}
   </NavRow>
 {/snippet}
 
@@ -230,7 +210,6 @@
         pnlData.incomeRootGuid,
         pnlData.totalIncome,
         pnlData.totalIncomePrev,
-        true,
         true
       )}
     {/if}
@@ -241,8 +220,7 @@
         pnlData.expenseRootGuid,
         pnlData.totalExpenses,
         pnlData.totalExpensesPrev,
-        false,
-        true
+        false
       )}
     {/if}
   </ReportTable>

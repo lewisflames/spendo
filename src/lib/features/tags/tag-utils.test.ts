@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   addTagName,
+  commitDelimitedTags,
   MAX_TAG_LEN,
   MAX_TAGS_PER_TX,
   normalizeTagName,
@@ -36,6 +37,24 @@ describe('addTagName', () => {
     const full = Array.from({ length: MAX_TAGS_PER_TX }, (_, i) => `t${i}`);
     expect(addTagName(full, 'more').error).not.toBeNull();
     expect(addTagName(full, 't0').error).toBeNull();
+  });
+});
+
+describe('commitDelimitedTags', () => {
+  it('commits every complete token before the last comma and keeps the tail', () => {
+    expect(commitDelimitedTags([], 'work, trip, draft', ['Work'])).toEqual({
+      tags: ['Work', 'trip'],
+      draft: 'draft',
+      error: null
+    });
+  });
+
+  it('preserves remaining text after committing a valid prefix before an invalid token', () => {
+    const tooLong = 'x'.repeat(MAX_TAG_LEN + 1);
+    const out = commitDelimitedTags([], `valid, ${tooLong}, more`);
+    expect(out.tags).toEqual(['valid']);
+    expect(out.draft).toBe(`${tooLong}, more`);
+    expect(out.error).toContain(String(MAX_TAG_LEN));
   });
 });
 

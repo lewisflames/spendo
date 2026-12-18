@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  clampPctZero,
   clampZero,
   EMPTY_DASH,
   fmtPct,
+  formatAllocPct,
   formatBytes,
   formatCurrency,
   formatDate,
@@ -50,6 +52,29 @@ describe('fmtPct', () => {
   it('renders a dash for nullish input', () => {
     expect(fmtPct(null)).toBe(EMPTY_DASH);
     expect(fmtPct(undefined)).toBe(EMPTY_DASH);
+  });
+
+  it('clamps sub-tenth dust so 0.0% never carries a plus or minus sign', () => {
+    expect(fmtPct(0.04)).toBe('0.0%');
+    expect(fmtPct(-0.04)).toBe('0.0%');
+    expect(fmtPct(-0)).toBe('0.0%');
+    expect(fmtPct(0.05)).toBe('+0.1%');
+    expect(fmtPct(-0.05)).toBe('-0.1%');
+    expect(clampPctZero(0.04)).toBe(0);
+    expect(clampPctZero(-0.04)).toBe(0);
+    expect(resultColor(clampPctZero(0.04))).toBe('');
+    expect(resultColor(clampPctZero(-0.04))).toBe('');
+  });
+});
+
+describe('formatAllocPct', () => {
+  it('formats percentages without a sign prefix and clamps negative zero dust', () => {
+    expect(formatAllocPct(25.34)).toBe('25.3%');
+    expect(formatAllocPct(0)).toBe('0.0%');
+    expect(formatAllocPct(-0)).toBe('0.0%');
+    expect(formatAllocPct(-0.04)).toBe('0.0%');
+    expect(formatAllocPct(0.04)).toBe('0.0%');
+    expect(formatAllocPct(-0.05)).toBe('-0.1%');
   });
 });
 
