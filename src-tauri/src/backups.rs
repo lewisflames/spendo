@@ -101,6 +101,10 @@ pub struct BackupList {
     /// Snapshot folder of the active book; `None` while book-less.
     pub folder: Option<String>,
     pub backups: Vec<BackupEntry>,
+    /// Bytes of every file in the snapshot folder, stray ones included.
+    pub total_bytes: u64,
+    /// Attachment bytes in the live book: what each new snapshot carries.
+    pub attachment_bytes: u64,
 }
 
 /// Snapshot folder for `book`: `<stem>-<hash>`, where the hash of the
@@ -189,6 +193,45 @@ fn list_entries(dir: &Path) -> Result<Vec<BackupEntry>, AppError> {
     }
     entries.sort_by_key(|e| std::cmp::Reverse(e.created_at));
     Ok(entries)
+}
+
+/// Total size of the regular files directly in `dir` (snapshots are flat).
+/// A missing folder is zero.
+fn folder_bytes(dir: &Path) -> Result<u64, AppError> {
+    let read = match std::fs::read_dir(dir) {
+        Ok(read) => read,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => {
+            return Err(AppError::Io(format!(
+                "We couldn't read the backups folder: {e}"
+            )))
+        }
+    };
+    let mut total = 0u64;
+    for item in read {
+        let item =
+            item.map_err(|e| AppError::Io(format!("We couldn't read the backups folder: {e}")))?;
+        let meta = match item.metadata() {
+            Ok(meta) => meta,
+            // Removed while listing (retention running): nothing to count.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(AppError::Io(format!("We couldn't read a backup: {e}"))),
+        };
+        if meta.is_file() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    Ok(total)
+}
+
+/// Bytes of attachment content in the book behind `conn`.
+pub(crate) fn attachment_bytes(conn: &Connection) -> Result<u64, AppError> {
+    let total: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(length(data)), 0) FROM attachments",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(u64::try_from(total).unwrap_or(0))
 }
 
 /// Drop daily and safety snapshots beyond their retention; manual ones stay
@@ -456,24 +499,34 @@ fn restore_backup_inner(
 #[tauri::command]
 #[specta::specta]
 pub async fn fetch_backups(state: State<'_, AppState>) -> Result<BackupList, AppError> {
-    // Listing is plain disk I/O, so it reads the recorded path instead of
-    // taking the DB lock; a swap racing this only shows a stale list.
-    let book = db::lock(&state.db_path).clone();
-    let Some(book) = book else {
+    // Folder and attachment bytes come from the same locked connection, so a
+    // racing swap can't pair one book's snapshots with another's attachments.
+    // The folder walk then runs outside the lock.
+    let app_data_dir = state.app_data_dir.clone();
+    let (dir, attachment_bytes) = db::run_blocking(state.db.clone(), move |conn| {
+        let Some(dir) = dir_for_conn(&app_data_dir, conn) else {
+            return Ok((None, 0));
+        };
+        Ok((Some(dir), attachment_bytes(conn)?))
+    })
+    .await?;
+    let Some(dir) = dir else {
         return Ok(BackupList {
             folder: None,
             backups: Vec::new(),
+            total_bytes: 0,
+            attachment_bytes: 0,
         });
     };
-    let dir = backup_dir(&state.app_data_dir, &book);
-    db::run_io(move || {
-        let backups = list_entries(&dir)?;
-        Ok(BackupList {
-            folder: Some(dir.to_string_lossy().to_string()),
-            backups,
-        })
+    let folder = dir.to_string_lossy().to_string();
+    let (backups, total_bytes) =
+        db::run_io(move || Ok((list_entries(&dir)?, folder_bytes(&dir)?))).await?;
+    Ok(BackupList {
+        folder: Some(folder),
+        backups,
+        total_bytes,
+        attachment_bytes,
     })
-    .await
 }
 
 #[tauri::command]
@@ -583,6 +636,38 @@ mod tests {
         ] {
             assert_eq!(parse_file_name(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn usage_totals_the_folder_and_the_attachments() {
+        let app = tmp_dir("usage");
+        let conn = book_with_tx(&app.join("book.spendo"));
+        let dir = dir_for_conn(&app, &conn).unwrap();
+        assert_eq!(folder_bytes(&dir).unwrap(), 0, "no folder yet");
+        assert_eq!(attachment_bytes(&conn).unwrap(), 0);
+
+        conn.execute(
+            "INSERT INTO attachments (guid, tx_guid, filename, mime_type, byte_size, data, created_at)
+             VALUES ('a1', 't1', 'a.pdf', 'application/pdf', 3000, zeroblob(3000), '2026-01-02'),
+                    ('a2', 't1', 'b.png', 'image/png', 1200, zeroblob(1200), '2026-01-02')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(attachment_bytes(&conn).unwrap(), 4200);
+
+        let entry = snapshot_into(&conn, &dir, BackupReason::Manual, None).unwrap();
+        assert!(
+            entry.byte_size > 4200,
+            "the snapshot carries the attachments"
+        );
+        std::fs::write(dir.join("notes.txt"), b"12345").unwrap();
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        assert_eq!(
+            folder_bytes(&dir).unwrap(),
+            entry.byte_size + 5,
+            "every file counts, folders don't"
+        );
+        std::fs::remove_dir_all(&app).ok();
     }
 
     #[test]

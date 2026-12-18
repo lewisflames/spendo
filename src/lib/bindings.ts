@@ -426,6 +426,10 @@ export type BackupList = {
 	/**  Snapshot folder of the active book; `None` while book-less. */
 	folder: string | null,
 	backups: BackupEntry[],
+	/**  Bytes of every file in the snapshot folder, stray ones included. */
+	totalBytes: number,
+	/**  Attachment bytes in the live book: what each new snapshot carries. */
+	attachmentBytes: number,
 };
 
 export type BackupReason = "daily" | "manual" | "beforeImport" | "beforeClear" | "beforeRestore" | "beforeBulkEdit" | "beforeMigrate";
