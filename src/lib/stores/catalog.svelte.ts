@@ -23,6 +23,7 @@ interface CatalogEntry<T> {
  */
 function createCatalogEntry<T>(fetcher: () => Promise<T>): CatalogEntry<T> {
   let rawValue = $state.raw<T | null>(null);
+  let resetSeq = 0;
   let cachedKey: string | null = null;
   let cachedValue: T | null = null;
   let inflightKey: string | null = null;
@@ -38,7 +39,7 @@ function createCatalogEntry<T>(fetcher: () => Promise<T>): CatalogEntry<T> {
   };
 
   function currentKey(): string {
-    return `${bookRevision.value}:${dataRevision.value}`;
+    return `${bookRevision.value}:${dataRevision.value}:${resetSeq}`;
   }
 
   function load(): Promise<T> {
@@ -70,6 +71,7 @@ function createCatalogEntry<T>(fetcher: () => Promise<T>): CatalogEntry<T> {
   }
 
   function reset(): void {
+    resetSeq += 1;
     cachedKey = null;
     cachedValue = null;
     inflightKey = null;
@@ -98,7 +100,7 @@ export const loadTags = tagsEntry.load;
 /** Deduplicated, revision-cached payee list (`fetch_payees`). */
 export const loadPayees = payeesEntry.load;
 
-/** Clear every cached reference catalog entry (tests and explicit resets). */
+/** Clear every cached reference catalog entry (book close, tests, and explicit resets). */
 export function resetCatalog(): void {
   accountsEntry.reset();
   tagsEntry.reset();

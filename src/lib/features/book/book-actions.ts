@@ -14,6 +14,7 @@ import {
   setActiveBookPath,
   setDbSession
 } from '$lib/stores/db.svelte';
+import { resetCatalog } from '$lib/stores/catalog.svelte';
 import { resetNav } from '$lib/stores/nav.svelte';
 import { rememberBook } from '$lib/stores/recent-books.svelte';
 import { loadBookSettings, resetBookSettings } from '$lib/stores/book-settings.svelte';
@@ -227,6 +228,7 @@ export async function closeActiveBook(): Promise<boolean> {
     try {
       await closeBook();
       resetNav();
+      resetCatalog();
       setDbSession(null);
       setActiveBookPath(null);
       resetBookSettings();

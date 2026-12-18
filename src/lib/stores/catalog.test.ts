@@ -118,4 +118,46 @@ describe('catalog cache', () => {
     expect(await loadPayees()).toEqual([payee]);
     expect(mocks.fetchPayees).toHaveBeenCalledTimes(1);
   });
+
+  it('resetCatalog clears cached entries, drops in-flight responses, and forces refetch', async () => {
+    const tag: TagSummary = { guid: 't1', name: 'trip', transactionCount: 1, lastUsed: null };
+    const payee: PayeeSummary = { guid: 'p1', name: 'Acme', transactionCount: 1, lastUsed: null };
+    let resolveInflight!: (value: AccountListResult) => void;
+    mocks.fetchAccountList
+      .mockResolvedValueOnce(emptyAccounts(4))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveInflight = resolve;
+          })
+      )
+      .mockResolvedValueOnce(emptyAccounts(7));
+    mocks.fetchTags.mockResolvedValueOnce([tag]).mockResolvedValueOnce([]);
+    mocks.fetchPayees.mockResolvedValueOnce([payee]).mockResolvedValueOnce([]);
+
+    await Promise.all([loadAccountList(), loadTags(), loadPayees()]);
+    expect(accountListCache.value?.totalAccounts).toBe(4);
+    expect(tagsCache.value).toEqual([tag]);
+    expect(payeesCache.value).toEqual([payee]);
+
+    resetCatalog();
+    expect(accountListCache.value).toBeNull();
+    expect(tagsCache.value).toBeNull();
+    expect(payeesCache.value).toBeNull();
+
+    // Start a fetch, then reset before it settles (e.g. closing the book mid-load).
+    const stale = loadAccountList();
+    resetCatalog();
+    resolveInflight(emptyAccounts(99));
+    await stale;
+    expect(accountListCache.value).toBeNull();
+
+    // Subsequent loads hit the backend again.
+    expect((await loadAccountList()).totalAccounts).toBe(7);
+    expect(await loadTags()).toEqual([]);
+    expect(await loadPayees()).toEqual([]);
+    expect(mocks.fetchAccountList).toHaveBeenCalledTimes(3);
+    expect(mocks.fetchTags).toHaveBeenCalledTimes(2);
+    expect(mocks.fetchPayees).toHaveBeenCalledTimes(2);
+  });
 });
