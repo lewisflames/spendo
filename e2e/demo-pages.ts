@@ -581,7 +581,9 @@ export const DEMO_PAGES = {
         reason: 'manual' as const,
         byteSize: 4190208
       }
-    ]
+    ],
+    totalBytes: 8409088,
+    attachmentBytes: 1835008
   },
 
   csv_detect: {

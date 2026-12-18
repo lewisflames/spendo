@@ -27,7 +27,7 @@ use crate::db::{init_db, AppError};
 use crate::spending::{self, SpendingInput};
 use crate::transactions::{self, Filters};
 use crate::{
-    attachments, budgets, export, fx, home, import_rules, nav, payees, portfolio, prices,
+    attachments, backups, budgets, export, fx, home, import_rules, nav, payees, portfolio, prices,
     reconcile, reports, schedules, search, settings, sync_conflicts, tags, tax, transit,
 };
 
@@ -836,7 +836,6 @@ fn every_command_is_classified() {
 const NOT_BOOK_READS: &[&str] = &[
     "fetch_active_book",
     "fetch_book_holder",
-    "fetch_backups",
     "list_sync_conflicts",
     "check_journal_ignore",
     "fetch_install_kind",
@@ -911,6 +910,10 @@ fn read_commands_write_nothing() {
     read(
         "get_book_settings",
         json("settings", settings::get_book_settings_inner(&c)),
+    );
+    read(
+        "fetch_backups",
+        json("attachmentBytes", backups::attachment_bytes(&c)),
     );
     read(
         "review_sync_conflict",

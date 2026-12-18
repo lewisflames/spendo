@@ -185,9 +185,17 @@
         {/each}
       </ul>
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <span class="text-xs text-muted-foreground">
-          We keep 7 daily and 10 safety backups. Ones you make stay until you delete them.
-        </span>
+        <div class="flex flex-col gap-0.5 text-xs text-muted-foreground">
+          <span>
+            Backups use {formatBytes(list.data?.totalBytes ?? 0)}
+            {#if (list.data?.attachmentBytes ?? 0) > 0}
+              &middot; Attachments make up {formatBytes(list.data?.attachmentBytes ?? 0)} of each snapshot
+            {/if}
+          </span>
+          <span
+            >We keep 7 daily and 10 safety backups. Ones you make stay until you delete them.</span
+          >
+        </div>
         <Button variant="ghost" size="sm" onclick={handleShowFolder}>
           <FolderOpen aria-hidden="true" class="size-4" />
           Show in folder

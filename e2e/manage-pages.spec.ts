@@ -24,6 +24,22 @@ test('settings show one section at a time, named in the URL', async ({ page }) =
   await expect(page.getByText('Theme', { exact: true })).toBeVisible();
 });
 
+test('backups show the space they use and what attachments add', async ({ page }) => {
+  await page.goto('/settings/backups');
+  await expect(page.getByText('Backups use 8 MB')).toBeVisible();
+  await expect(page.getByText('Attachments make up 1.8 MB of each snapshot')).toBeVisible();
+});
+
+test('backups without attachments leave the attachments line out', async ({ page }) => {
+  await mockBackend(page, {
+    ...DEMO_PAGES,
+    fetch_backups: { ...DEMO_PAGES.fetch_backups, attachmentBytes: 0 }
+  });
+  await page.goto('/settings/backups');
+  await expect(page.getByText('Backups use 8 MB')).toBeVisible();
+  await expect(page.getByText(/Attachments make up/)).toHaveCount(0);
+});
+
 test('an unknown settings section is not found', async ({ page }) => {
   await page.goto('/settings/payees');
   await expect(page.getByRole('heading', { name: '404', level: 1 })).toBeVisible();
