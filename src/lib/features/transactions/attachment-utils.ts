@@ -26,7 +26,7 @@ export function attachmentFileName(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
-function extensionOf(path: string): string {
+export function extensionOf(path: string): string {
   const name = attachmentFileName(path);
   const dot = name.lastIndexOf('.');
   return dot === -1 ? '' : name.slice(dot + 1).toLowerCase();
@@ -42,19 +42,21 @@ export function isImageAttachment(path: string): boolean {
 
 /**
  * Which freshly picked/dropped paths join a pending list: unsupported
- * extensions are reported, duplicates skipped, and the per-transaction limit
- * enforced. Order is preserved.
+ * extensions (not in `extensions`) are reported, duplicates skipped, and the
+ * limit enforced. Order is preserved.
  */
 export function selectPendingAttachments(
   existing: string[],
   incoming: string[],
-  max = MAX_ATTACHMENTS
+  max = MAX_ATTACHMENTS,
+  extensions = ATTACHMENT_EXTENSIONS
 ): PendingSelection {
-  const unsupported = incoming.filter((path) => !isAllowedAttachment(path));
+  const isAllowed = (path: string) => extensions.includes(extensionOf(path));
+  const unsupported = incoming.filter((path) => !isAllowed(path));
   const seen = new Set(existing);
   const allowed: string[] = [];
   for (const path of incoming) {
-    if (!isAllowedAttachment(path) || seen.has(path)) continue;
+    if (!isAllowed(path) || seen.has(path)) continue;
     seen.add(path);
     allowed.push(path);
   }

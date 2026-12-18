@@ -4,7 +4,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use crate::db::{run_blocking, with_tx_err, AppError, AppState};
+use crate::attachments::PreparedAttachment;
+use crate::db::{run_blocking, run_io, with_tx_err, AppError, AppState};
 use crate::sql;
 use crate::units::{Units, VALUE_UNITS};
 use crate::utils;
@@ -131,6 +132,10 @@ pub struct FinishReconcileInput {
     /// balance check and promotion so Finish is atomic.
     #[serde(default)]
     pub updates: Vec<SplitStateUpdate>,
+    /// Statement files to keep with the finished batch
+    /// (`statement_files.rs`), read before the DB lock is taken.
+    #[serde(default)]
+    pub statement_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -139,6 +144,9 @@ pub struct FinishReconcileResult {
     pub reconciled_count: i64,
     pub starting_balance: Units,
     pub ending_balance: Units,
+    /// Statement files the batch keeps: the new ones plus any a reopened
+    /// statement left waiting on the account.
+    pub statement_file_count: i64,
 }
 
 struct ReconcilableAccount {
@@ -634,6 +642,7 @@ fn cleared_split_guids(
 fn finish_reconciliation_inner(
     conn: &Connection,
     input: FinishReconcileInput,
+    statement_files: Vec<PreparedAttachment>,
 ) -> Result<FinishReconcileResult, AppError> {
     if input.ending_balance.abs() > Units::new(MAX_ENDING_BALANCE * Units::SCALE) {
         return Err(AppError::Validation(
@@ -691,11 +700,18 @@ fn finish_reconciliation_inner(
                 params![guid],
             )?;
         }
+        let statement_file_count = crate::statement_files::attach_to_new_batch(
+            conn,
+            &input.account_guid,
+            &batch_guid,
+            statement_files,
+        )?;
 
         Ok(FinishReconcileResult {
             reconciled_count,
             starting_balance,
             ending_balance: input.ending_balance,
+            statement_file_count,
         })
     })
 }
@@ -898,8 +914,11 @@ pub async fn finish_reconciliation(
     state: State<'_, AppState>,
     input: FinishReconcileInput,
 ) -> Result<FinishReconcileResult, AppError> {
+    let paths = input.statement_paths.clone();
+    let statement_files =
+        run_io(move || crate::statement_files::prepare_statement_files(&paths)).await?;
     run_blocking(state.db.clone(), move |conn| {
-        finish_reconciliation_inner(conn, input)
+        finish_reconciliation_inner(conn, input, statement_files)
     })
     .await
 }
@@ -999,6 +1018,16 @@ mod tests {
         ending_balance: f64,
         updates: Vec<SplitStateUpdate>,
     ) -> Result<FinishReconcileResult, AppError> {
+        finish_with_files(conn, statement_date, ending_balance, updates, Vec::new())
+    }
+
+    fn finish_with_files(
+        conn: &Connection,
+        statement_date: &str,
+        ending_balance: f64,
+        updates: Vec<SplitStateUpdate>,
+        files: Vec<PreparedAttachment>,
+    ) -> Result<FinishReconcileResult, AppError> {
         let ending_balance = Units::from_f64(ending_balance);
         finish_reconciliation_inner(
             conn,
@@ -1007,8 +1036,80 @@ mod tests {
                 statement_date: statement_date.into(),
                 ending_balance,
                 updates,
+                statement_paths: Vec::new(),
             },
+            files,
         )
+    }
+
+    fn statement_pdf() -> PreparedAttachment {
+        PreparedAttachment {
+            filename: "statement.pdf".into(),
+            mime_type: "application/pdf",
+            data: vec![0x25, 0x50],
+        }
+    }
+
+    fn statement_files_of(conn: &Connection) -> Vec<(Option<String>, String)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT batch_guid, filename FROM reconcile_statement_files
+                 WHERE account_guid = 'checking' ORDER BY filename",
+            )
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn latest_batch(conn: &Connection) -> String {
+        conn.query_row(
+            "SELECT guid FROM reconcile_batches ORDER BY finished_at DESC, rowid DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn finish_keeps_statement_files_with_its_batch_only_when_it_commits() {
+        let conn = setup();
+        seed(&conn);
+        let err =
+            finish_with_files(&conn, "2024-02-15", 0.0, vec![], vec![statement_pdf()]).unwrap_err();
+        assert!(err.to_string().contains("Out of balance"));
+        assert!(statement_files_of(&conn).is_empty());
+
+        let out =
+            finish_with_files(&conn, "2024-02-15", 70.0, vec![], vec![statement_pdf()]).unwrap();
+        assert_eq!(out.statement_file_count, 1);
+        let batch = latest_batch(&conn);
+        assert_eq!(
+            statement_files_of(&conn),
+            vec![(Some(batch), "statement.pdf".to_string())]
+        );
+    }
+
+    #[test]
+    fn undo_keeps_the_statement_file_for_the_next_finish() {
+        let conn = setup();
+        seed(&conn);
+        finish_with_files(&conn, "2024-02-15", 70.0, vec![], vec![statement_pdf()]).unwrap();
+        reopen_last_reconciliation_inner(&conn, "checking").unwrap();
+        assert_eq!(
+            statement_files_of(&conn),
+            vec![(None, "statement.pdf".to_string())]
+        );
+
+        // Finishing the same statement again takes the file back.
+        let out = finish(&conn, "2024-02-15", 70.0, vec![]).unwrap();
+        assert_eq!(out.statement_file_count, 1);
+        let batch = latest_batch(&conn);
+        assert_eq!(
+            statement_files_of(&conn),
+            vec![(Some(batch), "statement.pdf".to_string())]
+        );
     }
 
     #[test]

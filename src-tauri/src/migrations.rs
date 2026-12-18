@@ -32,7 +32,7 @@ use crate::backups::{self, BackupReason};
 use crate::db::AppError;
 
 /// Schema version `db::SCHEMA` creates and every opened book is migrated to.
-pub const CURRENT_VERSION: i32 = 7;
+pub const CURRENT_VERSION: i32 = 8;
 
 /// What a migration breaks for Spendo versions older than it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +81,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         run: manual_prices,
         breaks: Breaks::Writers,
+    },
+    Migration {
+        run: statement_files,
+        breaks: Breaks::Nothing,
     },
 ];
 
@@ -606,6 +610,34 @@ fn manual_prices(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch(V7_MANUAL_PRICE_COMMODITIES)
 }
 
+/// `reconcile_statement_files`, frozen as `db::SCHEMA` first created it.
+const V8_RECONCILE_STATEMENT_FILES: &str = "
+CREATE TABLE reconcile_statement_files (
+	guid TEXT PRIMARY KEY,
+	account_guid TEXT NOT NULL REFERENCES accounts(guid) ON DELETE CASCADE,
+	batch_guid TEXT REFERENCES reconcile_batches(guid) ON DELETE SET NULL,
+	filename TEXT NOT NULL,
+	mime_type TEXT NOT NULL,
+	byte_size INTEGER NOT NULL,
+	data BLOB NOT NULL,
+	created_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX idx_reconcile_statement_files_account ON reconcile_statement_files(account_guid, batch_guid);
+CREATE INDEX idx_reconcile_statement_files_batch ON reconcile_statement_files(batch_guid);
+";
+
+/// v7 → v8: statement files kept with a finished reconciliation.
+///
+/// Breaks nothing: a new table that only references older ones. An older
+/// Spendo never reads it; its Undo last statement deletes the batch row,
+/// which leaves the file waiting on the account (`ON DELETE SET NULL`) as
+/// this version's Undo does, and deleting an account or clearing the book
+/// removes the files with it.
+fn statement_files(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(V8_RECONCILE_STATEMENT_FILES)
+}
+
 /// Schema version stored in the book (`0` for books saved before versioning).
 pub fn schema_version(conn: &Connection) -> rusqlite::Result<i32> {
     conn.query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -823,6 +855,9 @@ mod tests {
     /// The same household at version 6, with two prices that record their
     /// source.
     const FIXTURE_V6: &str = include_str!("migrations/fixtures/v6.sql");
+    /// The same household at version 7, with a hand-entered price on a
+    /// security priced by hand only.
+    const FIXTURE_V7: &str = include_str!("migrations/fixtures/v7.sql");
 
     /// Tables a version 3 book no longer has.
     const GONE_IN_V3: &[&str] = &[
@@ -924,6 +959,7 @@ mod tests {
             (4, FIXTURE_V4, 20, 46, ("t-rent1", "Landlord")),
             (5, FIXTURE_V5, 20, 46, ("t-rent1", "Landlord")),
             (6, FIXTURE_V6, 20, 46, ("t-rent1", "Landlord")),
+            (7, FIXTURE_V7, 20, 46, ("t-rent1", "Landlord")),
         ] {
             let dir = tmp_dir(&format!("v{version}"));
             let app = dir.join("app");
@@ -1299,6 +1335,7 @@ mod tests {
             (FIXTURE_V4, 4),
             (FIXTURE_V5, 5),
             (FIXTURE_V6, 6),
+            (FIXTURE_V7, 7),
         ] {
             let conn = memory_book(sql, version);
             migrate(&conn, None).unwrap();
@@ -1573,5 +1610,42 @@ mod tests {
             BookAccess::ReadOnly { min_writer: 7 }
         );
         assert_eq!(access_at(&conn, 7).unwrap(), BookAccess::ReadWrite);
+    }
+
+    #[test]
+    fn v8_keeps_statement_files_waiting_when_an_older_writer_reopens_a_batch() {
+        let conn = memory_book(FIXTURE_V7, 7);
+        migrate(&conn, None).unwrap();
+        assert_healthy(&conn);
+        // Additive: a version 7 Spendo still writes the book.
+        assert_eq!(access_at(&conn, 7).unwrap(), BookAccess::ReadWrite);
+        assert_eq!(count(&conn, "reconcile_statement_files"), 0);
+        assert_eq!(count(&conn, "manual_price_commodities"), 1);
+
+        let insert = |guid: &str, account: &str, batch: Option<&str>| {
+            conn.execute(
+                "INSERT INTO reconcile_statement_files
+                 (guid, account_guid, batch_guid, filename, mime_type, byte_size, data, created_at)
+                 VALUES (?1, ?2, ?3, 'statement.pdf', 'application/pdf', 2, X'2550',
+                         '2024-02-05T00:00:00Z')",
+                rusqlite::params![guid, account, batch],
+            )
+        };
+        insert("sf-1", "a-bank", Some("rb-1")).unwrap();
+        assert!(insert("sf-orphan", "a-missing", None).is_err());
+        assert!(insert("sf-no-batch", "a-bank", Some("rb-missing")).is_err());
+
+        // What a version 7 Undo last statement does: delete the batch row.
+        conn.execute("DELETE FROM reconcile_batches WHERE guid = 'rb-1'", [])
+            .unwrap();
+        let batch: Option<String> = conn
+            .query_row(
+                "SELECT batch_guid FROM reconcile_statement_files WHERE guid = 'sf-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(batch, None);
+        assert_healthy(&conn);
     }
 }

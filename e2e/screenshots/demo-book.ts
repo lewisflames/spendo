@@ -987,6 +987,10 @@ const totalDividends = sum(holdings.map((h) => h.dividends));
  */
 type OffScreen =
   | 'add_attachments'
+  | 'add_reconcile_statement_files'
+  | 'delete_reconcile_statement_file'
+  | 'fetch_reconcile_statements'
+  | 'open_reconcile_statement_file'
   | 'book_files_exist'
   | 'bulk_edit_transactions'
   | 'clear_app_db'

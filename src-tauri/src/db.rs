@@ -447,7 +447,8 @@ const SCHEMA: &str = "
 -- Core tables are STRICT with foreign keys between them (schema version 3);
 -- split amounts are integer units (version 4); `book_meta` holds the
 -- compatibility minimums (version 5); prices record their source (version 6),
--- hand-entered ones too (`manual`, version 7).
+-- hand-entered ones too (`manual`, version 7); finished reconciliations keep
+-- their statement files (version 8).
 -- Account deletion stays guarded in `accounts_mut.rs`; the FKs back it up.
 CREATE TABLE IF NOT EXISTS commodities (
 	guid TEXT PRIMARY KEY,
@@ -610,6 +611,26 @@ CREATE TABLE IF NOT EXISTS reconcile_batch_splits (
 	split_guid TEXT NOT NULL REFERENCES splits(guid) ON DELETE CASCADE,
 	PRIMARY KEY (batch_guid, split_guid)
 );
+
+-- Statement files kept with a finished reconciliation (version 8): a PDF,
+-- the statement CSV or a picture, at most `MAX_STATEMENT_FILES` per batch
+-- (enforced in `statement_files.rs`). Bytes live in the book like
+-- `attachments`. A file whose batch is deleted (Undo last statement, here or
+-- in an older Spendo) keeps its account and waits, `batch_guid` NULL, for
+-- that account's next Finish; deleting the account removes it.
+CREATE TABLE IF NOT EXISTS reconcile_statement_files (
+	guid TEXT PRIMARY KEY,
+	account_guid TEXT NOT NULL REFERENCES accounts(guid) ON DELETE CASCADE,
+	batch_guid TEXT REFERENCES reconcile_batches(guid) ON DELETE SET NULL,
+	filename TEXT NOT NULL,
+	mime_type TEXT NOT NULL,
+	byte_size INTEGER NOT NULL,
+	data BLOB NOT NULL,
+	created_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_reconcile_statement_files_account ON reconcile_statement_files(account_guid, batch_guid);
+CREATE INDEX IF NOT EXISTS idx_reconcile_statement_files_batch ON reconcile_statement_files(batch_guid);
 
 -- Saved CSV import mapping presets, keyed by a hash of the normalized header
 -- row. Book-scoped convenience config, dropped by `clear_db` like any other
@@ -1103,6 +1124,7 @@ mod tests {
             "recurring_schedules",
             "reconcile_batch_splits",
             "reconcile_batches",
+            "reconcile_statement_files",
             "refresh_log",
             "splits",
             "symbol_overrides",

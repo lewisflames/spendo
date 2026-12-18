@@ -18,6 +18,7 @@
   import {
     csvDetect,
     fetchReconcileInfo,
+    fetchReconcileStatements,
     finishReconciliation,
     markReconcileSplits,
     parseStatementCsv,
@@ -53,6 +54,12 @@
   import ReconcileStatementMatch from '$lib/features/reconcile/reconcile-statement-match.svelte';
   import ReconcileStatementColumnsDialog from '$lib/features/reconcile/reconcile-statement-columns-dialog.svelte';
   import ReconcileCreateDialog from '$lib/features/reconcile/reconcile-create-dialog.svelte';
+  import ReconcileStatementHistory from '$lib/features/reconcile/reconcile-statement-history.svelte';
+  import {
+    STATEMENT_FILE_EXTENSIONS,
+    selectStatementFiles
+  } from '$lib/features/reconcile/statement-files';
+  import { attachmentFileName } from '$lib/features/transactions/attachment-utils';
   import {
     matchStatement,
     statementEnding,
@@ -122,6 +129,18 @@
     },
     label: 'We couldn’t load this reconciliation'
   });
+
+  // Finished statements and their files; a write anywhere refetches it.
+  const statements = useAsyncData({
+    enabled: () => !!dbSession.value && !!guid,
+    fetch: () => {
+      const g = guid;
+      if (!g) return Promise.reject(new Error('No account selected'));
+      return fetchReconcileStatements(g);
+    },
+    label: 'We couldn’t load the finished statements'
+  });
+  let waitingFiles = $derived(statements.data?.pending ?? []);
 
   let candidates = $derived(res.data?.candidates ?? []);
   let startingBalance = $derived(res.data?.startingBalance ?? ZERO_UNITS);
@@ -222,6 +241,11 @@
   }
 
   const drop = useFileDrop((paths) => {
+    // The Finish dialog keeps dropped files with the statement.
+    if (confirmFinishOpen) {
+      addFinishPaths(paths);
+      return;
+    }
     // The create dialog's form takes its own drops (attachments).
     if (createLine || statementBusy || !res.data) return;
     const path = paths.find(isStatementPath);
@@ -319,6 +343,38 @@
   // Finishing promotes every cleared split, so the header button opens a
   // confirmation instead of committing straight away.
   let confirmFinishOpen = $state(false);
+  // Files the Finish keeps with the statement: the matched CSV by default.
+  let finishPaths = $state<string[]>([]);
+
+  function openFinish() {
+    finishPaths = statementSource ? [statementSource.path] : [];
+    confirmFinishOpen = true;
+  }
+
+  function addFinishPaths(paths: string[]) {
+    const result = selectStatementFiles(finishPaths, paths, waitingFiles.length);
+    if (result.added.length > 0) finishPaths = [...finishPaths, ...result.added];
+    if (result.unsupported.length > 0) {
+      toast.error(
+        result.unsupported.length === 1
+          ? `${attachmentFileName(result.unsupported[0])} isn’t a PDF, statement CSV or picture, so it was skipped`
+          : `${result.unsupported.length} files aren’t PDFs, statement CSVs or pictures, so they were skipped`
+      );
+    }
+    if (result.overflow > 0) toast.error('That’s more files than one statement keeps');
+  }
+
+  async function pickFinishFiles() {
+    try {
+      const picked = await openFileDialog({
+        multiple: true,
+        filters: [{ name: 'Statements', extensions: STATEMENT_FILE_EXTENSIONS }]
+      });
+      if (picked) addFinishPaths(Array.isArray(picked) ? picked : [picked]);
+    } catch (e) {
+      toast.error(errMsg(e, 'We couldn’t open the file picker'));
+    }
+  }
   // Finish sends unsaved marks with the same call, so dirty must not block it
   // — only a missing/invalid ending balance, an unbalanced statement, or an
   // empty selection does.
@@ -529,8 +585,12 @@
       // Unsaved marks ride along with Finish so the balance check, the update
       // and the promotion commit (or roll back) as one transaction.
       const updates = pendingUpdates();
-      const out = await finishReconciliation(g, statementDate, endingBalance, updates);
-      toast.success(`Reconciled ${plural(out.reconciledCount, 'split')}`);
+      const out = await finishReconciliation(g, statementDate, endingBalance, updates, finishPaths);
+      toast.success(
+        out.statementFileCount > 0
+          ? `Reconciled ${plural(out.reconciledCount, 'split')} and kept ${plural(out.statementFileCount, 'statement file')}`
+          : `Reconciled ${plural(out.reconciledCount, 'split')}`
+      );
       clearDraft(g);
       bypassGuard = true;
       void goto(resolve('/reconcile'));
@@ -605,10 +665,7 @@
       >
         {saving ? 'Saving…' : 'Save progress'}
       </Button>
-      <Button
-        disabled={!canFinish || saving || finishing}
-        onclick={() => (confirmFinishOpen = true)}
-      >
+      <Button disabled={!canFinish || saving || finishing} onclick={openFinish}>
         {finishing ? 'Finishing…' : 'Finish reconciliation'}
       </Button>
       {#if res.data && res.data.lastReconciledDate && res.data.lastReconciledCount > 0}
@@ -744,6 +801,9 @@
             />
           {/if}
         </div>
+        {#if statements.data && (statements.data.finished.length > 0 || statements.data.pending.length > 0)}
+          <ReconcileStatementHistory statements={statements.data} />
+        {/if}
       </DimWrapper>
     {:else if res.error}
       <ErrorCard message={res.error} onRetry={() => res.reload()} />
@@ -779,6 +839,10 @@
   bind:open={confirmFinishOpen}
   checkedCount={checked.size}
   {finishing}
+  paths={finishPaths}
+  waiting={waitingFiles}
+  onAddFiles={() => void pickFinishFiles()}
+  onRemovePath={(path) => (finishPaths = finishPaths.filter((p) => p !== path))}
   onConfirm={() => void finish()}
 />
 
@@ -801,7 +865,7 @@
   />
 {/if}
 
-{#if drop.dragging && !createLine && res.data}
+{#if drop.dragging && !createLine && !confirmFinishOpen && res.data}
   <div
     class="pointer-events-none fixed inset-4 z-40 flex items-center justify-center rounded-xl border-2 border-dashed border-primary/50 bg-background/80 backdrop-blur-sm"
   >
@@ -817,6 +881,7 @@
     bind:open={undoOpen}
     lastReconciledCount={res.data.lastReconciledCount}
     lastReconciledDate={res.data.lastReconciledDate}
+    fileCount={statements.data?.finished[0]?.files.length ?? 0}
     {undoing}
     onConfirm={undoLastReconciliation}
   />

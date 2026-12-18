@@ -28,7 +28,8 @@ use crate::spending::{self, SpendingInput};
 use crate::transactions::{self, Filters};
 use crate::{
     attachments, backups, budgets, export, fx, home, import_rules, nav, payees, portfolio, prices,
-    reconcile, reports, schedules, search, settings, sync_conflicts, tags, tax, transit,
+    reconcile, reports, schedules, search, settings, statement_files, sync_conflicts, tags, tax,
+    transit,
 };
 
 /// Commands whose output must ignore future-dated transactions; each has at
@@ -129,6 +130,10 @@ const NOT_CURRENT_STATE: &[&str] = &[
     "mark_reconcile_splits",
     "finish_reconciliation",
     "reopen_last_reconciliation",
+    "fetch_reconcile_statements",
+    "add_reconcile_statement_files",
+    "delete_reconcile_statement_file",
+    "open_reconcile_statement_file",
     "export_accounts_csv",
     "refresh_prices",
     "fetch_symbol_overrides",
@@ -889,6 +894,13 @@ fn read_commands_write_nothing() {
     read(
         "fetch_attachments",
         json("attachments", attachments::list_attachments(&c, "div")),
+    );
+    read(
+        "fetch_reconcile_statements",
+        json(
+            "statements",
+            statement_files::fetch_reconcile_statements_inner(&c, "checking"),
+        ),
     );
     read(
         "fetch_symbol_overrides",
