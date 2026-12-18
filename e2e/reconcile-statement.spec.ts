@@ -342,3 +342,48 @@ test('finished statements list their files, open and delete them', async ({ page
     guid: 'f-jan'
   });
 });
+
+test('a read-only book still lists and opens finished statements', async ({ page }) => {
+  await mockBackend(page, {
+    ...BOOK,
+    fetch_home_data: {
+      hasData: true,
+      bookGeneration: 0,
+      summary: {
+        currency: 'EUR',
+        totalAccounts: 3,
+        totalTransactions: 3,
+        earliestDate: '2026-03-01',
+        latestDate: '2026-03-10',
+        netWorth: 0,
+        readOnly: true,
+        minWriterVersion: 9
+      }
+    },
+    fetch_book_holder: null,
+    fetch_reconcile_statements: {
+      pending: [],
+      finished: [
+        {
+          guid: 'batch-jan',
+          finishedAt: '2026-02-03T10:00:00Z',
+          throughDate: '2026-01-31',
+          splitCount: 9,
+          files: [statementFile('f-jan', 'january.pdf')]
+        }
+      ]
+    },
+    open_reconcile_statement_file: null
+  });
+  await desktopShell(page, INFO_AFTER_CREATE);
+  await page.goto('/reconcile/bank');
+
+  await expect(page.getByText('This book is read-only')).toBeVisible();
+  const history = page.getByRole('region', { name: 'Finished statements' });
+  await history.getByRole('button', { name: 'january.pdf', exact: true }).click();
+  await expect
+    .poll(async () => (await callsTo(page, 'open_reconcile_statement_file')).length)
+    .toBe(1);
+  await expect(history.getByRole('button', { name: /^Delete/ })).toHaveCount(0);
+  await expect(history.getByRole('button', { name: /^Add file/ })).toHaveCount(0);
+});

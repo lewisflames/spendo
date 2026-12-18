@@ -11,6 +11,7 @@
     title,
     description,
     writes = false,
+    readOnlyContent,
     children
   }: {
     title: string;
@@ -18,6 +19,8 @@
     /** The page only writes (a create or edit form, the CSV import): a
      * read-only book gets a note instead of a form whose save is refused. */
     writes?: boolean;
+    /** What a `writes` page still shows below the note in a read-only book. */
+    readOnlyContent?: Snippet;
     children: Snippet;
   } = $props();
 
@@ -32,6 +35,7 @@
         <Lock aria-hidden="true" class="text-muted-foreground" />
       {/snippet}
     </EmptyState>
+    {@render readOnlyContent?.()}
   </div>
 {:else if dbSession.value || dbBootstrapping.value}
   {@render children()}

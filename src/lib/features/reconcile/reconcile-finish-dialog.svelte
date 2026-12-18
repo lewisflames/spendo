@@ -2,7 +2,7 @@
   import { tooltip } from '$lib/attachments/tooltip';
   import { Button } from '$lib/components/ui/button';
   import * as Dialog from '$lib/components/ui/dialog';
-  import { FileText, Image, Paperclip, X } from '@lucide/svelte';
+  import { FileText, Image, Paperclip, Trash2, X } from '@lucide/svelte';
   import type { AttachmentInfo } from '$lib/tauri';
   import { attachmentFileName } from '$lib/features/transactions/attachment-utils';
   import { MAX_STATEMENT_FILES, isImagePath } from './statement-files';
@@ -14,6 +14,8 @@
     finishing,
     paths,
     waiting,
+    removingWaiting = false,
+    onRemoveWaiting,
     onAddFiles,
     onRemovePath,
     onConfirm
@@ -25,6 +27,9 @@
     paths: string[];
     /** Files a reopened statement left waiting; this Finish keeps them too. */
     waiting: AttachmentInfo[];
+    removingWaiting?: boolean;
+    /** Deletes a waiting file from the book. */
+    onRemoveWaiting: (file: AttachmentInfo) => void;
     onAddFiles: () => void;
     onRemovePath: (path: string) => void;
     onConfirm: () => void;
@@ -69,6 +74,16 @@
                 <span class="block truncate text-sm font-medium">{file.filename}</span>
                 <span class="block text-xs text-muted-foreground">From the reopened statement</span>
               </span>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Delete {file.filename}"
+                {@attach tooltip('Delete this file from the book')}
+                disabled={finishing || removingWaiting}
+                onclick={() => onRemoveWaiting(file)}
+              >
+                <Trash2 aria-hidden="true" class="size-4" />
+              </Button>
             </li>
           {/each}
           {#each paths as path (path)}

@@ -26,7 +26,14 @@
   /** Statements listed before "Show all". */
   const SHOWN = 6;
 
-  let { statements }: { statements: ReconcileStatements } = $props();
+  let {
+    statements,
+    writable = true
+  }: {
+    statements: ReconcileStatements;
+    /** A read-only book only lists and opens files. */
+    writable?: boolean;
+  } = $props();
 
   let showAll = $state(false);
   let busy = $state(false);
@@ -116,14 +123,14 @@
     <span class="shrink-0 text-xs text-muted-foreground tabular-nums">
       {formatBytes(file.byteSize)}
     </span>
-    {#if confirmDelete === file.guid}
+    {#if writable && confirmDelete === file.guid}
       <Button variant="destructive" size="sm" disabled={busy} onclick={() => deleteFile(file)}>
         Delete
       </Button>
       <Button variant="ghost" size="sm" disabled={busy} onclick={() => (confirmDelete = null)}>
         Cancel
       </Button>
-    {:else}
+    {:else if writable}
       <Button
         variant="ghost"
         size="icon-sm"
@@ -175,7 +182,7 @@
                 )}
               </p>
             </div>
-            {#if statementFileRoom(statement.files) > 0}
+            {#if writable && statementFileRoom(statement.files) > 0}
               <Button
                 variant="ghost"
                 size="sm"

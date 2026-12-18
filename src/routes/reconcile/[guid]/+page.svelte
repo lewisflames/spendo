@@ -19,6 +19,8 @@
     csvDetect,
     fetchReconcileInfo,
     fetchReconcileStatements,
+    deleteReconcileStatementFile,
+    type AttachmentInfo,
     finishReconciliation,
     markReconcileSplits,
     parseStatementCsv,
@@ -347,8 +349,29 @@
   let finishPaths = $state<string[]>([]);
 
   function openFinish() {
-    finishPaths = statementSource ? [statementSource.path] : [];
+    // The matched statement CSV, unless a reopened statement already left it
+    // waiting (undo, match again, finish) or there's no room for it.
+    const csv = statement && statementSource ? statementSource.path : null;
+    const waitingAlready =
+      !!csv && waitingFiles.some((f) => f.filename === attachmentFileName(csv));
+    finishPaths =
+      csv && !waitingAlready ? selectStatementFiles([], [csv], waitingFiles.length).added : [];
     confirmFinishOpen = true;
+  }
+
+  let removingWaiting = $state(false);
+
+  async function removeWaitingFile(file: AttachmentInfo) {
+    if (removingWaiting) return;
+    removingWaiting = true;
+    try {
+      await deleteReconcileStatementFile(file.guid);
+      toast.success(`Deleted ${file.filename}`);
+    } catch (e) {
+      toast.error(errMsg(e, 'We couldn’t delete that file'));
+    } finally {
+      removingWaiting = false;
+    }
   }
 
   function addFinishPaths(paths: string[]) {
@@ -641,10 +664,17 @@
 
 <svelte:window onkeydown={onWindowKeydown} />
 
+{#snippet readOnlyHistory()}
+  {#if statements.data && (statements.data.finished.length > 0 || statements.data.pending.length > 0)}
+    <ReconcileStatementHistory statements={statements.data} writable={false} />
+  {/if}
+{/snippet}
+
 <BookGate
   writes
   title="Reconcile"
   description="Tick cleared transactions until the difference is zero"
+  readOnlyContent={readOnlyHistory}
 >
   <div class="page-stack">
     <PageHeader
@@ -841,6 +871,8 @@
   {finishing}
   paths={finishPaths}
   waiting={waitingFiles}
+  {removingWaiting}
+  onRemoveWaiting={(file) => void removeWaitingFile(file)}
   onAddFiles={() => void pickFinishFiles()}
   onRemovePath={(path) => (finishPaths = finishPaths.filter((p) => p !== path))}
   onConfirm={() => void finish()}
