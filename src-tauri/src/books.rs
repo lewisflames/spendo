@@ -317,11 +317,41 @@ fn swap_in_book(
     swap_in_book_checked(conn, new_conn, None, None, generation)
 }
 
+/// Path of the sidecar remembering the last active book across restarts.
+pub fn last_book_file(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("last_book.json")
+}
+
+/// Read the sidecar; missing/corrupt content means "no remembered book", never
+/// an error — startup falls back to the welcome screen instead of crashing.
+pub fn read_last_book(app_data_dir: &Path) -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(last_book_file(app_data_dir)).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let path = value.get("path")?.as_str()?;
+    if path.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(path))
+}
+
+/// Remember the active book. Called after every successful open/create/save-as;
+/// a failure here must not fail the switch, so callers log and continue.
+pub fn write_last_book(app_data_dir: &Path, path: &Path) -> Result<(), AppError> {
+    let body = serde_json::json!({ "path": path.to_string_lossy() });
+    std::fs::write(last_book_file(app_data_dir), body.to_string())
+        .map_err(|e| AppError::Io(format!("Failed to remember open book: {}", e)))
+}
+
+/// Forget the active book (e.g. its file vanished). Never errors.
+pub fn clear_last_book(app_data_dir: &Path) {
+    std::fs::remove_file(last_book_file(app_data_dir)).ok();
+}
+
 async fn write_last_book_io(app_data_dir: &Path, path: &Path) {
     let dir = app_data_dir.to_path_buf();
     let path = path.to_path_buf();
     let res = db::run_io(move || {
-        if let Err(e) = db::write_last_book(&dir, &path) {
+        if let Err(e) = write_last_book(&dir, &path) {
             log::warn!("couldn't remember the active book: {e}");
         }
         Ok(())
@@ -335,7 +365,7 @@ async fn write_last_book_io(app_data_dir: &Path, path: &Path) {
 async fn clear_last_book_io(app_data_dir: &Path) {
     let dir = app_data_dir.to_path_buf();
     let _ = db::run_io(move || {
-        db::clear_last_book(&dir);
+        clear_last_book(&dir);
         Ok(())
     })
     .await;
@@ -1178,6 +1208,28 @@ mod tests {
         assert_eq!(desc, "Book B");
 
         drop(live);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn last_book_sidecar_round_trips() {
+        let dir = tmp_dir("last-book");
+        // Missing sidecar means "no remembered book", not an error.
+        assert_eq!(read_last_book(&dir), None);
+
+        let book = dir.join("my.spendo");
+        write_last_book(&dir, &book).unwrap();
+        assert_eq!(read_last_book(&dir), Some(book.clone()));
+
+        clear_last_book(&dir);
+        assert_eq!(read_last_book(&dir), None);
+
+        // Corrupt content also falls back to None.
+        std::fs::write(last_book_file(&dir), "not json{").unwrap();
+        assert_eq!(read_last_book(&dir), None);
+        std::fs::write(last_book_file(&dir), r#"{"path":""}"#).unwrap();
+        assert_eq!(read_last_book(&dir), None);
+
         std::fs::remove_dir_all(&dir).ok();
     }
 }

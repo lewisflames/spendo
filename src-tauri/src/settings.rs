@@ -33,7 +33,7 @@ pub async fn clear_app_db(state: State<'_, AppState>) -> Result<(), AppError> {
 // these (see `setting_enums_match_validation`).
 
 #[derive(Serialize, specta::Type)]
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "binding-only enum for specta"))]
 pub enum PnlPeriodId {
     #[serde(rename = "this_month")]
     ThisMonth,
@@ -47,14 +47,14 @@ pub enum PnlPeriodId {
 
 #[derive(Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "binding-only enum for specta"))]
 pub enum PriceAutoRefresh {
     Off,
     OnStartup,
 }
 
 #[derive(Serialize, specta::Type)]
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "binding-only enum for specta"))]
 pub enum CsvDelimiter {
     #[serde(rename = ",")]
     Comma,
@@ -64,7 +64,7 @@ pub enum CsvDelimiter {
 
 #[derive(Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "binding-only enum for specta"))]
 pub enum ExportDateFormat {
     Iso,
     Locale,
@@ -72,7 +72,7 @@ pub enum ExportDateFormat {
 
 #[derive(Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "binding-only enum for specta"))]
 pub enum AutoBackup {
     Daily,
     Off,
@@ -80,7 +80,7 @@ pub enum AutoBackup {
 
 #[derive(Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "binding-only enum for specta"))]
 pub enum DevicePresence {
     On,
     Off,
@@ -88,7 +88,7 @@ pub enum DevicePresence {
 
 #[derive(Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "binding-only enum for specta"))]
 pub enum CostBasisMethod {
     Fifo,
     Average,

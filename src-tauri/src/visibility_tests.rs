@@ -106,6 +106,7 @@ const NOT_CURRENT_STATE: &[&str] = &[
     "update_import_rule",
     "delete_import_rule",
     "move_import_rule",
+    "fetch_account_list",
     "fetch_nav_roots",
     "fetch_book_currencies",
     "create_account",
@@ -219,7 +220,6 @@ fn add_legs(conn: &Connection, tx: &str, legs: &[Leg]) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn tx(
     conn: &Connection,
     guid: &str,
@@ -875,6 +875,10 @@ fn read_commands_write_nothing() {
         .map(|(label, _)| command_of(label).to_string())
         .collect();
     let mut read = |command: &str, _: String| ran.push(command.to_string());
+    read(
+        "fetch_account_list",
+        json("account list", accounts::fetch_account_list_inner(&c)),
+    );
     read(
         "fetch_nav_roots",
         json("roots", accounts::nav_roots_inner(&c)),

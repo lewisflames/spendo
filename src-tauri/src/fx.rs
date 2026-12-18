@@ -141,38 +141,25 @@ pub fn get_fx_map(
     Ok(map)
 }
 
-/// Convert an amount from its own currency to the report currency.
-/// Missing rates degrade to 1.0 parity (see `convert_tracked`).
-pub fn convert(
+/// Convert an amount from its own currency to the report currency using a
+/// caller-supplied rate lookup, degrading to 1.0 parity for currencies without
+/// a rate. Pass `missing` to record gaps (report warnings) or `None` for silent
+/// legs — e.g. investment cost, which is either priced (market dominates) or
+/// flagged via `missing_prices`.
+pub fn convert_with(
     amount: f64,
     from_currency: &str,
     report_currency: &str,
-    fx: &HashMap<String, f64>,
-) -> f64 {
-    convert_tracked(amount, from_currency, report_currency, fx, None)
-}
-
-/// Convert an amount from its own currency to the report currency, degrading
-/// to 1.0 parity for currencies without a rate. Pass `missing` to record gaps
-/// (report warnings) or `None` for silent legs — e.g. investment cost, which
-/// is either priced (market dominates) or flagged via `missing_prices`.
-pub fn convert_tracked(
-    amount: f64,
-    from_currency: &str,
-    report_currency: &str,
-    fx: &HashMap<String, f64>,
+    rate: impl FnOnce(&str) -> Option<f64>,
     missing: Option<&mut HashSet<String>>,
 ) -> f64 {
     // A zero balance converts to zero at any rate, so it can never skew a
     // total — don't flag its currency.
-    if amount == 0.0 {
+    if amount == 0.0 || report_currency.is_empty() || from_currency == report_currency {
         return amount;
     }
-    if report_currency.is_empty() || from_currency == report_currency {
-        return amount;
-    }
-    match fx.get(from_currency) {
-        Some(rate) => amount * rate,
+    match rate(from_currency) {
+        Some(r) => amount * r,
         None => {
             if let Some(set) = missing {
                 set.insert(from_currency.to_string());
@@ -182,26 +169,45 @@ pub fn convert_tracked(
     }
 }
 
-/// [`convert_tracked`] for exact amounts: a same-currency (or rate-less)
-/// amount comes back unchanged, a converted one is rounded to the nearest
-/// unit, so totals built from the results are still integer sums.
-pub fn convert_units_tracked(
-    amount: Units,
+/// Convert an amount from its own currency to the report currency.
+/// Missing rates degrade to 1.0 parity (see `convert_with`).
+pub fn convert(
+    amount: f64,
     from_currency: &str,
     report_currency: &str,
     fx: &HashMap<String, f64>,
+) -> f64 {
+    convert_with(
+        amount,
+        from_currency,
+        report_currency,
+        |m| fx.get(m).copied(),
+        None,
+    )
+}
+
+/// [`convert_with`] for exact amounts: a same-currency (or rate-less) amount
+/// comes back unchanged, a converted one is rounded to the nearest unit, so
+/// totals built from the results are still integer sums.
+pub fn convert_units_with(
+    amount: Units,
+    from_currency: &str,
+    report_currency: &str,
+    rate: impl FnOnce(&str) -> Option<f64>,
     missing: Option<&mut HashSet<String>>,
 ) -> Units {
     if amount.is_zero() || report_currency.is_empty() || from_currency == report_currency {
         return amount;
     }
-    if !fx.contains_key(from_currency) {
-        if let Some(set) = missing {
-            set.insert(from_currency.to_string());
+    match rate(from_currency) {
+        Some(r) => Units::from_f64(amount.to_f64() * r),
+        None => {
+            if let Some(set) = missing {
+                set.insert(from_currency.to_string());
+            }
+            amount
         }
-        return amount;
     }
-    Units::from_f64(convert(amount.to_f64(), from_currency, report_currency, fx))
 }
 
 pub fn convert_units(
@@ -210,7 +216,13 @@ pub fn convert_units(
     report_currency: &str,
     fx: &HashMap<String, f64>,
 ) -> Units {
-    convert_units_tracked(amount, from_currency, report_currency, fx, None)
+    convert_units_with(
+        amount,
+        from_currency,
+        report_currency,
+        |m| fx.get(m).copied(),
+        None,
+    )
 }
 
 /// [`convert_units`] for an amount whose currency may be absent: `None`
@@ -308,19 +320,51 @@ impl FxHistory {
         self.events[idx].1.last().map(|(_, rate)| *rate)
     }
 
-    /// Rates as of `date`: latest rate on or before the date per currency.
-    /// Currencies without a qualifying rate are omitted (call sites fall back
-    /// to 1.0, matching `get_fx_map` semantics).
-    pub fn map_for_date(&self, date: &str) -> HashMap<String, f64> {
-        let day = date.get(..10).unwrap_or(date);
-        let mut out = HashMap::with_capacity(self.events.len());
-        for (mnemonic, evs) in &self.events {
-            let idx = evs.partition_point(|(d, _)| d.as_str() <= day);
-            if idx > 0 {
-                out.insert(mnemonic.clone(), evs[idx - 1].1);
-            }
-        }
-        out
+    /// Convert a float amount at `date` without allocating a per-date map.
+    pub fn convert_on_date(
+        &self,
+        amount: f64,
+        from_currency: &str,
+        report_currency: &str,
+        date: &str,
+    ) -> f64 {
+        convert_with(
+            amount,
+            from_currency,
+            report_currency,
+            |m| self.rate_for_date(m, date),
+            None,
+        )
+    }
+
+    /// Convert an exact `Units` amount at `date` without allocating a per-date
+    /// map, optionally recording missing currencies in `missing`.
+    pub fn convert_units_on_date_tracked(
+        &self,
+        amount: Units,
+        from_currency: &str,
+        report_currency: &str,
+        date: &str,
+        missing: Option<&mut HashSet<String>>,
+    ) -> Units {
+        convert_units_with(
+            amount,
+            from_currency,
+            report_currency,
+            |m| self.rate_for_date(m, date),
+            missing,
+        )
+    }
+
+    /// Convert an exact `Units` amount at `date` without allocating a per-date map.
+    pub fn convert_units_on_date(
+        &self,
+        amount: Units,
+        from_currency: &str,
+        report_currency: &str,
+        date: &str,
+    ) -> Units {
+        self.convert_units_on_date_tracked(amount, from_currency, report_currency, date, None)
     }
 }
 
@@ -382,8 +426,15 @@ mod tests {
         assert!((hist.latest_rate("GBP").unwrap() - 1.17).abs() < 1e-12);
         assert_eq!(hist.latest_rate("JPY"), None);
 
-        let map_hist = hist.map_for_date("2024-03-31");
-        assert!((map_hist["USD"] - 0.92).abs() < 1e-12);
-        assert!((map_hist["GBP"] - 1.17).abs() < 1e-12);
+        assert!((hist.convert_on_date(100.0, "USD", "EUR", "2024-03-31") - 92.0).abs() < 1e-12);
+        assert_eq!(
+            hist.convert_units_on_date(
+                Units::parse_decimal("100").unwrap(),
+                "GBP",
+                "EUR",
+                "2024-03-31",
+            ),
+            Units::parse_decimal("117").unwrap()
+        );
     }
 }

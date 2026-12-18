@@ -7,29 +7,8 @@ pub struct AccountMeta {
     pub name: String,
     pub parent_guid: Option<String>,
     pub account_type: String,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by Wave 2 callers replacing reports::AccountMeta"
-        )
-    )]
     pub description: Option<String>,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by Wave 2 callers replacing reports::AccountMeta"
-        )
-    )]
     pub code: Option<String>,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by Wave 2 callers replacing reports::AccountMeta"
-        )
-    )]
     pub placeholder: bool,
 }
 
@@ -97,32 +76,15 @@ impl AccountHierarchy {
         })
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by Wave 2 callers constructing from maps")
-    )]
+    #[cfg(test)]
     pub fn from_map(metas: HashMap<String, AccountMeta>) -> Self {
         Self { metas }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by Wave 2 callers replacing reports::AccountMeta"
-        )
-    )]
     pub fn get(&self, guid: &str) -> Option<&AccountMeta> {
         self.metas.get(guid)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by Wave 2 callers replacing reports::AccountMeta"
-        )
-    )]
     pub fn as_map(&self) -> &HashMap<String, AccountMeta> {
         &self.metas
     }

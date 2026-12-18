@@ -286,14 +286,23 @@ pub(crate) fn fetch_net_worth_trend_inner(
         } else {
             utils::month_end(&ym)?
         };
-        let fx_map = match &fx_history {
-            Some(fxh) => fxh.map_for_date(&date),
-            None => HashMap::new(),
-        };
         let (mut assets, mut liabilities) = (0.0, 0.0);
         for (guid, pos) in &positions {
-            assets += fx::convert(pos.cash, &pos.mnemonic, &report_currency, &fx_map);
-            liabilities -= fx::convert(pos.liabilities, &pos.mnemonic, &report_currency, &fx_map);
+            match &fx_history {
+                Some(fxh) => {
+                    assets += fxh.convert_on_date(pos.cash, &pos.mnemonic, &report_currency, &date);
+                    liabilities -= fxh.convert_on_date(
+                        pos.liabilities,
+                        &pos.mnemonic,
+                        &report_currency,
+                        &date,
+                    );
+                }
+                None => {
+                    assets += pos.cash;
+                    liabilities -= pos.liabilities;
+                }
+            }
             if pos.shares != 0.0 {
                 if let (Some(g), Some(ph), Some(fxh)) =
                     (guid.as_deref(), &price_history, &fx_history)

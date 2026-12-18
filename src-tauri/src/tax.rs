@@ -17,7 +17,8 @@ use tauri::State;
 
 use crate::db::{run_blocking, with_tx_err, AppError, AppState};
 use crate::fx;
-use crate::reports::{self, AccountMeta};
+use crate::reports;
+use crate::tree;
 use crate::units::{Units, VALUE_UNITS};
 use crate::{portfolio, settings, tags, utils};
 
@@ -184,13 +185,13 @@ fn load_roles(conn: &Connection) -> Result<HashMap<String, TaxRole>, AppError> {
 fn effective_role(
     guid: &str,
     roles: &HashMap<String, TaxRole>,
-    meta: &HashMap<String, AccountMeta>,
+    hierarchy: &tree::AccountHierarchy,
 ) -> Option<TaxRole> {
     if let Some(role) = roles.get(guid) {
         return Some(*role);
     }
-    reports::ancestor_chain(guid, meta)
-        .iter()
+    hierarchy
+        .ancestors(guid)
         .find_map(|a| roles.get(a).copied())
 }
 
@@ -282,8 +283,8 @@ fn year_activity(
     })
 }
 
-fn line(guid: &str, amount: Units, meta: &HashMap<String, AccountMeta>) -> TaxLine {
-    let m = meta.get(guid);
+fn line(guid: &str, amount: Units, hierarchy: &tree::AccountHierarchy) -> TaxLine {
+    let m = hierarchy.get(guid);
     TaxLine {
         account_guid: guid.to_string(),
         account_name: m
@@ -355,16 +356,19 @@ fn deductible_totals(
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut maps: HashMap<String, HashMap<String, f64>> = HashMap::new();
+    let mut month_ends: HashMap<String, String> = HashMap::new();
     let mut total = Units::ZERO;
     for (commodity, month, raw) in rows {
         total += match commodity.as_deref() {
             Some(m) if !report.is_empty() && m != report => {
-                if !maps.contains_key(&month) {
-                    let end = utils::month_end(&month)?;
-                    maps.insert(month.clone(), history.map_for_date(&end));
-                }
-                fx::convert_units_tracked(raw, m, report, &maps[&month], Some(missing))
+                let end = match month_ends.get(&month) {
+                    Some(e) => e.as_str(),
+                    None => {
+                        let e = utils::month_end(&month)?;
+                        month_ends.entry(month).or_insert(e).as_str()
+                    }
+                };
+                history.convert_units_on_date_tracked(raw, m, report, end, Some(missing))
             }
             _ => raw,
         };
@@ -381,7 +385,7 @@ fn deductible_totals(
 fn activity_years(
     conn: &Connection,
     roles: &HashMap<String, TaxRole>,
-    meta: &HashMap<String, AccountMeta>,
+    hierarchy: &tree::AccountHierarchy,
     realized_years: &[i32],
 ) -> Result<Vec<i32>, AppError> {
     let mut years: BTreeSet<i32> = realized_years.iter().copied().collect();
@@ -392,11 +396,11 @@ fn activity_years(
     // Pre-compute the role-bearing accounts (explicit + inherited) in memory so
     // SQL seeks only those few accounts instead of scanning every split.
     let mut role_by_account: HashMap<&str, TaxRole> = HashMap::new();
-    for guid in meta.keys().chain(roles.keys()) {
+    for guid in hierarchy.as_map().keys().chain(roles.keys()) {
         if role_by_account.contains_key(guid.as_str()) {
             continue;
         }
-        if let Some(role) = effective_role(guid, roles, meta) {
+        if let Some(role) = effective_role(guid, roles, hierarchy) {
             role_by_account.insert(guid.as_str(), role);
         }
     }
@@ -446,7 +450,7 @@ pub(crate) fn fetch_tax_summary_inner(
             "That year doesn't look right: {year}"
         )));
     }
-    let meta = reports::fetch_account_meta(conn)?;
+    let hierarchy = tree::AccountHierarchy::load(conn)?;
     let roles = load_roles(conn)?;
     let settlement_year = year + SETTLEMENT_LAG_YEARS;
     let report_currency = fx::report_currency_or_empty(conn)?;
@@ -466,16 +470,19 @@ pub(crate) fn fetch_tax_summary_inner(
         if amount.is_zero() {
             continue;
         }
-        match effective_role(guid, &roles, &meta) {
+        match effective_role(guid, &roles, &hierarchy) {
             // A settlement posted this year belongs to the previous year.
             Some(TaxRole::TaxSettlement) => {}
             Some(role) => by_role
                 .entry(role)
                 .or_default()
-                .push(line(guid, *amount, &meta)),
+                .push(line(guid, *amount, &hierarchy)),
             None => {
-                if meta.get(guid).is_some_and(|m| m.account_type == "INCOME") {
-                    untagged.push(line(guid, *amount, &meta));
+                if hierarchy
+                    .get(guid)
+                    .is_some_and(|m| m.account_type == "INCOME")
+                {
+                    untagged.push(line(guid, *amount, &hierarchy));
                 }
             }
         }
@@ -484,9 +491,10 @@ pub(crate) fn fetch_tax_summary_inner(
         .by_account
         .iter()
         .filter(|(guid, amount)| {
-            !amount.is_zero() && effective_role(guid, &roles, &meta) == Some(TaxRole::TaxSettlement)
+            !amount.is_zero()
+                && effective_role(guid, &roles, &hierarchy) == Some(TaxRole::TaxSettlement)
         })
-        .map(|(guid, amount)| line(guid, *amount, &meta))
+        .map(|(guid, amount)| line(guid, *amount, &hierarchy))
         .collect();
     sort_lines(&mut untagged);
     let mut take = |role: TaxRole| section(by_role.remove(&role).unwrap_or_default());
@@ -546,7 +554,7 @@ pub(crate) fn fetch_tax_summary_inner(
     missing_fx.sort();
     Ok(TaxSummary {
         year,
-        years: activity_years(conn, &roles, &meta, &gains.years)?,
+        years: activity_years(conn, &roles, &hierarchy, &gains.years)?,
         report_currency,
         is_partial: year >= this_year,
         settlement_year,

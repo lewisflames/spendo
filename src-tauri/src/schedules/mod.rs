@@ -32,7 +32,7 @@ pub const FREQUENCIES: [&str; 6] = [
 /// [`FREQUENCIES`] for the generated bindings; `frequency` stays a `String`.
 #[derive(Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "binding-only enum for specta"))]
 pub enum ScheduleFrequency {
     Daily,
     Weekly,

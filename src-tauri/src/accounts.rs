@@ -320,7 +320,7 @@ fn value_account_rows(
     rows: &[AccountRow],
     unified_prices: &HashMap<String, f64>,
     report_currency: &str,
-    fx_map: &HashMap<String, f64>,
+    rate_of: impl Fn(&str) -> Option<f64>,
 ) -> AccountValuation {
     let mut node_map: HashMap<String, AccountNode> = HashMap::new();
     let mut by_type: HashMap<String, TypeSummary> = HashMap::new();
@@ -354,7 +354,8 @@ fn value_account_rows(
                     // Cost leg converts silently (never an FX warning): the
                     // holding is either priced (market dominates) or flagged
                     // via `missing_prices`.
-                    let cost = fx::convert_units(balance, mnemonic, report_currency, fx_map);
+                    let cost =
+                        fx::convert_units_with(balance, mnemonic, report_currency, &rate_of, None);
                     unrealized_gains += market - cost;
                     balance = market;
                 } else {
@@ -375,11 +376,11 @@ fn value_account_rows(
         } else if let Some(ref mnemonic) = row.commodity_mnemonic {
             // Cash-type (and income/expense/equity) accounts hold their own currency:
             // convert to the report currency for aggregation.
-            balance = fx::convert_units_tracked(
+            balance = fx::convert_units_with(
                 balance,
                 mnemonic,
                 report_currency,
-                fx_map,
+                &rate_of,
                 Some(&mut missing_fx_set),
             );
         }
@@ -578,10 +579,6 @@ fn build_list_subtree(
 
 /// Lightweight account tree for pickers and path maps: queries only
 /// `accounts LEFT JOIN commodities` with zero split/price/FX scans.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into lib.rs and bindings.ts in Wave 2")
-)]
 pub(crate) fn fetch_account_list_inner(conn: &Connection) -> Result<AccountListResult, AppError> {
     let mut stmt = conn.prepare_cached(
         "SELECT a.guid, a.name, a.account_type, a.parent_guid, a.code, a.description,
@@ -631,7 +628,6 @@ pub(crate) fn fetch_account_list_inner(conn: &Connection) -> Result<AccountListR
 
 #[tauri::command]
 #[specta::specta]
-#[expect(dead_code, reason = "wired into lib.rs and bindings.ts in Wave 2")]
 pub async fn fetch_account_list(state: State<'_, AppState>) -> Result<AccountListResult, AppError> {
     run_blocking(state.db.clone(), fetch_account_list_inner).await
 }
@@ -652,19 +648,19 @@ pub(crate) fn accounts_as_of(
     let has_inv = has_investments(&rows);
     let needs_fx = has_inv || has_foreign_currency(&rows, &report_currency);
 
-    let (unified_prices, fx_map) = match as_of {
+    let valuation = match as_of {
         None => {
             let prices = if has_inv {
                 get_cached_prices_map(conn)?
             } else {
                 HashMap::new()
             };
-            let fx = if needs_fx {
+            let fx_map = if needs_fx {
                 fx::get_fx_map(conn, None)?
             } else {
                 HashMap::new()
             };
-            (prices, fx)
+            value_account_rows(&rows, &prices, &report_currency, |m| fx_map.get(m).copied())
         }
         Some(date) => {
             let fx_history = if needs_fx {
@@ -679,15 +675,12 @@ pub(crate) fn accounts_as_of(
                 }
                 _ => HashMap::new(),
             };
-            let fx = fx_history
-                .as_ref()
-                .map(|h| h.map_for_date(date))
-                .unwrap_or_default();
-            (prices, fx)
+            value_account_rows(&rows, &prices, &report_currency, |m| {
+                fx_history.as_ref().and_then(|h| h.rate_for_date(m, date))
+            })
         }
     };
 
-    let valuation = value_account_rows(&rows, &unified_prices, &report_currency, &fx_map);
     let trees = build_account_tree(&rows, &valuation.node_map);
 
     Ok(assemble_accounts_result(
@@ -875,17 +868,13 @@ pub(crate) fn fetch_children_and_subtree_scoped(
     } else {
         HashMap::new()
     };
-    let empty_fx = HashMap::new();
-    let effective_fx: &HashMap<String, f64> = if needs_fx {
-        match fx_cache {
-            Some(ref m) => m,
-            None => fx_cache.insert(fx::get_fx_map(conn, None)?),
-        }
-    } else {
-        &empty_fx
-    };
+    if needs_fx && fx_cache.is_none() {
+        *fx_cache = Some(fx::get_fx_map(conn, None)?);
+    }
 
-    let valuation = value_account_rows(&rows, &unified_prices, report_currency, effective_fx);
+    let valuation = value_account_rows(&rows, &unified_prices, report_currency, |m| {
+        fx_cache.as_ref().and_then(|map| map.get(m).copied())
+    });
     let trees = build_account_tree(&rows, &valuation.node_map);
     let (parent, node) = find_account_with_parent(&trees, guid);
     let Some(node) = node else {
@@ -985,11 +974,9 @@ pub(crate) fn fetch_balance_sheet_inner(
                 }
                 _ => HashMap::new(),
             };
-            let fx1 = fx_history
-                .as_ref()
-                .map(|h| h.map_for_date(date1))
-                .unwrap_or_default();
-            let val1 = value_account_rows(&rows1, &prices1, &report_currency, &fx1);
+            let val1 = value_account_rows(&rows1, &prices1, &report_currency, |m| {
+                fx_history.as_ref().and_then(|h| h.rate_for_date(m, date1))
+            });
             let trees1 = build_account_tree(&rows1, &val1.node_map);
             let cur =
                 assemble_accounts_result(rows1.len() as i64, trees1, report_currency.clone(), val1);
@@ -1000,11 +987,11 @@ pub(crate) fn fetch_balance_sheet_inner(
                 }
                 _ => HashMap::new(),
             };
-            let fx2 = fx_history
-                .as_ref()
-                .map(|h| h.map_for_date(cmp_date))
-                .unwrap_or_default();
-            let val2 = value_account_rows(&rows2, &prices2, &report_currency, &fx2);
+            let val2 = value_account_rows(&rows2, &prices2, &report_currency, |m| {
+                fx_history
+                    .as_ref()
+                    .and_then(|h| h.rate_for_date(m, cmp_date))
+            });
             let trees2 = build_account_tree(&rows2, &val2.node_map);
             let cmp = assemble_accounts_result(rows2.len() as i64, trees2, report_currency, val2);
 

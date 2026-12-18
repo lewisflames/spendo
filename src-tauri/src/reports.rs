@@ -56,64 +56,8 @@ struct RawAccountBalance {
     balance: Units,
 }
 
-pub(crate) struct AccountMeta {
-    pub(crate) name: String,
-    description: Option<String>,
-    pub(crate) code: Option<String>,
-    pub(crate) account_type: String,
-    pub(crate) parent_guid: Option<String>,
-    placeholder: bool,
-}
-
-/// Full account hierarchy for ancestor injection: every non-ROOT account with
-/// its parent link. P&L buckets only carry accounts with in-window splits, so
-/// without this the tree walker promotes children of inactive placeholders to
-/// roots (flattened tables).
-pub(crate) fn fetch_account_meta(
-    conn: &Connection,
-) -> Result<HashMap<String, AccountMeta>, AppError> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT guid, name, description, code, account_type, parent_guid, placeholder
-             FROM accounts WHERE account_type != 'ROOT'",
-    )?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                AccountMeta {
-                    name: row.get(1)?,
-                    description: row.get(2)?,
-                    code: row.get(3)?,
-                    account_type: row.get(4)?,
-                    parent_guid: row.get(5)?,
-                    placeholder: row.get::<_, i64>(6)? != 0,
-                },
-            ))
-        })?
-        .collect::<Result<HashMap<_, _>, _>>()?;
-    Ok(rows)
-}
-
 fn is_pnl_type(account_type: &str) -> bool {
     account_type == "INCOME" || account_type == "EXPENSE"
-}
-
-/// Ancestor chain of `guid` through `meta`, stopping at ROOT/missing parents.
-pub(crate) fn ancestor_chain(guid: &str, meta: &HashMap<String, AccountMeta>) -> Vec<String> {
-    let mut chain = Vec::new();
-    let mut seen = HashSet::new();
-    let mut next = meta.get(guid).and_then(|m| m.parent_guid.clone());
-    while let Some(parent) = next {
-        if !seen.insert(parent.clone()) {
-            break;
-        }
-        let Some(parent_meta) = meta.get(&parent) else {
-            break;
-        };
-        chain.push(parent.clone());
-        next = parent_meta.parent_guid.clone();
-    }
-    chain
 }
 
 /// Expand P&L row sets so inactive placeholder parents render with rolled-up
@@ -125,7 +69,7 @@ pub(crate) fn ancestor_chain(guid: &str, meta: &HashMap<String, AccountMeta>) ->
 fn augment_pnl_rows(
     current: Vec<RawAccountBalance>,
     prev: Vec<RawAccountBalance>,
-    meta: &HashMap<String, AccountMeta>,
+    hierarchy: &tree::AccountHierarchy,
 ) -> (Vec<RawAccountBalance>, Vec<RawAccountBalance>) {
     let mut wanted: HashSet<String> = HashSet::new();
     for r in current.iter().chain(prev.iter()) {
@@ -133,8 +77,9 @@ fn augment_pnl_rows(
             wanted.insert(r.guid.clone());
         }
     }
-    for guid in wanted.clone() {
-        wanted.extend(ancestor_chain(&guid, meta));
+    let active: Vec<String> = wanted.iter().cloned().collect();
+    for guid in &active {
+        wanted.extend(hierarchy.ancestors(guid).map(str::to_string));
     }
 
     let mut cur_map: HashMap<String, RawAccountBalance> =
@@ -144,7 +89,7 @@ fn augment_pnl_rows(
     for guid in &wanted {
         for map in [&mut cur_map, &mut prev_map] {
             if !map.contains_key(guid) {
-                if let Some(m) = meta.get(guid) {
+                if let Some(m) = hierarchy.get(guid) {
                     map.insert(
                         guid.clone(),
                         RawAccountBalance {
@@ -283,17 +228,16 @@ pub(crate) struct ConvertedBucket {
     pub(crate) amount: Units,
 }
 
-/// Convert buckets at month-end rates using a pre-loaded `FxHistory` (one rate
-/// map per distinct month that has a foreign-currency bucket). Returns
-/// converted buckets and the sorted missing-FX list. Zero buckets convert to
-/// zero at any rate and never warn.
+/// Convert buckets at month-end rates using a pre-loaded `FxHistory` via
+/// zero-allocation per-date lookups. Returns converted buckets and the sorted
+/// missing-FX list. Zero buckets convert to zero at any rate and never warn.
 pub(crate) fn convert_buckets_with_fx(
     buckets: &[MonthlyBucket],
     report: &str,
     fx_history: &fx::FxHistory,
 ) -> Result<(Vec<ConvertedBucket>, Vec<String>), AppError> {
     let mut missing = HashSet::new();
-    let mut maps: HashMap<String, HashMap<String, f64>> = HashMap::new();
+    let mut month_ends: HashMap<&str, String> = HashMap::new();
     let mut out = Vec::with_capacity(buckets.len());
     for b in buckets {
         if b.raw.is_zero() {
@@ -301,12 +245,14 @@ pub(crate) fn convert_buckets_with_fx(
         }
         let amount = match b.commodity.as_deref() {
             Some(m) if !report.is_empty() && m != report => {
-                if !maps.contains_key(&b.month) {
-                    let end = utils::month_end(&b.month)?;
-                    maps.insert(b.month.clone(), fx_history.map_for_date(&end));
-                }
-                let fx_at = &maps[&b.month];
-                fx::convert_units_tracked(b.raw, m, report, fx_at, Some(&mut missing))
+                let end = match month_ends.get(b.month.as_str()) {
+                    Some(e) => e.as_str(),
+                    None => {
+                        let e = utils::month_end(&b.month)?;
+                        month_ends.entry(b.month.as_str()).or_insert(e).as_str()
+                    }
+                };
+                fx_history.convert_units_on_date_tracked(b.raw, m, report, end, Some(&mut missing))
             }
             _ => b.raw,
         };
@@ -570,8 +516,8 @@ pub(crate) fn fetch_pnl_report_inner(
     // Re-attach inactive placeholder parents (and union prev-only accounts)
     // so the trees keep their hierarchy instead of promoting children to
     // roots. Totals are unaffected: injected rows carry zero balances.
-    let meta = fetch_account_meta(conn)?;
-    let (current_rows, prev_rows) = augment_pnl_rows(current.rows, prev.rows, &meta);
+    let hierarchy = tree::AccountHierarchy::load(conn)?;
+    let (current_rows, prev_rows) = augment_pnl_rows(current.rows, prev.rows, &hierarchy);
 
     let income_rows = build_tree(&current_rows, &["INCOME"], push_pnl);
     let expense_rows = build_tree(&current_rows, &["EXPENSE"], push_pnl);

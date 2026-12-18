@@ -25,7 +25,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tokio = { version = "1", features = ["rt", "macros", "sync"] }
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
-futures = "0.3"
 sha2 = "0.11"
 csv = "1"
 encoding_rs = "0.8"
@@ -47,6 +46,8 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 unwrap_used = "warn"
 todo = "warn"
 unimplemented = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
 
 [profile.release]
 codegen-units = 1

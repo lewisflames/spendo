@@ -200,11 +200,11 @@ impl FxCtx {
             Some(ref h) => h,
             None => self.fx_history.insert(fx::FxHistory::load(conn)?),
         };
-        let fx_at = history.map_for_date(post_date);
         Ok(effects
             .iter()
-            .map(|(mn, v)| {
-                fx::convert_units_optional(*v, mn.as_deref(), &self.report_currency, &fx_at)
+            .map(|(mn, v)| match mn.as_deref() {
+                Some(m) => history.convert_units_on_date(*v, m, &self.report_currency, post_date),
+                None => *v,
             })
             .sum())
     }
@@ -1059,11 +1059,10 @@ pub(crate) fn fetch_account_balance_trend_inner(
                 Some(ref h) => h,
                 None => fx_history.insert(fx::FxHistory::load(conn)?),
             };
-            let fx_map = hist.map_for_date(&day);
             cash_running
                 .iter()
                 .map(|(mn, v)| match mn.as_deref() {
-                    Some(m) => fx::convert(*v, m, &report_currency, &fx_map),
+                    Some(m) => hist.convert_on_date(*v, m, &report_currency, &day),
                     None => *v,
                 })
                 .sum()

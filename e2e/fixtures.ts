@@ -95,6 +95,15 @@ export const accountsResult = (fields: Partial<AccountsResult>): AccountsResult 
   ...fields
 });
 
+type AccountListResult = NonNullable<BackendMocks['fetch_account_list']>;
+
+/** `fetch_account_list` result: the given fields over an empty account list. */
+export const accountListResult = (fields: Partial<AccountListResult> = {}): AccountListResult => ({
+  trees: [],
+  totalAccounts: 0,
+  ...fields
+});
+
 type ProfitLossReport = NonNullable<BackendMocks['fetch_pnl_report']>;
 
 /** `fetch_pnl_report` result: the given fields over an empty report. */

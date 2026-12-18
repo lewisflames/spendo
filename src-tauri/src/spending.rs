@@ -10,7 +10,8 @@ use tauri::State;
 
 use crate::db::{run_blocking, AppError, AppState};
 use crate::fx;
-use crate::reports::{self, AccountMeta, ConvertedBucket};
+use crate::reports::{self, ConvertedBucket};
+use crate::tree;
 use crate::units::Units;
 use crate::utils;
 
@@ -80,77 +81,69 @@ struct Level {
     categories: HashSet<String>,
 }
 
-fn is_expense(guid: &str, meta: &HashMap<String, AccountMeta>) -> bool {
-    meta.get(guid).is_some_and(|m| m.account_type == "EXPENSE")
+fn is_expense(guid: &str, hierarchy: &tree::AccountHierarchy) -> bool {
+    hierarchy
+        .get(guid)
+        .is_some_and(|m| m.account_type == "EXPENSE")
 }
 
-fn expense_children(meta: &HashMap<String, AccountMeta>) -> HashMap<&str, Vec<&str>> {
-    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
-    for (guid, m) in meta {
-        if m.account_type != "EXPENSE" {
-            continue;
-        }
-        if let Some(parent) = m.parent_guid.as_deref() {
-            if is_expense(parent, meta) {
-                children.entry(parent).or_default().push(guid.as_str());
-            }
-        }
-    }
-    children
+fn expense_index(hierarchy: &tree::AccountHierarchy) -> tree::TreeIndex {
+    tree::build_index(
+        hierarchy
+            .as_map()
+            .iter()
+            .filter(|(_, m)| m.account_type == "EXPENSE")
+            .map(|(guid, m)| (guid.clone(), m.parent_guid.clone(), m.name.clone())),
+    )
+}
+
+fn has_expense_children(guid: &str, index: &tree::TreeIndex) -> bool {
+    index.children.get(guid).is_some_and(|c| !c.is_empty())
 }
 
 /// Expense accounts without an expense parent. A single root (the
 /// `Expenses` placeholder) is the implicit top, so the top level lists its
 /// children instead of one lonely bar.
-fn top_level(meta: &HashMap<String, AccountMeta>, children: &HashMap<&str, Vec<&str>>) -> Level {
-    let roots: Vec<&String> = meta
-        .iter()
-        .filter(|(_, m)| {
-            m.account_type == "EXPENSE"
-                && !m
-                    .parent_guid
-                    .as_deref()
-                    .is_some_and(|p| is_expense(p, meta))
-        })
-        .map(|(guid, _)| guid)
-        .collect();
-    if let [root] = roots.as_slice() {
-        if children.contains_key(root.as_str()) {
-            return level_below(root, children);
+fn top_level(index: &tree::TreeIndex) -> Level {
+    if let [root] = index.roots.as_slice() {
+        if has_expense_children(root, index) {
+            return level_below(root, index);
         }
     }
     Level {
         parent: None,
-        categories: roots.into_iter().cloned().collect(),
+        categories: index.roots.iter().cloned().collect(),
     }
 }
 
-fn level_below(parent: &str, children: &HashMap<&str, Vec<&str>>) -> Level {
+fn level_below(parent: &str, index: &tree::TreeIndex) -> Level {
     Level {
         parent: Some(parent.to_string()),
-        categories: children
+        categories: index
+            .children
             .get(parent)
-            .map(|c| c.iter().map(|g| g.to_string()).collect())
+            .map(|c| c.iter().cloned().collect())
             .unwrap_or_default(),
     }
 }
 
 /// The category a bucket's account rolls into: itself or its nearest
 /// ancestor at this level, or the parent's own row. `None` = outside the level.
-fn category_of(guid: &str, level: &Level, meta: &HashMap<String, AccountMeta>) -> Option<String> {
+fn category_of(guid: &str, level: &Level, hierarchy: &tree::AccountHierarchy) -> Option<String> {
     if level.parent.as_deref() == Some(guid) || level.categories.contains(guid) {
         return Some(guid.to_string());
     }
-    reports::ancestor_chain(guid, meta)
-        .into_iter()
-        .find(|a| level.categories.contains(a))
+    hierarchy
+        .ancestors(guid)
+        .find(|a| level.categories.contains(*a))
+        .map(str::to_string)
 }
 
 /// Per-category, per-month expense totals for one window.
 fn group_buckets(
     buckets: &[ConvertedBucket],
     level: &Level,
-    meta: &HashMap<String, AccountMeta>,
+    hierarchy: &tree::AccountHierarchy,
 ) -> HashMap<String, HashMap<String, Units>> {
     let mut out: HashMap<String, HashMap<String, Units>> = HashMap::new();
     let mut resolved: HashMap<&str, Option<String>> = HashMap::new();
@@ -160,7 +153,7 @@ fn group_buckets(
         }
         let category = resolved
             .entry(b.guid.as_str())
-            .or_insert_with(|| category_of(&b.guid, level, meta));
+            .or_insert_with(|| category_of(&b.guid, level, hierarchy));
         if let Some(category) = category {
             *out.entry(category.clone())
                 .or_default()
@@ -211,19 +204,19 @@ pub(crate) fn fetch_spending_report_inner(
         prev_date_to.as_deref(),
     )?;
 
-    let meta = reports::fetch_account_meta(conn)?;
-    let children = expense_children(&meta);
-    let top = top_level(&meta, &children);
+    let hierarchy = tree::AccountHierarchy::load(conn)?;
+    let index = expense_index(&hierarchy);
+    let top = top_level(&index);
     let top_parent = top.parent.clone();
     let level = match input.parent_guid.as_deref() {
         None => top,
         Some(guid) => {
-            if !is_expense(guid, &meta) {
+            if !is_expense(guid, &hierarchy) {
                 return Err(AppError::NotFound(
                     "That expense category no longer exists".to_string(),
                 ));
             }
-            level_below(guid, &children)
+            level_below(guid, &index)
         }
     };
 
@@ -231,17 +224,17 @@ pub(crate) fn fetch_spending_report_inner(
     // root is the top itself, so it never shows.
     let mut path = Vec::new();
     if let (Some(parent), Some(_)) = (level.parent.as_deref(), input.parent_guid.as_deref()) {
-        let mut chain: Vec<String> = reports::ancestor_chain(parent, &meta)
-            .into_iter()
-            .take_while(|a| is_expense(a, &meta) && Some(a) != top_parent.as_ref())
+        let mut chain: Vec<&str> = hierarchy
+            .ancestors(parent)
+            .take_while(|a| is_expense(a, &hierarchy) && Some(*a) != top_parent.as_deref())
             .collect();
         chain.reverse();
-        chain.push(parent.to_string());
+        chain.push(parent);
         path = chain
             .into_iter()
             .filter_map(|guid| {
-                meta.get(&guid).map(|m| SpendingCrumb {
-                    account_guid: guid.clone(),
+                hierarchy.get(guid).map(|m| SpendingCrumb {
+                    account_guid: guid.to_string(),
                     account_name: m.name.clone(),
                 })
             })
@@ -256,14 +249,14 @@ pub(crate) fn fetch_spending_report_inner(
         expense_buckets(conn, &prev_from, &prev_to, &report_currency, &fx_history)?;
 
     let months = window_months(&date_from, &date_to)?;
-    let current = group_buckets(&current, &level, &meta);
-    let prev = group_buckets(&prev, &level, &meta);
+    let current = group_buckets(&current, &level, &hierarchy);
+    let prev = group_buckets(&prev, &level, &hierarchy);
 
     let guids: HashSet<&String> = current.keys().chain(prev.keys()).collect();
     let mut categories: Vec<SpendingCategory> = guids
         .into_iter()
         .filter_map(|guid| {
-            let m = meta.get(guid)?;
+            let m = hierarchy.get(guid)?;
             let per_month = current.get(guid);
             let monthly: Vec<Units> = months
                 .iter()
@@ -284,7 +277,7 @@ pub(crate) fn fetch_spending_report_inner(
             Some(SpendingCategory {
                 account_guid: guid.clone(),
                 account_name: m.name.clone(),
-                has_children: !own_splits && children.contains_key(guid.as_str()),
+                has_children: !own_splits && has_expense_children(guid.as_str(), &index),
                 own_splits,
                 monthly,
                 total,

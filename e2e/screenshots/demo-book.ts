@@ -1,4 +1,5 @@
 import type {
+  AccountListNode,
   AccountNode,
   Command,
   CommandResults,
@@ -484,6 +485,28 @@ const toAccountNode = (n: Node): AccountNode => ({
   balance: toUnits(n.balance),
   children: n.children.map(toAccountNode)
 });
+
+/** The tree as `fetch_account_list` sends it: metadata and hierarchy only. */
+const toAccountListNode = (n: Node): AccountListNode => ({
+  guid: n.guid,
+  name: n.name,
+  accountType: n.accountType,
+  code: n.code,
+  description: n.description,
+  placeholder: n.placeholder,
+  commodity: n.commodity,
+  commodityGuid: n.commodityGuid,
+  children: n.children.map(toAccountListNode)
+});
+
+function accountListResult() {
+  const trees = accountTrees();
+  const count = (n: Node): number => 1 + n.children.reduce((a, c) => a + count(c), 0);
+  return {
+    trees: trees.map(toAccountListNode),
+    totalAccounts: trees.reduce((a, t) => a + count(t), 0)
+  };
+}
 
 function accountsResult() {
   const trees = accountTrees();
@@ -1125,6 +1148,7 @@ export const DEMO_BOOK: DemoBook = {
   fetch_pnl_report: pnlThisMonth(),
   fetch_pnl_trend: pnlTrend(),
   fetch_accounts: accountsResult(),
+  fetch_account_list: accountListResult(),
   fetch_tags: [
     { ...TAGS[0], ...usage('household', 412) },
     { ...TAGS[1], ...usage('commute', 286) },

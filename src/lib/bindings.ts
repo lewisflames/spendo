@@ -94,6 +94,7 @@ export const commands = {
 	deleteImportRule: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_import_rule", { id }, options),
 	moveImportRule: (id: number, direction: number, options?: InvokeOptions) => __TAURI_INVOKE<ImportRule[]>("move_import_rule", { id, direction }, options),
 	fetchAccounts: (options?: InvokeOptions) => __TAURI_INVOKE<AccountsResult>("fetch_accounts", undefined, options),
+	fetchAccountList: (options?: InvokeOptions) => __TAURI_INVOKE<AccountListResult>("fetch_account_list", undefined, options),
 	fetchBalanceSheet: (input: BalanceSheetInput, options?: InvokeOptions) => __TAURI_INVOKE<BalanceSheetResult>("fetch_balance_sheet", { input }, options),
 	fetchNavRoots: (options?: InvokeOptions) => __TAURI_INVOKE<NavRoot[]>("fetch_nav_roots", undefined, options),
 	fetchBookCurrencies: (options?: InvokeOptions) => __TAURI_INVOKE<BookCurrency[]>("fetch_book_currencies", undefined, options),
@@ -292,6 +293,27 @@ export type AccountInput = {
 	description?: string | null,
 	commodityGuid?: string | null,
 	placeholder: boolean,
+};
+
+/**
+ *  Lightweight account tree node for pickers and path maps: carries account
+ *  metadata and hierarchy only (zero splits, prices, or FX valuation).
+ */
+export type AccountListNode = {
+	guid: string,
+	name: string,
+	accountType: string,
+	code: string | null,
+	description: string | null,
+	placeholder: boolean,
+	commodity: string | null,
+	commodityGuid: string | null,
+	children: AccountListNode[],
+};
+
+export type AccountListResult = {
+	trees: AccountListNode[],
+	totalAccounts: number,
 };
 
 export type AccountNode = {

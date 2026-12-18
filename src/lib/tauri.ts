@@ -87,6 +87,7 @@ export const {
   updateImportRule,
   deleteImportRule,
   fetchAccounts,
+  fetchAccountList,
   fetchBalanceSheet,
   fetchBookCurrencies,
   fetchNavBadges,

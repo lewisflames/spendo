@@ -74,7 +74,10 @@ pub fn launch_book() -> Option<PathBuf> {
 
 /// Queue the book a macOS "open document" event names (`RunEvent::Opened`).
 /// Ungated so Linux builds compile and test it; only macOS calls it.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "called from macOS RunEvent::Opened only")
+)]
 pub fn open_urls<R: Runtime>(app: &AppHandle<R>, urls: &[Url]) {
     if let Some(path) = opened_book(urls) {
         request_open(app, path);
@@ -83,7 +86,10 @@ pub fn open_urls<R: Runtime>(app: &AppHandle<R>, urls: &[Url]) {
 
 /// The first local file among the URLs of an open event. Only one book can
 /// be open, so selecting several in Finder opens the first.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    all(not(target_os = "macos"), not(test)),
+    expect(dead_code, reason = "called from macOS RunEvent::Opened only")
+)]
 fn opened_book(urls: &[Url]) -> Option<PathBuf> {
     urls.iter().find_map(|url| url.to_file_path().ok())
 }

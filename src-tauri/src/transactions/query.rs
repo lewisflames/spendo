@@ -169,13 +169,7 @@ impl FxContext {
             Some(ref h) => h,
             None => self.history.insert(fx::FxHistory::load(conn)?),
         };
-        let fx_at = history.map_for_date(post_date);
-        Ok(fx::convert_units(
-            amount,
-            currency,
-            &self.report_currency,
-            &fx_at,
-        ))
+        Ok(history.convert_units_on_date(amount, currency, &self.report_currency, post_date))
     }
 }
 

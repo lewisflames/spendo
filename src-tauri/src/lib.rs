@@ -29,6 +29,7 @@ mod prices;
 mod reconcile;
 mod reports;
 mod schedules;
+mod schema;
 mod search;
 mod settings;
 #[cfg(feature = "smoke")]
@@ -128,7 +129,7 @@ pub fn run() {
             let launch_book = launch::launch_book();
             let remembered = match launch_book {
                 Some(_) => None,
-                None => db::read_last_book(&app_data_dir).filter(|p| p.is_file()),
+                None => books::read_last_book(&app_data_dir).filter(|p| p.is_file()),
             };
             let (conn, active_path) = match remembered {
                 Some(path) => match books::open_book_inner(
@@ -139,13 +140,13 @@ pub fn run() {
                 ) {
                     Ok((c, access)) => {
                         book_file::watch(&c);
-                        db::write_last_book(&app_data_dir, &path).ok();
+                        books::write_last_book(&app_data_dir, &path).ok();
                         presence.adopt(Some(&path), access);
                         (c, Some(path))
                     }
                     Err(e) => {
                         log::warn!("remembered book unreadable, starting book-less: {e}");
-                        db::clear_last_book(&app_data_dir);
+                        books::clear_last_book(&app_data_dir);
                         let c = db::open_placeholder()
                             .expect("Failed to initialize placeholder database");
                         (c, None)
@@ -287,6 +288,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             import_rules::delete_import_rule,
             import_rules::move_import_rule,
             accounts::fetch_accounts,
+            accounts::fetch_account_list,
             accounts::fetch_balance_sheet,
             accounts::fetch_nav_roots,
             accounts::fetch_book_currencies,
