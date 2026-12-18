@@ -4,6 +4,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::db::{run_blocking, AppState};
+use crate::sql;
 use crate::tree;
 use crate::utils;
 
@@ -74,7 +75,7 @@ fn search_accounts_inner(
     like: &str,
     limit: i64,
 ) -> Result<Vec<SearchAccount>, AppError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT guid, name, account_type, code, description
              FROM accounts
              WHERE account_type != 'ROOT'
@@ -97,37 +98,37 @@ fn search_accounts_inner(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     // One account index for all path walks instead of queries per ancestor.
-    let metas = tree::load_account_metas(conn)?;
+    let hierarchy = tree::AccountHierarchy::load(conn)?;
     for account in &mut accounts {
-        account.full_path = tree::full_account_path(&account.guid, &metas, " : ");
+        account.full_path = hierarchy.full_path(&account.guid, " : ");
     }
     Ok(accounts)
 }
 
 fn search_transactions_inner(
     conn: &Connection,
-    like: &str,
+    query: &str,
     limit: i64,
 ) -> Result<Vec<SearchTransaction>, AppError> {
-    let sql = format!(
-        "SELECT guid, post_date, description, num
-         FROM transactions t
-         WHERE {}
-           AND (t.description LIKE '%' || ?1 || '%' ESCAPE '\\'
-                OR t.num LIKE '%' || ?1 || '%' ESCAPE '\\'
-                OR t.notes LIKE '%' || ?1 || '%' ESCAPE '\\'
-                OR EXISTS (SELECT 1 FROM splits m WHERE m.tx_guid = t.guid
-                           AND m.memo LIKE '%' || ?1 || '%' ESCAPE '\\')
-                OR EXISTS (SELECT 1 FROM payees p
-                           WHERE p.guid = t.payee_guid
-                             AND p.name LIKE '%' || ?1 || '%' ESCAPE '\\'))
+    // Reuse `sql::push_tx_date_search` so global search matches descriptions,
+    // numbers, notes, split memos, payees, and tag names with identical
+    // LIKE-escaping and query plans.
+    let mut w = sql::WhereBuilder::new(0);
+    w.visible();
+    sql::push_tx_date_search(&mut w, None, None, Some(query));
+    let limit_idx = w.params.len() + 1;
+    let query_sql = format!(
+        "SELECT t.guid, t.post_date, t.description, t.num
+         FROM transactions t{}
          ORDER BY t.post_date DESC, t.guid DESC
-         LIMIT ?2",
-        utils::VISIBLE_TX_FILTER
+         LIMIT ?{limit_idx}",
+        w.where_clause()
     );
-    let mut stmt = conn.prepare(&sql)?;
+    w.params.push(Box::new(limit));
+    let mut stmt = conn.prepare_cached(&query_sql)?;
+    let refs = sql::param_refs(&w.params);
     let rows = stmt
-        .query_map(rusqlite::params![like, limit], |row| {
+        .query_map(refs.as_slice(), |row| {
             Ok(SearchTransaction {
                 guid: row.get(0)?,
                 post_date: row.get(1)?,
@@ -147,7 +148,7 @@ fn search_holdings_inner(
     // Mirror the portfolio universe: non-currency commodities that either
     // have visible investment splits or at least one stored price (sold-out /
     // watch-only rows stay reachable, anything else has no detail page).
-    let mut stmt = conn.prepare(&format!(
+    let mut stmt = conn.prepare_cached(&format!(
         // lint-allow(prices-table): only asks whether a price exists, reads none
         "SELECT c.guid, c.mnemonic, c.fullname, c.namespace
              FROM commodities c
@@ -185,7 +186,7 @@ fn search_budgets_inner(
 ) -> Result<Vec<SearchBudget>, AppError> {
     // Account-only UX: one row per matching budgeted account with its most
     // recent budget year for direct navigation.
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT a.guid, a.name, MAX(b.year) as year
              FROM budgets b
              JOIN accounts a ON a.guid = b.account_guid
@@ -220,7 +221,7 @@ pub(crate) fn search_global_inner(
     let like = utils::escape_like(trimmed);
     Ok(GlobalSearchResult {
         accounts: search_accounts_inner(conn, &like, limit)?,
-        transactions: search_transactions_inner(conn, &like, limit)?,
+        transactions: search_transactions_inner(conn, trimmed, limit)?,
         holdings: search_holdings_inner(conn, &like, limit)?,
         budgets: search_budgets_inner(conn, &like, limit)?,
     })
@@ -395,5 +396,28 @@ mod tests {
         let res = search_global_inner(&conn, "gro", None).unwrap();
         assert_eq!(res.budgets.len(), 1);
         assert_eq!(res.budgets[0].year, 2025);
+    }
+
+    #[test]
+    fn transactions_search_matches_tag_names_and_preserves_like_escaping() {
+        let conn = setup();
+        conn.execute_batch(
+            "INSERT INTO tags (guid, name, created_at) VALUES
+               ('tag-trip', 'Summer 50% off', '2024-01-01T00:00:00Z');
+             INSERT INTO transaction_tags (tx_guid, tag_guid) VALUES
+               ('t1', 'tag-trip'),
+               ('t2', 'tag-trip');",
+        )
+        .unwrap();
+
+        // Visible transaction `t1` matches by tag name; future `t2` stays hidden.
+        let res = search_global_inner(&conn, "summer", None).unwrap();
+        assert_eq!(res.transactions.len(), 1);
+        assert_eq!(res.transactions[0].guid, "t1");
+
+        // Literal `%` is escaped once inside `push_tx_date_search` (not double-escaped).
+        let pct = search_global_inner(&conn, "50%", None).unwrap();
+        assert_eq!(pct.transactions.len(), 1);
+        assert_eq!(pct.transactions[0].guid, "t1");
     }
 }

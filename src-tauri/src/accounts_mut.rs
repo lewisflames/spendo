@@ -1,10 +1,10 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
-use std::collections::HashSet;
 use tauri::State;
 
 use crate::db::{run_blocking, with_tx_err, AppError, AppState};
-use crate::utils::opt_text;
+use crate::reconcile;
+use crate::utils::{self, opt_text};
 
 /// Creatable account types (mirrors `TYPE_TO_CATEGORY` keys minus the
 /// internal ROOT, kept in sync with `$lib/features/accounts/account-types`).
@@ -153,29 +153,27 @@ fn resolve_parent(
             if pt == "ROOT" {
                 root_guid(conn)
             } else {
-                // Cycle guard: walk the ancestor chain; it must never reach self.
+                // Cycle guard: walk the ancestor chain in one UNION CTE; it must never reach self.
                 if let Some(self_g) = self_guid {
-                    let mut current = Some(p.clone());
-                    let mut visited = HashSet::new();
-                    for _ in 0..100 {
-                        let Some(c) = current else { break };
-                        if c == self_g {
-                            return Err(AppError::Validation(
-                                "You can't tuck an account under one of its own children"
-                                    .to_string(),
-                            ));
-                        }
-                        if !visited.insert(c.clone()) {
-                            break;
-                        }
-                        current = conn
-                            .query_row(
-                                "SELECT parent_guid FROM accounts WHERE guid = ?1",
-                                params![c],
-                                |row| row.get::<_, Option<String>>(0),
-                            )
-                            .optional()?
-                            .flatten();
+                    let mut stmt = conn.prepare_cached(
+                        "WITH RECURSIVE anc(guid) AS (
+                             SELECT parent_guid FROM accounts
+                             WHERE guid = ?1 AND parent_guid IS NOT NULL
+                             UNION
+                             SELECT a.parent_guid FROM accounts a
+                             JOIN anc ON a.guid = anc.guid
+                             WHERE a.parent_guid IS NOT NULL
+                         )
+                         SELECT 1 FROM anc WHERE guid = ?2 LIMIT 1",
+                    )?;
+                    let reaches_self = stmt
+                        .query_row(params![p, self_g], |_| Ok(()))
+                        .optional()?
+                        .is_some();
+                    if reaches_self {
+                        return Err(AppError::Validation(
+                            "You can't tuck an account under one of its own children".to_string(),
+                        ));
                     }
                 }
                 Ok(p)
@@ -246,19 +244,45 @@ fn create_account_inner(conn: &Connection, input: AccountInput) -> Result<String
     })
 }
 
+/// Minimal subset of `schedules::StoredTemplate` for exact `accountGuid`
+/// matching when guarding account deletion.
+#[derive(Deserialize)]
+struct ScheduleTemplateAccounts {
+    #[serde(default)]
+    splits: Vec<ScheduleSplitAccount>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ScheduleSplitAccount {
+    #[serde(default)]
+    account_guid: String,
+}
+
+fn account_has_rows(conn: &Connection, sql: &str, guid: &str) -> Result<bool, AppError> {
+    let mut stmt = conn.prepare_cached(sql)?;
+    Ok(stmt.query_row(params![guid], |row| row.get(0))?)
+}
+
+fn account_types_split_compatible(from: &str, to: &str) -> bool {
+    utils::category_for_type(from) == utils::category_for_type(to)
+        && utils::INVESTMENT_TYPES.contains(&from) == utils::INVESTMENT_TYPES.contains(&to)
+}
+
 fn update_account_inner(
     conn: &Connection,
     guid: &str,
     input: AccountInput,
 ) -> Result<(), AppError> {
-    let existing_type: Option<String> = conn
+    let existing: Option<(String, bool, Option<String>)> = conn
         .query_row(
-            "SELECT account_type FROM accounts WHERE guid = ?1",
+            "SELECT account_type, COALESCE(placeholder, 0), commodity_guid
+             FROM accounts WHERE guid = ?1",
             params![guid],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0, row.get(2)?)),
         )
         .optional()?;
-    let Some(existing_type) = existing_type else {
+    let Some((existing_type, existing_placeholder, existing_commodity)) = existing else {
         return Err(AppError::NotFound(
             "Account not found. It may have been removed".to_string(),
         ));
@@ -274,6 +298,93 @@ fn update_account_inner(
         ));
     }
     let parent = validate_account_input(conn, &input, Some(guid))?;
+    let new_commodity = opt_text(&input.commodity_guid);
+
+    let flipping_to_placeholder = input.placeholder && !existing_placeholder;
+    let commodity_changed = new_commodity != existing_commodity;
+    let type_changed = input.account_type != existing_type;
+
+    if flipping_to_placeholder || commodity_changed || type_changed {
+        let has_splits = account_has_rows(
+            conn,
+            "SELECT EXISTS (SELECT 1 FROM splits WHERE account_guid = ?1)",
+            guid,
+        )?;
+        if flipping_to_placeholder && has_splits {
+            return Err(AppError::Validation(
+                "This account already has transactions, so it can't be marked as a placeholder"
+                    .to_string(),
+            ));
+        }
+        if commodity_changed && has_splits {
+            return Err(AppError::Validation(
+                "This account already has transactions, so its currency or commodity can't be changed"
+                    .to_string(),
+            ));
+        }
+        if type_changed
+            && has_splits
+            && !account_types_split_compatible(&existing_type, &input.account_type)
+        {
+            return Err(AppError::Validation(
+                "This account already has transactions, so its type can't change across incompatible categories"
+                    .to_string(),
+            ));
+        }
+        if (flipping_to_placeholder || (type_changed && input.account_type != "INCOME"))
+            && account_has_rows(
+                conn,
+                "SELECT EXISTS (SELECT 1 FROM dividend_links WHERE account_guid = ?1)",
+                guid,
+            )?
+        {
+            return Err(AppError::Validation(
+                "This account is linked to a holding for dividends, so it must stay a postable income account"
+                    .to_string(),
+            ));
+        }
+        if type_changed
+            && account_has_rows(
+                conn,
+                "SELECT EXISTS (SELECT 1 FROM tax_roles WHERE account_guid = ?1)",
+                guid,
+            )?
+        {
+            return Err(AppError::Validation(
+                "This account has a tax role, so its type can't be changed. Clear the tax role first"
+                    .to_string(),
+            ));
+        }
+        if (flipping_to_placeholder
+            || (type_changed && !reconcile::is_reconcilable_type(&input.account_type)))
+            && (account_has_rows(
+                conn,
+                "SELECT EXISTS (SELECT 1 FROM reconcile_batches WHERE account_guid = ?1)",
+                guid,
+            )? || account_has_rows(
+                conn,
+                "SELECT EXISTS (SELECT 1 FROM reconcile_statement_files WHERE account_guid = ?1)",
+                guid,
+            )?)
+        {
+            return Err(AppError::Validation(
+                "This account has reconciled statements, so it must stay a postable cash-like or liability account"
+                    .to_string(),
+            ));
+        }
+        if type_changed
+            && input.account_type != "EXPENSE"
+            && account_has_rows(
+                conn,
+                "SELECT EXISTS (SELECT 1 FROM budgets WHERE account_guid = ?1)",
+                guid,
+            )?
+        {
+            return Err(AppError::Validation(
+                "This account has budgets attached, so it must stay an expense account".to_string(),
+            ));
+        }
+    }
 
     with_tx_err(conn, || {
         conn.execute(
@@ -288,7 +399,7 @@ fn update_account_inner(
                 opt_text(&input.code),
                 opt_text(&input.description),
                 input.placeholder as i64,
-                opt_text(&input.commodity_guid),
+                new_commodity,
                 guid,
             ],
         )?;
@@ -381,17 +492,40 @@ fn delete_account_inner(conn: &Connection, guid: &str) -> Result<(), AppError> {
             "This one has a tax role. Clear it on the Tax summary page first.".to_string(),
         ));
     }
-    // Schedule templates embed account GUIDs in JSON (no FK), so deleting would
-    // leave them failing at posting time.
-    let schedules: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM recurring_schedules WHERE instr(template_json, ?1) > 0",
+    // Statement files are user documents; the FK cascade would drop them
+    // silently (including files waiting after Undo last statement).
+    let statement_files: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM reconcile_statement_files WHERE account_guid = ?1",
         params![guid],
         |row| row.get(0),
     )?;
-    if schedules > 0 {
+    if statement_files > 0 {
         return Err(AppError::Validation(
-            "This one is still used by schedules. Update those schedules first.".to_string(),
+            "This one still has reconciliation statement files attached. Delete those files first."
+                .to_string(),
         ));
+    }
+    // Schedule templates embed account GUIDs in JSON (no FK), so deleting would
+    // leave them failing at posting time. Parse the JSON structurally so a
+    // short GUID never false-positives on a longer GUID or description text.
+    let mut sched_stmt = conn.prepare_cached("SELECT template_json FROM recurring_schedules")?;
+    let templates = sched_stmt.query_map([], |row| row.get::<_, String>(0))?;
+    for row in templates {
+        let json = row?;
+        match serde_json::from_str::<ScheduleTemplateAccounts>(&json) {
+            Ok(parsed) if parsed.splits.iter().any(|s| s.account_guid == guid) => {
+                return Err(AppError::Validation(
+                    "This one is still used by schedules. Update those schedules first."
+                        .to_string(),
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                log::warn!(
+                    "skipping unreadable schedule template_json while checking account delete: {e}"
+                );
+            }
+        }
     }
 
     with_tx_err(conn, || {
@@ -591,5 +725,109 @@ mod tests {
             .contains("budget"));
         // Clean leaf deletes.
         delete_account_inner(&conn, &child).expect("delete runs");
+    }
+
+    #[test]
+    fn update_blocks_placeholder_commodity_and_incompatible_type_when_referenced() {
+        let conn = setup();
+        conn.execute_batch(
+            "INSERT INTO commodities (guid, mnemonic, namespace) VALUES
+               ('c-usd', 'USD', 'CURRENCY'),
+               ('c-aapl', 'AAPL', 'NASDAQ');
+             INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('div', 'Dividends', 'INCOME', 'root', 0, 'c-eur'),
+                    ('sal', 'Salary', 'INCOME', 'root', 0, 'c-eur'),
+                    ('rec', 'Bank Rec', 'BANK', 'assets', 0, 'c-eur');
+             INSERT INTO transactions (guid, post_date) VALUES ('t1', '2024-01-10');
+             INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+             VALUES ('s1', 't1', 'checking', 10000, 100000000);
+             INSERT INTO dividend_links (account_guid, commodity_guid) VALUES ('div', 'c-aapl');
+             INSERT INTO tax_roles (account_guid, role) VALUES ('sal', 'employment_income');
+             INSERT INTO reconcile_batches (guid, account_guid, finished_at, through_date)
+             VALUES ('b1', 'rec', '2024-01-31T00:00:00Z', '2024-01-31');",
+        )
+        .unwrap();
+
+        // 1. Account with splits cannot flip to placeholder.
+        let mut to_ph = input("Checking", Some("assets"));
+        to_ph.account_type = "BANK".to_string();
+        to_ph.placeholder = true;
+        let err = update_account_inner(&conn, "checking", to_ph).unwrap_err();
+        assert!(err.to_string().contains("placeholder"), "{err}");
+
+        // 2. Account with splits cannot change commodity_guid.
+        let mut diff_curr = input("Checking", Some("assets"));
+        diff_curr.account_type = "BANK".to_string();
+        diff_curr.commodity_guid = Some("c-usd".to_string());
+        let err = update_account_inner(&conn, "checking", diff_curr).unwrap_err();
+        assert!(err.to_string().contains("currency"), "{err}");
+
+        // 3. Account with splits cannot change to an incompatible type (BANK -> EXPENSE or STOCK).
+        for bad_type in ["EXPENSE", "STOCK", "CREDIT"] {
+            let mut bad = input("Checking", Some("assets"));
+            bad.account_type = bad_type.to_string();
+            let err = update_account_inner(&conn, "checking", bad).unwrap_err();
+            assert!(
+                err.to_string().contains("incompatible"),
+                "{bad_type}: {err}"
+            );
+        }
+
+        // Compatible subtype change (BANK -> CASH) IS allowed even with splits.
+        let mut ok_sub = input("Checking", Some("assets"));
+        ok_sub.account_type = "CASH".to_string();
+        update_account_inner(&conn, "checking", ok_sub).expect("compatible subtype change allowed");
+
+        // 4. Account with dividend_links must stay a postable INCOME account.
+        let mut div_bad = input("Dividends", None);
+        div_bad.account_type = "EXPENSE".to_string();
+        assert!(update_account_inner(&conn, "div", div_bad).is_err());
+
+        // 5. Account with tax_roles cannot change type.
+        let mut sal_bad = input("Salary", None);
+        sal_bad.account_type = "EXPENSE".to_string();
+        assert!(update_account_inner(&conn, "sal", sal_bad).is_err());
+
+        // 6. Account with reconcile_batches cannot become non-reconcilable (e.g. EXPENSE).
+        let mut rec_bad = input("Bank Rec", Some("assets"));
+        rec_bad.account_type = "EXPENSE".to_string();
+        assert!(update_account_inner(&conn, "rec", rec_bad).is_err());
+    }
+
+    #[test]
+    fn delete_parses_schedule_json_structurally_and_guards_statement_files() {
+        let conn = setup();
+        conn.execute_batch(
+            "INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('acct-1', 'Short Id', 'EXPENSE', 'root', 0, 'c-eur'),
+                    ('acct-10', 'Longer Id', 'EXPENSE', 'root', 0, 'c-eur'),
+                    ('stmt-acct', 'With Stmt', 'BANK', 'assets', 0, 'c-eur');
+             INSERT INTO recurring_schedules
+               (guid, name, frequency, start_date, template_json, created_at)
+             VALUES ('s1', 'Rent', 'monthly', '2024-01-01',
+                     '{\"description\":\"ref acct-1\",\"splits\":[{\"accountGuid\":\"acct-10\",\"amount\":-100.0}]}',
+                     '2024-01-01T00:00:00Z');
+             INSERT INTO reconcile_statement_files
+               (guid, account_guid, batch_guid, filename, mime_type, byte_size, data, created_at)
+             VALUES ('sf1', 'stmt-acct', NULL, 'jan.pdf', 'application/pdf', 2, X'2550', '2024-01-31T00:00:00Z');",
+        )
+        .unwrap();
+
+        // Short GUID `acct-1` is a substring of `acct-10` and appears in
+        // `description`, yet is NOT referenced by any split `accountGuid`.
+        delete_account_inner(&conn, "acct-1").expect("short guid must not false-positive");
+        // `acct-10` IS referenced by a split `accountGuid` and must be blocked.
+        let err = delete_account_inner(&conn, "acct-10").unwrap_err();
+        assert!(err.to_string().contains("schedules"), "{err}");
+
+        // Account with statement files cannot be deleted until files are removed.
+        let err = delete_account_inner(&conn, "stmt-acct").unwrap_err();
+        assert!(err.to_string().contains("statement files"), "{err}");
+        conn.execute(
+            "DELETE FROM reconcile_statement_files WHERE guid = 'sf1'",
+            [],
+        )
+        .unwrap();
+        delete_account_inner(&conn, "stmt-acct").expect("deletes once files removed");
     }
 }

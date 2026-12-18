@@ -50,10 +50,10 @@ pub fn push_tx_date_search(
              OR t.num LIKE '%' || {} || '%' ESCAPE '\\' \
              OR t.notes LIKE '%' || {} || '%' ESCAPE '\\' \
              OR EXISTS(SELECT 1 FROM splits m WHERE m.tx_guid = t.guid AND m.memo LIKE '%' || {} || '%' ESCAPE '\\') \
-             OR EXISTS(SELECT 1 FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid \
-                       WHERE tt.tx_guid = t.guid AND g.name LIKE '%' || {} || '%' ESCAPE '\\') \
-             OR EXISTS(SELECT 1 FROM payees p \
-                       WHERE p.guid = t.payee_guid AND p.name LIKE '%' || {} || '%' ESCAPE '\\'))",
+             OR t.guid IN (SELECT tt.tx_guid FROM tags g CROSS JOIN transaction_tags tt ON tt.tag_guid = g.guid \
+                           WHERE g.name LIKE '%' || {} || '%' ESCAPE '\\') \
+             OR t.payee_guid IN (SELECT p.guid FROM payees p \
+                                 WHERE p.name LIKE '%' || {} || '%' ESCAPE '\\'))",
             vec![
                 Box::new(s.clone()) as Box<dyn ToSql>,
                 Box::new(s.clone()),

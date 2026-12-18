@@ -1,9 +1,12 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+
 use chrono::NaiveDate;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use tauri::State;
 
 use crate::db::{run_blocking, AppError, AppState};
+use crate::sql;
 use crate::units::{Units, VALUE_UNITS};
 use crate::utils;
 
@@ -45,21 +48,98 @@ struct Leg {
 }
 
 /// Pair legs oldest first: each leg cancels the earliest still-open leg of
-/// the opposite value at most `window` days older. What's left is open.
+/// the opposite value at most `window` days older. What's left is open,
+/// preserving the original oldest-first order.
 fn unmatched(legs: Vec<Leg>, window: i64) -> Vec<Leg> {
-    let mut open: Vec<Leg> = Vec::new();
-    for leg in legs {
-        let partner = open
-            .iter()
-            .position(|o| o.value == -leg.value && (leg.date - o.date).num_days() <= window);
-        match partner {
-            Some(i) => {
-                open.remove(i);
+    let mut open_by_value: HashMap<Units, VecDeque<(usize, Leg)>> = HashMap::new();
+    let mut expired: Vec<(usize, Leg)> = Vec::new();
+
+    for (seq, leg) in legs.into_iter().enumerate() {
+        let mut matched = false;
+        if let Some(opp) = leg.value.raw().checked_neg().map(Units::new) {
+            if let Some(queue) = open_by_value.get_mut(&opp) {
+                // Input is sorted oldest-first by date, so any queued leg older
+                // than `window` days can never match a later leg either.
+                while let Some((_, front)) = queue.front() {
+                    if (leg.date - front.date).num_days() > window {
+                        if let Some(old) = queue.pop_front() {
+                            expired.push(old);
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if queue.pop_front().is_some() {
+                    matched = true;
+                }
             }
-            None => open.push(leg),
+        }
+        if !matched {
+            open_by_value
+                .entry(leg.value)
+                .or_default()
+                .push_back((seq, leg));
         }
     }
-    open
+
+    let mut remaining: Vec<(usize, Leg)> = expired;
+    for queue in open_by_value.into_values() {
+        remaining.extend(queue);
+    }
+    remaining.sort_by_key(|(seq, _)| *seq);
+    remaining.into_iter().map(|(_, leg)| leg).collect()
+}
+
+/// Batch-fetch the counter-account name (largest other split by magnitude,
+/// tie-broken by split guid) for only the still-open legs.
+fn attach_counter_accounts(
+    conn: &Connection,
+    transit_guid: &str,
+    open: &mut [Leg],
+) -> Result<(), AppError> {
+    if open.is_empty() {
+        return Ok(());
+    }
+    let mut tx_guids: Vec<String> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for leg in open.iter() {
+        if seen.insert(leg.leg.tx_guid.as_str()) {
+            tx_guids.push(leg.leg.tx_guid.clone());
+        }
+    }
+
+    let mut counter_by_tx: HashMap<String, String> = HashMap::with_capacity(tx_guids.len());
+    for chunk in tx_guids.chunks(sql::MAX_IN_PARAMS) {
+        let placeholders = (2..2 + chunk.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let query = format!(
+            "SELECT o.tx_guid, a.name
+             FROM splits o
+             JOIN accounts a ON a.guid = o.account_guid
+             WHERE o.tx_guid IN ({placeholders}) AND o.account_guid <> ?1
+             ORDER BY o.tx_guid, ABS(o.value_units) DESC, o.guid ASC"
+        );
+        let mut stmt = conn.prepare(&query)?;
+        let mut bound: Vec<&dyn rusqlite::types::ToSql> = Vec::with_capacity(chunk.len() + 1);
+        bound.push(&transit_guid);
+        for g in chunk {
+            bound.push(g);
+        }
+        let rows = stmt.query_map(bound.as_slice(), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (tx_guid, name) = row?;
+            counter_by_tx.entry(tx_guid).or_insert(name);
+        }
+    }
+
+    for leg in open.iter_mut() {
+        leg.leg.counter_account = counter_by_tx.get(&leg.leg.tx_guid).cloned();
+    }
+    Ok(())
 }
 
 pub(crate) fn fetch_transit_check_inner(
@@ -92,30 +172,25 @@ pub(crate) fn fetch_transit_check_inner(
         });
     };
 
-    let sql = format!(
-        "SELECT t.guid, substr(t.post_date, 1, 10), t.description,
-                {VALUE_UNITS},
-                (SELECT a.name FROM splits o JOIN accounts a ON a.guid = o.account_guid
-                  WHERE o.tx_guid = s.tx_guid AND o.account_guid <> s.account_guid
-                  ORDER BY abs(o.value_units) DESC, o.guid LIMIT 1)
+    let query = format!(
+        "SELECT t.guid, substr(t.post_date, 1, 10), t.description, {VALUE_UNITS}
          FROM splits s JOIN transactions t ON t.guid = s.tx_guid
          WHERE s.account_guid = ?1 AND {}
          ORDER BY t.post_date, t.guid, s.guid",
         utils::VISIBLE_TX_FILTER
     );
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&query)?;
     let rows = stmt.query_map(params![guid], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
             row.get::<_, Option<String>>(2)?,
             row.get::<_, Units>(3)?,
-            row.get::<_, Option<String>>(4)?,
         ))
     })?;
     let mut legs = Vec::new();
     for row in rows {
-        let (tx_guid, post_date, description, value, counter_account) = row?;
+        let (tx_guid, post_date, description, value) = row?;
         let date = NaiveDate::parse_from_str(&post_date, "%Y-%m-%d")
             .map_err(|_| AppError::Validation(format!("Corrupt transaction date: {post_date}")))?;
         legs.push(Leg {
@@ -124,14 +199,15 @@ pub(crate) fn fetch_transit_check_inner(
                 post_date,
                 description,
                 amount: value,
-                counter_account,
+                counter_account: None,
                 days_open: (today - date).num_days(),
             },
             date,
             value,
         });
     }
-    let open = unmatched(legs, MATCH_WINDOW_DAYS);
+    let mut open = unmatched(legs, MATCH_WINDOW_DAYS);
+    attach_counter_accounts(conn, &guid, &mut open)?;
     let open_total = open.iter().map(|l| l.value).sum();
     Ok(TransitCheck {
         account_guid: Some(guid),
@@ -242,5 +318,23 @@ mod tests {
         .unwrap();
         let off = fetch_transit_check_inner(&conn, d("2026-09-03")).unwrap();
         assert_eq!(off.account_guid, None);
+    }
+
+    #[test]
+    fn expired_leg_does_not_block_newer_same_value_pair_and_keeps_counter_accounts() {
+        let conn = setup();
+        // Old +50 expires (>14 days before in-2), newer +50 pairs with in-2.
+        leg(&conn, "old-out", "2026-08-01", 5_000, "bank");
+        leg(&conn, "new-out", "2026-08-20", 5_000, "bank");
+        leg(&conn, "in-2", "2026-08-22", -5_000, "broker");
+
+        let check = fetch_transit_check_inner(&conn, d("2026-08-25")).unwrap();
+        assert_eq!(check.open_legs.len(), 1);
+        assert_eq!(check.open_legs[0].tx_guid, "old-out");
+        assert_eq!(
+            check.open_legs[0].counter_account.as_deref(),
+            Some("Santander")
+        );
+        assert_eq!(check.open_total, Units::new(500_000));
     }
 }

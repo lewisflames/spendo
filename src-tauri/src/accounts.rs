@@ -1,5 +1,5 @@
 use crate::db::AppError;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -8,9 +8,36 @@ use tauri::State;
 use crate::db::{run_blocking, AppState};
 use crate::fx;
 use crate::prices::{get_cached_prices_map, PriceHistory};
+use crate::sql;
 use crate::tree;
 use crate::units::{Units, VALUE_UNITS};
 use crate::utils;
+
+/// Latest possible date string for `PriceHistory`/`FxHistory` "now" lookups.
+const LATEST_DATE: &str = "\u{10ffff}";
+
+/// Lightweight account tree node for pickers and path maps: carries account
+/// metadata and hierarchy only (zero splits, prices, or FX valuation).
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountListNode {
+    pub guid: String,
+    pub name: String,
+    pub account_type: String,
+    pub code: Option<String>,
+    pub description: Option<String>,
+    pub placeholder: bool,
+    pub commodity: Option<String>,
+    pub commodity_guid: Option<String>,
+    pub children: Vec<AccountListNode>,
+}
+
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountListResult {
+    pub trees: Vec<AccountListNode>,
+    pub total_accounts: i64,
+}
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -72,55 +99,210 @@ struct AccountRow {
     tx_count: i64,
 }
 
+fn read_account_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountRow> {
+    Ok(AccountRow {
+        guid: row.get(0)?,
+        name: row.get(1)?,
+        account_type: row.get(2)?,
+        parent_guid: row.get(3)?,
+        code: row.get(4)?,
+        description: row.get(5)?,
+        placeholder: row.get::<_, i64>(6)? != 0,
+        commodity_mnemonic: row.get(7)?,
+        commodity_guid: row.get(8)?,
+        balance: row.get(9)?,
+        quantity: row.get(10)?,
+        tx_count: row.get(11)?,
+    })
+}
+
 /// Load every account (excluding ROOT) with its balance, quantity and
 /// transaction count through `as_of` (inclusive; `None` means today), always
 /// capped by the shared visibility window so a future date never reveals
 /// future-dated transactions.
 fn load_account_rows(conn: &Connection, as_of: Option<&str>) -> Result<Vec<AccountRow>, AppError> {
-    let sql = format!("SELECT a.guid, a.name, a.account_type, a.parent_guid, a.code, a.description, a.placeholder,
-                      c.mnemonic as commodity_mnemonic, c.guid as commodity_guid,
-                      COALESCE(b.balance, 0) as balance,
-                      COALESCE(b.quantity, 0) as quantity,
-                      COALESCE(b.tx_count, 0) as tx_count
-               FROM accounts a
-               LEFT JOIN commodities c ON c.guid = a.commodity_guid
-               LEFT JOIN (
-                 SELECT s.account_guid,
-                        SUM({}) as balance,
-                        SUM({}) as quantity,
-                        COUNT(DISTINCT s.tx_guid) as tx_count
-                 FROM splits s
-                 JOIN transactions t ON t.guid = s.tx_guid
-                 WHERE t.post_date < MIN(COALESCE(date(?1, '+1 day'), {now}), {now})
-                 GROUP BY s.account_guid
-               ) b ON b.account_guid = a.guid
-               WHERE a.account_type != 'ROOT'
-               ORDER BY a.account_type, a.name",
-        VALUE_UNITS, utils::QUANTITY_AMOUNT, now = utils::VISIBLE_NOW_EXPR
+    let sql = format!(
+        "SELECT a.guid, a.name, a.account_type, a.parent_guid, a.code, a.description, a.placeholder,
+                c.mnemonic as commodity_mnemonic, c.guid as commodity_guid,
+                COALESCE(b.balance, 0) as balance,
+                COALESCE(b.quantity, 0) as quantity,
+                COALESCE(b.tx_count, 0) as tx_count
+         FROM accounts a
+         LEFT JOIN commodities c ON c.guid = a.commodity_guid
+         LEFT JOIN (
+           SELECT s.account_guid,
+                  SUM({}) as balance,
+                  SUM({}) as quantity,
+                  COUNT(DISTINCT s.tx_guid) as tx_count
+           FROM splits s
+           JOIN transactions t ON t.guid = s.tx_guid
+           WHERE t.post_date < MIN(COALESCE(date(?1, '+1 day'), {now}), {now})
+           GROUP BY s.account_guid
+         ) b ON b.account_guid = a.guid
+         WHERE a.account_type != 'ROOT'
+         ORDER BY a.account_type, a.name",
+        VALUE_UNITS,
+        utils::QUANTITY_AMOUNT,
+        now = utils::VISIBLE_NOW_EXPR
     );
 
-    let mut stmt = conn.prepare(&sql)?;
-
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows: Vec<AccountRow> = stmt
-        .query_map([as_of], |row| {
-            Ok(AccountRow {
-                guid: row.get(0)?,
-                name: row.get(1)?,
-                account_type: row.get(2)?,
-                parent_guid: row.get(3)?,
-                code: row.get(4)?,
-                description: row.get(5)?,
-                placeholder: row.get::<_, i64>(6)? != 0,
-                commodity_mnemonic: row.get(7)?,
-                commodity_guid: row.get(8)?,
-                balance: row.get(9)?,
-                quantity: row.get(10)?,
-                tx_count: row.get(11)?,
-            })
-        })?
+        .query_map([as_of], read_account_row)?
         .collect::<Result<Vec<_>, _>>()?;
 
     Ok(rows)
+}
+
+/// Load balances, quantities, and transaction counts for two balance-sheet
+/// dates in a single conditional-aggregation pass over `splits`.
+fn load_account_rows_pair(
+    conn: &Connection,
+    as_of: Option<&str>,
+    compare_to: &str,
+) -> Result<(Vec<AccountRow>, Vec<AccountRow>), AppError> {
+    let sql = format!(
+        "SELECT a.guid, a.name, a.account_type, a.parent_guid, a.code, a.description, a.placeholder,
+                c.mnemonic as commodity_mnemonic, c.guid as commodity_guid,
+                COALESCE(b.bal1, 0), COALESCE(b.qty1, 0), COALESCE(b.cnt1, 0),
+                COALESCE(b.bal2, 0), COALESCE(b.qty2, 0), COALESCE(b.cnt2, 0)
+         FROM accounts a
+         LEFT JOIN commodities c ON c.guid = a.commodity_guid
+         LEFT JOIN (
+           SELECT s.account_guid,
+                  COALESCE(SUM(CASE WHEN t.post_date < MIN(COALESCE(date(?1, '+1 day'), {now}), {now}) THEN {val} END), 0) AS bal1,
+                  COALESCE(SUM(CASE WHEN t.post_date < MIN(COALESCE(date(?1, '+1 day'), {now}), {now}) THEN {qty} END), 0) AS qty1,
+                  COUNT(DISTINCT CASE WHEN t.post_date < MIN(COALESCE(date(?1, '+1 day'), {now}), {now}) THEN s.tx_guid END) AS cnt1,
+                  COALESCE(SUM(CASE WHEN t.post_date < MIN(date(?2, '+1 day'), {now}) THEN {val} END), 0) AS bal2,
+                  COALESCE(SUM(CASE WHEN t.post_date < MIN(date(?2, '+1 day'), {now}) THEN {qty} END), 0) AS qty2,
+                  COUNT(DISTINCT CASE WHEN t.post_date < MIN(date(?2, '+1 day'), {now}) THEN s.tx_guid END) AS cnt2
+           FROM splits s
+           JOIN transactions t ON t.guid = s.tx_guid
+           WHERE t.post_date < MAX(
+                   MIN(COALESCE(date(?1, '+1 day'), {now}), {now}),
+                   MIN(date(?2, '+1 day'), {now})
+                 )
+           GROUP BY s.account_guid
+         ) b ON b.account_guid = a.guid
+         WHERE a.account_type != 'ROOT'
+         ORDER BY a.account_type, a.name",
+        val = VALUE_UNITS,
+        qty = utils::QUANTITY_AMOUNT,
+        now = utils::VISIBLE_NOW_EXPR
+    );
+
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut rows1 = Vec::new();
+    let mut rows2 = Vec::new();
+    let mapped = stmt.query_map(rusqlite::params![as_of, compare_to], |row| {
+        let guid: String = row.get(0)?;
+        let name: String = row.get(1)?;
+        let account_type: String = row.get(2)?;
+        let parent_guid: Option<String> = row.get(3)?;
+        let code: Option<String> = row.get(4)?;
+        let description: Option<String> = row.get(5)?;
+        let placeholder = row.get::<_, i64>(6)? != 0;
+        let commodity_mnemonic: Option<String> = row.get(7)?;
+        let commodity_guid: Option<String> = row.get(8)?;
+        let r1 = AccountRow {
+            guid: guid.clone(),
+            name: name.clone(),
+            account_type: account_type.clone(),
+            parent_guid: parent_guid.clone(),
+            code: code.clone(),
+            description: description.clone(),
+            placeholder,
+            commodity_mnemonic: commodity_mnemonic.clone(),
+            commodity_guid: commodity_guid.clone(),
+            balance: row.get(9)?,
+            quantity: row.get(10)?,
+            tx_count: row.get(11)?,
+        };
+        let r2 = AccountRow {
+            guid,
+            name,
+            account_type,
+            parent_guid,
+            code,
+            description,
+            placeholder,
+            commodity_mnemonic,
+            commodity_guid,
+            balance: row.get(12)?,
+            quantity: row.get(13)?,
+            tx_count: row.get(14)?,
+        };
+        Ok((r1, r2))
+    })?;
+    for pair in mapped {
+        let (r1, r2) = pair?;
+        rows1.push(r1);
+        rows2.push(r2);
+    }
+    Ok((rows1, rows2))
+}
+
+/// Load current-state rows for a specific subset of accounts (chunked by
+/// `sql::MAX_IN_PARAMS`), scanning only their splits instead of the whole book.
+fn load_scoped_account_rows(
+    conn: &Connection,
+    scope_guids: &[String],
+) -> Result<Vec<AccountRow>, AppError> {
+    let mut rows = Vec::with_capacity(scope_guids.len());
+    for chunk in scope_guids.chunks(sql::MAX_IN_PARAMS) {
+        let in_list = sql::in_clause(chunk.len());
+        let query = format!(
+            "SELECT a.guid, a.name, a.account_type, a.parent_guid, a.code, a.description, a.placeholder,
+                    c.mnemonic as commodity_mnemonic, c.guid as commodity_guid,
+                    COALESCE(b.balance, 0) as balance,
+                    COALESCE(b.quantity, 0) as quantity,
+                    COALESCE(b.tx_count, 0) as tx_count
+             FROM accounts a
+             LEFT JOIN commodities c ON c.guid = a.commodity_guid
+             LEFT JOIN (
+               SELECT s.account_guid,
+                      SUM({val}) as balance,
+                      SUM({qty}) as quantity,
+                      COUNT(DISTINCT s.tx_guid) as tx_count
+               FROM splits s
+               JOIN transactions t ON t.guid = s.tx_guid
+               WHERE s.account_guid IN ({in_list})
+                 AND {vis}
+               GROUP BY s.account_guid
+             ) b ON b.account_guid = a.guid
+             WHERE a.guid IN ({in_list}) AND a.account_type != 'ROOT'
+             ORDER BY a.account_type, a.name",
+            val = VALUE_UNITS,
+            qty = utils::QUANTITY_AMOUNT,
+            in_list = in_list,
+            vis = utils::VISIBLE_TX_FILTER,
+        );
+        let mut stmt = conn.prepare(&query)?;
+        let refs = sql::string_param_refs(chunk);
+        let chunk_rows = stmt
+            .query_map(refs.as_slice(), read_account_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.extend(chunk_rows);
+    }
+    Ok(rows)
+}
+
+fn has_investments(rows: &[AccountRow]) -> bool {
+    rows.iter().any(|r| {
+        utils::INVESTMENT_TYPES.contains(&r.account_type.as_str())
+            && r.commodity_mnemonic.is_some()
+            && r.commodity_guid.is_some()
+    })
+}
+
+fn has_foreign_currency(rows: &[AccountRow], report_currency: &str) -> bool {
+    !report_currency.is_empty()
+        && rows.iter().any(|r| {
+            !utils::INVESTMENT_TYPES.contains(&r.account_type.as_str())
+                && r.commodity_mnemonic
+                    .as_deref()
+                    .is_some_and(|m| m != report_currency)
+        })
 }
 
 /// Account nodes plus the aggregates accumulated while valuing each row.
@@ -349,14 +531,13 @@ fn assemble_accounts_result(
 /// Report-currency price per held commodity as of `date`, with the same
 /// as-of rule as the net worth trend (latest on or before the date, else the
 /// earliest known price), so a month-end balance sheet matches its point.
-fn prices_as_of(
-    conn: &Connection,
+fn prices_from_history(
     rows: &[AccountRow],
+    history: &PriceHistory,
+    fx_history: &fx::FxHistory,
     date: &str,
     report_currency: &str,
-) -> Result<HashMap<String, f64>, AppError> {
-    let history = PriceHistory::load(conn)?;
-    let fx_history = fx::FxHistory::load(conn)?;
+) -> HashMap<String, f64> {
     let mut prices = HashMap::new();
     for row in rows {
         if !utils::INVESTMENT_TYPES.contains(&row.account_type.as_str()) {
@@ -368,11 +549,91 @@ fn prices_as_of(
         if prices.contains_key(guid) {
             continue;
         }
-        if let Some(price) = history.price_as_of(guid, date, report_currency, &fx_history) {
+        if let Some(price) = history.price_as_of(guid, date, report_currency, fx_history) {
             prices.insert(guid.to_string(), price);
         }
     }
-    Ok(prices)
+    prices
+}
+
+fn build_list_subtree(
+    node_map: &HashMap<String, AccountListNode>,
+    children: &HashMap<String, Vec<String>>,
+    guid: &str,
+    visited: &mut HashSet<String>,
+) -> Option<AccountListNode> {
+    if !visited.insert(guid.to_string()) {
+        return None;
+    }
+    let mut node = node_map.get(guid)?.clone();
+    if let Some(kids) = children.get(guid) {
+        for child_guid in kids {
+            if let Some(child) = build_list_subtree(node_map, children, child_guid, visited) {
+                node.children.push(child);
+            }
+        }
+    }
+    Some(node)
+}
+
+/// Lightweight account tree for pickers and path maps: queries only
+/// `accounts LEFT JOIN commodities` with zero split/price/FX scans.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into lib.rs and bindings.ts in Wave 2")
+)]
+pub(crate) fn fetch_account_list_inner(conn: &Connection) -> Result<AccountListResult, AppError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT a.guid, a.name, a.account_type, a.parent_guid, a.code, a.description,
+                a.placeholder, c.mnemonic, c.guid
+         FROM accounts a
+         LEFT JOIN commodities c ON c.guid = a.commodity_guid
+         WHERE a.account_type != 'ROOT'
+         ORDER BY a.account_type, a.name",
+    )?;
+    let mut node_map: HashMap<String, AccountListNode> = HashMap::new();
+    let mut triples: Vec<(String, Option<String>, String)> = Vec::new();
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            AccountListNode {
+                guid: row.get(0)?,
+                name: row.get(1)?,
+                account_type: row.get(2)?,
+                code: row.get(4)?,
+                description: row.get(5)?,
+                placeholder: row.get::<_, i64>(6)? != 0,
+                commodity: row.get(7)?,
+                commodity_guid: row.get(8)?,
+                children: Vec::new(),
+            },
+            row.get::<_, Option<String>>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (node, parent_guid) = row?;
+        triples.push((node.guid.clone(), parent_guid, node.name.clone()));
+        node_map.insert(node.guid.clone(), node);
+    }
+    let total_accounts = node_map.len() as i64;
+    let index = tree::build_index(triples);
+    let mut trees = Vec::with_capacity(index.roots.len());
+    let mut visited = HashSet::new();
+    for guid in &index.roots {
+        if let Some(node) = build_list_subtree(&node_map, &index.children, guid, &mut visited) {
+            trees.push(node);
+        }
+    }
+    Ok(AccountListResult {
+        trees,
+        total_accounts,
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+#[expect(dead_code, reason = "wired into lib.rs and bindings.ts in Wave 2")]
+pub async fn fetch_account_list(state: State<'_, AppState>) -> Result<AccountListResult, AppError> {
+    run_blocking(state.db.clone(), fetch_account_list_inner).await
 }
 
 pub(crate) fn fetch_accounts_inner(conn: &Connection) -> Result<AccountsResult, AppError> {
@@ -387,13 +648,44 @@ pub(crate) fn accounts_as_of(
     as_of: Option<&str>,
 ) -> Result<AccountsResult, AppError> {
     let rows = load_account_rows(conn, as_of)?;
-
     let report_currency = fx::report_currency_or_empty(conn)?;
-    let unified_prices = match as_of {
-        None => get_cached_prices_map(conn)?,
-        Some(date) => prices_as_of(conn, &rows, date, &report_currency)?,
+    let has_inv = has_investments(&rows);
+    let needs_fx = has_inv || has_foreign_currency(&rows, &report_currency);
+
+    let (unified_prices, fx_map) = match as_of {
+        None => {
+            let prices = if has_inv {
+                get_cached_prices_map(conn)?
+            } else {
+                HashMap::new()
+            };
+            let fx = if needs_fx {
+                fx::get_fx_map(conn, None)?
+            } else {
+                HashMap::new()
+            };
+            (prices, fx)
+        }
+        Some(date) => {
+            let fx_history = if needs_fx {
+                Some(fx::FxHistory::load(conn)?)
+            } else {
+                None
+            };
+            let prices = match fx_history.as_ref() {
+                Some(fx_h) if has_inv => {
+                    let history = PriceHistory::load(conn)?;
+                    prices_from_history(&rows, &history, fx_h, date, &report_currency)
+                }
+                _ => HashMap::new(),
+            };
+            let fx = fx_history
+                .as_ref()
+                .map(|h| h.map_for_date(date))
+                .unwrap_or_default();
+            (prices, fx)
+        }
     };
-    let fx_map = fx::get_fx_map(conn, as_of)?;
 
     let valuation = value_account_rows(&rows, &unified_prices, &report_currency, &fx_map);
     let trees = build_account_tree(&rows, &valuation.node_map);
@@ -407,7 +699,7 @@ pub(crate) fn accounts_as_of(
 }
 
 pub fn get_subaccount_guids(conn: &Connection, guid: &str) -> Result<Vec<String>, AppError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "WITH RECURSIVE sub AS (
                 SELECT guid FROM accounts WHERE guid = ?1
                 UNION
@@ -480,15 +772,122 @@ type AccountTreeSlice = (
 
 /// Direct children (for the child table), the whole subtree (for the
 /// balance-composition chart) and the parent (for the pie's parent-ratio
-/// label) of one account, from a single tree fetch so the detail view needs
-/// no second full-tree fetch. Empty/`None` when the account is missing from
-/// the tree.
+/// label) of one account, valued strictly over the account's parent/subtree
+/// instead of scanning the entire book. Empty/`None` when the account is
+/// missing or is ROOT.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept as public entry point alongside fetch_children_and_subtree_scoped"
+    )
+)]
 pub fn fetch_children_and_subtree(
     conn: &Connection,
     parent_guid: &str,
 ) -> Result<AccountTreeSlice, AppError> {
-    let result = fetch_accounts_inner(conn)?;
-    let (parent, node) = find_account_with_parent(&result.trees, parent_guid);
+    let header: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT account_type, parent_guid FROM accounts WHERE guid = ?1",
+            [parent_guid],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((account_type, direct_parent)) = header else {
+        return Ok((Vec::new(), None, None));
+    };
+    if account_type == "ROOT" {
+        return Ok((Vec::new(), None, None));
+    }
+    let sub_guids = get_subaccount_guids(conn, parent_guid)?;
+    let report_currency = fx::report_currency_or_empty(conn)?;
+    let mut fx_cache: Option<HashMap<String, f64>> = None;
+    fetch_children_and_subtree_scoped(
+        conn,
+        parent_guid,
+        direct_parent.as_deref(),
+        &sub_guids,
+        &report_currency,
+        &mut fx_cache,
+    )
+}
+
+/// Scoped variant for `account_detail.rs`, reusing its already-resolved
+/// `sub_guids`, `direct_parent`, `report_currency`, and lazy `fx_map` cache.
+pub(crate) fn fetch_children_and_subtree_scoped(
+    conn: &Connection,
+    guid: &str,
+    direct_parent: Option<&str>,
+    sub_guids: &[String],
+    report_currency: &str,
+    fx_cache: &mut Option<HashMap<String, f64>>,
+) -> Result<AccountTreeSlice, AppError> {
+    if sub_guids.is_empty() {
+        return Ok((Vec::new(), None, None));
+    }
+    // Check if the target is ROOT (excluded from the valued tree).
+    let target_type: Option<String> = conn
+        .query_row(
+            "SELECT account_type FROM accounts WHERE guid = ?1",
+            [guid],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if target_type.as_deref().is_none_or(|t| t == "ROOT") {
+        return Ok((Vec::new(), None, None));
+    }
+
+    // Determine minimal account scope needed for exact tree-consistent balances:
+    // - Placeholder parent: needs parent's full subtree so parent's rolled-up
+    //   balance matches the full tree.
+    // - Non-placeholder parent: only needs parent itself + target's subtree.
+    // - ROOT / no parent: only needs target's subtree.
+    let scope_guids: Vec<String> = match direct_parent {
+        Some(pg) => {
+            let parent_meta: Option<(String, bool)> = conn
+                .query_row(
+                    "SELECT account_type, COALESCE(placeholder, 0) FROM accounts WHERE guid = ?1",
+                    [pg],
+                    |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0)),
+                )
+                .optional()?;
+            match parent_meta {
+                Some((pt, true)) if pt != "ROOT" => get_subaccount_guids(conn, pg)?,
+                Some((pt, false)) if pt != "ROOT" => {
+                    let mut v = Vec::with_capacity(sub_guids.len() + 1);
+                    if !sub_guids.iter().any(|g| g == pg) {
+                        v.push(pg.to_string());
+                    }
+                    v.extend(sub_guids.iter().cloned());
+                    v
+                }
+                _ => sub_guids.to_vec(),
+            }
+        }
+        None => sub_guids.to_vec(),
+    };
+
+    let rows = load_scoped_account_rows(conn, &scope_guids)?;
+    let has_inv = has_investments(&rows);
+    let needs_fx = has_inv || has_foreign_currency(&rows, report_currency);
+    let unified_prices = if has_inv {
+        get_cached_prices_map(conn)?
+    } else {
+        HashMap::new()
+    };
+    let empty_fx = HashMap::new();
+    let effective_fx: &HashMap<String, f64> = if needs_fx {
+        match fx_cache {
+            Some(ref m) => m,
+            None => fx_cache.insert(fx::get_fx_map(conn, None)?),
+        }
+    } else {
+        &empty_fx
+    };
+
+    let valuation = value_account_rows(&rows, &unified_prices, report_currency, effective_fx);
+    let trees = build_account_tree(&rows, &valuation.node_map);
+    let (parent, node) = find_account_with_parent(&trees, guid);
     let Some(node) = node else {
         return Ok((Vec::new(), None, None));
     };
@@ -557,11 +956,62 @@ pub(crate) fn fetch_balance_sheet_inner(
         .as_deref()
         .map(utils::validate_iso_date)
         .transpose()?;
-    let current = accounts_as_of(conn, as_of.as_deref())?;
-    let compare = compare_to
-        .as_deref()
-        .map(|date| accounts_as_of(conn, Some(date)))
-        .transpose()?;
+
+    let (current, compare) = match compare_to.as_deref() {
+        None => (accounts_as_of(conn, as_of.as_deref())?, None),
+        Some(cmp_date) => {
+            // Single-pass conditional aggregation over splits, sharing one
+            // PriceHistory and one FxHistory across both valuation dates.
+            let (rows1, rows2) = load_account_rows_pair(conn, as_of.as_deref(), cmp_date)?;
+            let report_currency = fx::report_currency_or_empty(conn)?;
+            let has_inv = has_investments(&rows1);
+            let needs_fx = has_inv || has_foreign_currency(&rows1, &report_currency);
+
+            let fx_history = if needs_fx {
+                Some(fx::FxHistory::load(conn)?)
+            } else {
+                None
+            };
+            let price_history = if has_inv {
+                Some(PriceHistory::load(conn)?)
+            } else {
+                None
+            };
+
+            let date1 = as_of.as_deref().unwrap_or(LATEST_DATE);
+            let prices1 = match (&price_history, &fx_history) {
+                (Some(ph), Some(fxh)) => {
+                    prices_from_history(&rows1, ph, fxh, date1, &report_currency)
+                }
+                _ => HashMap::new(),
+            };
+            let fx1 = fx_history
+                .as_ref()
+                .map(|h| h.map_for_date(date1))
+                .unwrap_or_default();
+            let val1 = value_account_rows(&rows1, &prices1, &report_currency, &fx1);
+            let trees1 = build_account_tree(&rows1, &val1.node_map);
+            let cur =
+                assemble_accounts_result(rows1.len() as i64, trees1, report_currency.clone(), val1);
+
+            let prices2 = match (&price_history, &fx_history) {
+                (Some(ph), Some(fxh)) => {
+                    prices_from_history(&rows2, ph, fxh, cmp_date, &report_currency)
+                }
+                _ => HashMap::new(),
+            };
+            let fx2 = fx_history
+                .as_ref()
+                .map(|h| h.map_for_date(cmp_date))
+                .unwrap_or_default();
+            let val2 = value_account_rows(&rows2, &prices2, &report_currency, &fx2);
+            let trees2 = build_account_tree(&rows2, &val2.node_map);
+            let cmp = assemble_accounts_result(rows2.len() as i64, trees2, report_currency, val2);
+
+            (cur, Some(cmp))
+        }
+    };
+
     Ok(BalanceSheetResult {
         as_of: as_of.unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string()),
         current,
@@ -597,7 +1047,7 @@ pub struct NavRoot {
 /// ROOT) per category, preferring the canonical name when several share a
 /// category. Always returns the five categories in balance-sheet order.
 pub(crate) fn nav_roots_inner(conn: &Connection) -> Result<Vec<NavRoot>, AppError> {
-    let mut stmt = conn.prepare(&format!(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT guid, name, account_type FROM accounts
              WHERE parent_guid IN (SELECT guid FROM accounts WHERE account_type = 'ROOT')
                AND account_type IN ({})
@@ -906,5 +1356,96 @@ mod tests {
         let roots = nav_roots_inner(&conn).unwrap();
         let asset = roots.iter().find(|r| r.category == "ASSET").unwrap();
         assert_eq!(asset.guid.as_deref(), Some("assets"));
+    }
+
+    #[test]
+    fn account_list_returns_metadata_tree_without_root() {
+        let conn = setup_investments();
+        conn.execute(
+            "INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('bare', 'Bare Placeholder', 'EXPENSE', 'root', 1, NULL)",
+            [],
+        )
+        .unwrap();
+
+        let list = fetch_account_list_inner(&conn).unwrap();
+        assert_eq!(list.total_accounts, 5);
+        assert_eq!(list.trees.len(), 2);
+        assert_eq!(list.trees[0].guid, "assets");
+        assert_eq!(list.trees[0].children.len(), 3);
+        assert_eq!(list.trees[1].guid, "bare");
+        assert_eq!(list.trees[1].commodity, None);
+    }
+
+    #[test]
+    fn balance_sheet_single_pass_handles_now_and_reversed_compare_dates() {
+        let conn = setup_investments();
+        conn.execute(
+            "INSERT INTO prices (guid, commodity_guid, currency_guid, value_num, value_denom, date)
+             VALUES ('c-aapl-2024-02-10', 'c-aapl', 'c-eur', 12000, 100, '2024-02-10')",
+            [],
+        )
+        .unwrap();
+
+        // as_of = None (now: 2000) compared to 2024-02-20 (1700).
+        let now_vs_feb = fetch_balance_sheet_inner(
+            &conn,
+            BalanceSheetInput {
+                as_of: None,
+                compare_to: Some("2024-02-20".into()),
+            },
+        )
+        .unwrap();
+        let asset = |r: &AccountsResult| r.by_type.get("ASSET").unwrap().total_balance;
+        assert_eq!(asset(&now_vs_feb.current), Units::from_f64(2000.0));
+        assert_eq!(
+            asset(now_vs_feb.compare.as_ref().unwrap()),
+            Units::from_f64(1700.0)
+        );
+
+        // Reversed dates: as_of earlier than compare_to (MAX(c1, c2) covers both).
+        let jan_vs_feb = fetch_balance_sheet_inner(
+            &conn,
+            BalanceSheetInput {
+                as_of: Some("2024-01-31".into()),
+                compare_to: Some("2024-02-20".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(asset(&jan_vs_feb.current), Units::from_f64(500.0));
+        assert_eq!(
+            asset(jan_vs_feb.compare.as_ref().unwrap()),
+            Units::from_f64(1700.0)
+        );
+    }
+
+    #[test]
+    fn scoped_children_and_subtree_handles_non_placeholder_parent() {
+        let conn = setup_investments();
+        conn.execute(
+            "INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('sub-chk', 'Sub Checking', 'BANK', 'checking', 0, 'c-eur')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO transactions (guid, post_date) VALUES ('t-sub', '2024-01-20')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+             VALUES ('s-sub', 't-sub', 'sub-chk', 1000000, 10000000000)",
+            [],
+        )
+        .unwrap();
+
+        let (children, subtree, parent) = fetch_children_and_subtree(&conn, "sub-chk").unwrap();
+        assert!(children.is_empty());
+        assert_eq!(subtree.unwrap().balance, Units::from_f64(100.0));
+        let parent = parent.unwrap();
+        assert_eq!(parent.guid, "checking");
+        // Non-placeholder parent keeps its own direct splits (500), not rolled up.
+        assert_eq!(parent.balance, Units::from_f64(500.0));
     }
 }

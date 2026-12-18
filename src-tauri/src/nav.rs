@@ -18,31 +18,32 @@ pub struct NavBadges {
 }
 
 pub(crate) fn nav_badges_inner(conn: &Connection) -> Result<NavBadges, AppError> {
-    let due_schedules: i64 = conn.query_row(
+    let due_sql = format!(
         "SELECT COUNT(*) FROM recurring_schedules
-             WHERE active = 1 AND next_due_date IS NOT NULL
-               AND substr(next_due_date, 1, 10) <= date('now', 'localtime')",
-        [],
-        |row| row.get(0),
-    )?;
+         WHERE active = 1 AND next_due_date IS NOT NULL
+           AND next_due_date < {}",
+        utils::VISIBLE_NOW_EXPR
+    );
+    let due_schedules: i64 = conn
+        .prepare_cached(&due_sql)?
+        .query_row([], |row| row.get(0))?;
 
-    let uncleared_transactions: i64 = conn.query_row(
-        &format!(
-            "SELECT COUNT(DISTINCT s.tx_guid)
-                 FROM splits s
-                 JOIN transactions t ON t.guid = s.tx_guid
-                 JOIN accounts a ON a.guid = s.account_guid
-                 WHERE (s.reconcile_state IS NULL OR s.reconcile_state = 'n')
-                   AND a.placeholder = 0
-                   AND a.account_type IN ({}, {})
-                   AND {}",
-            utils::cash_like_types_sql(),
-            utils::liability_types_sql(),
-            utils::VISIBLE_TX_FILTER
-        ),
-        [],
-        |row| row.get(0),
-    )?;
+    let uncleared_sql = format!(
+        "SELECT COUNT(DISTINCT s.tx_guid)
+         FROM splits s
+         JOIN transactions t ON t.guid = s.tx_guid
+         JOIN accounts a ON a.guid = s.account_guid
+         WHERE COALESCE(s.reconcile_state, 'n') = 'n'
+           AND a.placeholder = 0
+           AND a.account_type IN ({}, {})
+           AND {}",
+        utils::cash_like_types_sql(),
+        utils::liability_types_sql(),
+        utils::VISIBLE_TX_FILTER
+    );
+    let uncleared_transactions: i64 = conn
+        .prepare_cached(&uncleared_sql)?
+        .query_row([], |row| row.get(0))?;
 
     Ok(NavBadges {
         due_schedules,
@@ -139,5 +140,17 @@ mod tests {
 
         let badges = nav_badges_inner(&conn).unwrap();
         assert_eq!(badges.due_schedules, 1);
+
+        // A timed schedule due today counts under the half-open `< tomorrow` bound.
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        conn.execute(
+            "INSERT INTO recurring_schedules
+             (guid, name, frequency, interval_mult, start_date, next_due_date, active, template_json, created_at)
+             VALUES ('s-today', 'Today', 'MONTHLY', 1, '2024-01-01', ?1, 1, '{}', '2024-01-01T00:00:00Z')",
+            params![format!("{today} 18:00:00")],
+        )
+        .unwrap();
+        let badges = nav_badges_inner(&conn).unwrap();
+        assert_eq!(badges.due_schedules, 2);
     }
 }

@@ -235,21 +235,21 @@ fn sum_by_state(
     statement_date: &str,
 ) -> Result<Units, AppError> {
     let signed = utils::signed_amount_expr(VALUE_UNITS, "a.account_type");
+    let query = format!(
+        "SELECT COALESCE(SUM({signed}), 0)
+         FROM splits s
+         JOIN transactions t ON t.guid = s.tx_guid
+         JOIN accounts a ON a.guid = s.account_guid
+         WHERE s.account_guid = ?1 AND COALESCE(s.reconcile_state, 'n') = ?2
+           AND t.post_date < date(?3, '+1 day')
+           AND {}",
+        utils::VISIBLE_TX_FILTER
+    );
     let total: Units = conn
-        .query_row(
-            &format!(
-                "SELECT COALESCE(SUM({signed}), 0)
-                 FROM splits s
-                 JOIN transactions t ON t.guid = s.tx_guid
-                 JOIN accounts a ON a.guid = s.account_guid
-                 WHERE s.account_guid = ?1 AND s.reconcile_state = ?2
-                   AND t.post_date < date(?3, '+1 day')
-                   AND {}",
-                utils::VISIBLE_TX_FILTER
-            ),
-            params![account_guid, state, statement_date],
-            |row| row.get(0),
-        )
+        .prepare_cached(&query)?
+        .query_row(params![account_guid, state, statement_date], |row| {
+            row.get(0)
+        })
         .map_err(AppError::from)?;
     Ok(total)
 }
@@ -365,11 +365,12 @@ fn pending_split_updates(
 /// `mark` wraps this in its own `with_tx_err`, `finish` reuses the one that
 /// also checks the balance and promotes.
 fn apply_split_updates(conn: &Connection, pending: &[(String, String)]) -> Result<(), AppError> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare_cached("UPDATE splits SET reconcile_state = ?1 WHERE guid = ?2")?;
     for (guid, want) in pending {
-        conn.execute(
-            "UPDATE splits SET reconcile_state = ?1 WHERE guid = ?2",
-            params![want, guid],
-        )?;
+        stmt.execute(params![want, guid])?;
     }
     Ok(())
 }
@@ -382,16 +383,15 @@ fn unbatched_last_reconciled_date(
     conn: &Connection,
     account_guid: &str,
 ) -> Result<Option<String>, AppError> {
-    let date = conn.query_row(
-        &format!(
-            "SELECT substr(MAX(t.post_date), 1, 10) FROM splits s
-             JOIN transactions t ON t.guid = s.tx_guid
-             WHERE s.account_guid = ?1 AND s.reconcile_state = 'y' AND {}",
-            utils::VISIBLE_TX_FILTER
-        ),
-        params![account_guid],
-        |row| row.get(0),
-    )?;
+    let query = format!(
+        "SELECT substr(MAX(t.post_date), 1, 10) FROM splits s
+         JOIN transactions t ON t.guid = s.tx_guid
+         WHERE s.account_guid = ?1 AND COALESCE(s.reconcile_state, 'n') = 'y' AND {}",
+        utils::VISIBLE_TX_FILTER
+    );
+    let date = conn
+        .prepare_cached(&query)?
+        .query_row(params![account_guid], |row| row.get(0))?;
     Ok(date)
 }
 
@@ -405,19 +405,18 @@ pub(crate) fn is_reconcilable_type(account_type: &str) -> bool {
 /// cleared and reconciled splits in the visibility window, in its commodity.
 pub(crate) fn cleared_balance(conn: &Connection, account_guid: &str) -> Result<Units, AppError> {
     let signed = utils::signed_amount_expr(VALUE_UNITS, "a.account_type");
-    let total = conn.query_row(
-        &format!(
-            "SELECT COALESCE(SUM({signed}), 0)
-             FROM splits s
-             JOIN transactions t ON t.guid = s.tx_guid
-             JOIN accounts a ON a.guid = s.account_guid
-             WHERE s.account_guid = ?1 AND s.reconcile_state IN ('c', 'y')
-               AND {}",
-            utils::VISIBLE_TX_FILTER
-        ),
-        params![account_guid],
-        |row| row.get(0),
-    )?;
+    let query = format!(
+        "SELECT COALESCE(SUM({signed}), 0)
+         FROM splits s
+         JOIN transactions t ON t.guid = s.tx_guid
+         JOIN accounts a ON a.guid = s.account_guid
+         WHERE s.account_guid = ?1 AND COALESCE(s.reconcile_state, 'n') IN ('c', 'y')
+           AND {}",
+        utils::VISIBLE_TX_FILTER
+    );
+    let total = conn
+        .prepare_cached(&query)?
+        .query_row(params![account_guid], |row| row.get(0))?;
     Ok(total)
 }
 
@@ -441,21 +440,22 @@ fn latest_batch_row(
     conn: &Connection,
     account_guid: &str,
 ) -> Result<Option<(String, String, Option<String>)>, AppError> {
-    let row = conn
-        .query_row(
-            "SELECT b.guid, b.through_date,
-                    (SELECT p.through_date FROM reconcile_batches p
-                     WHERE p.account_guid = b.account_guid
-                       AND (p.finished_at < b.finished_at
-                            OR (p.finished_at = b.finished_at AND p.rowid < b.rowid))
-                     ORDER BY p.finished_at DESC, p.rowid DESC LIMIT 1)
-             FROM reconcile_batches b
-             WHERE b.account_guid = ?1
-             ORDER BY b.finished_at DESC, b.rowid DESC
-             LIMIT 1",
-            params![account_guid],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
+    let mut stmt = conn.prepare_cached(
+        "SELECT b.guid, b.through_date,
+                (SELECT p.through_date FROM reconcile_batches p
+                 WHERE p.account_guid = b.account_guid
+                   AND (p.finished_at < b.finished_at
+                        OR (p.finished_at = b.finished_at AND p.rowid < b.rowid))
+                 ORDER BY p.finished_at DESC, p.rowid DESC LIMIT 1)
+         FROM reconcile_batches b
+         WHERE b.account_guid = ?1
+         ORDER BY b.finished_at DESC, b.rowid DESC
+         LIMIT 1",
+    )?;
+    let row = stmt
+        .query_row(params![account_guid], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
         .optional()?;
     Ok(row)
 }
@@ -463,10 +463,10 @@ fn latest_batch_row(
 /// `'y'` split guids belonging to a persisted batch; splits that were deleted
 /// or already demoted are skipped.
 fn batch_split_guids(conn: &Connection, batch_guid: &str) -> Result<Vec<String>, AppError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT k.split_guid FROM reconcile_batch_splits k
          JOIN splits s ON s.guid = k.split_guid
-         WHERE k.batch_guid = ?1 AND s.reconcile_state = 'y'
+         WHERE k.batch_guid = ?1 AND COALESCE(s.reconcile_state, 'n') = 'y'
          ORDER BY k.split_guid",
     )?;
     let guids = stmt
@@ -501,7 +501,7 @@ fn attach_counter_accounts(
              FROM splits s
              JOIN accounts a ON a.guid = s.account_guid
              WHERE s.tx_guid IN ({})
-             ORDER BY s.tx_guid, ABS(s.value_units) DESC",
+             ORDER BY s.tx_guid, ABS(s.value_units) DESC, s.guid ASC",
             sql::in_clause(chunk.len())
         ))?;
         let rows = stmt
@@ -524,8 +524,8 @@ fn attach_counter_accounts(
         }
     }
     for c in candidates.iter_mut() {
-        if let Some(labels) = labels_by_tx.remove(&c.tx_guid) {
-            c.counter_accounts = labels;
+        if let Some(labels) = labels_by_tx.get(&c.tx_guid) {
+            c.counter_accounts = labels.clone();
         }
     }
     Ok(())
@@ -541,14 +541,14 @@ pub(crate) fn fetch_reconcile_info_inner(
     let starting_balance = sum_by_state(conn, account_guid, "y", &statement_date)?;
 
     let signed = utils::signed_amount_expr(VALUE_UNITS, "a.account_type");
-    let mut stmt = conn.prepare(&format!(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT s.guid, s.tx_guid, t.post_date, t.description, t.num, s.memo,
                 {signed} as amount, COALESCE(s.reconcile_state, 'n') as state
          FROM splits s
          JOIN transactions t ON t.guid = s.tx_guid
          JOIN accounts a ON a.guid = s.account_guid
          WHERE s.account_guid = ?1
-           AND (s.reconcile_state IS NULL OR s.reconcile_state IN ('n', 'c'))
+           AND COALESCE(s.reconcile_state, 'n') IN ('n', 'c')
            AND t.post_date < date(?2, '+1 day')
            AND {}
          ORDER BY t.post_date ASC, s.guid ASC",
@@ -625,10 +625,10 @@ fn cleared_split_guids(
     account_guid: &str,
     statement_date: &str,
 ) -> Result<Vec<String>, AppError> {
-    let mut stmt = conn.prepare(&format!(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT s.guid FROM splits s
          JOIN transactions t ON t.guid = s.tx_guid
-         WHERE s.account_guid = ?1 AND s.reconcile_state = 'c'
+         WHERE s.account_guid = ?1 AND COALESCE(s.reconcile_state, 'n') = 'c'
            AND t.post_date < date(?2, '+1 day')
            AND {}",
         utils::VISIBLE_TX_FILTER
@@ -644,7 +644,7 @@ fn finish_reconciliation_inner(
     input: FinishReconcileInput,
     statement_files: Vec<PreparedAttachment>,
 ) -> Result<FinishReconcileResult, AppError> {
-    if input.ending_balance.abs() > Units::new(MAX_ENDING_BALANCE * Units::SCALE) {
+    if input.ending_balance.raw().unsigned_abs() > (MAX_ENDING_BALANCE * Units::SCALE) as u64 {
         return Err(AppError::Validation(
             "That ending balance is huge. Keep it under 1,000,000,000".to_string(),
         ));
@@ -690,15 +690,14 @@ fn finish_reconciliation_inner(
                 statement_date
             ],
         )?;
+        let mut insert_batch_split = conn.prepare_cached(
+            "INSERT INTO reconcile_batch_splits (batch_guid, split_guid) VALUES (?1, ?2)",
+        )?;
+        let mut promote_split =
+            conn.prepare_cached("UPDATE splits SET reconcile_state = 'y' WHERE guid = ?1")?;
         for guid in &guids {
-            conn.execute(
-                "INSERT INTO reconcile_batch_splits (batch_guid, split_guid) VALUES (?1, ?2)",
-                params![batch_guid, guid],
-            )?;
-            conn.execute(
-                "UPDATE splits SET reconcile_state = 'y' WHERE guid = ?1",
-                params![guid],
-            )?;
+            insert_batch_split.execute(params![batch_guid, guid])?;
+            promote_split.execute(params![guid])?;
         }
         let statement_file_count = crate::statement_files::attach_to_new_batch(
             conn,
@@ -742,11 +741,10 @@ fn reopen_last_reconciliation_inner(
     }
     let reopened_count = guids.len() as i64;
     with_tx_err(conn, || -> Result<(), AppError> {
+        let mut demote_split =
+            conn.prepare_cached("UPDATE splits SET reconcile_state = 'c' WHERE guid = ?1")?;
         for guid in &guids {
-            conn.execute(
-                "UPDATE splits SET reconcile_state = 'c' WHERE guid = ?1",
-                params![guid],
-            )?;
+            demote_split.execute(params![guid])?;
         }
         conn.execute(
             "DELETE FROM reconcile_batches WHERE guid = ?1",
@@ -767,11 +765,14 @@ pub(crate) fn fetch_reconcile_summaries_inner(
     let signed = utils::signed_amount_expr(VALUE_UNITS, "a.account_type");
     let mut summaries: HashMap<String, ReconcileAccountSummary> = HashMap::new();
     {
-        let mut stmt = conn.prepare(&format!(
+        // Fold unbatched `'y'` last-reconciled day into the single split scan;
+        // persisted batches overwrite `last_reconciled_date` below.
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT s.account_guid,
                     SUM(CASE WHEN COALESCE(s.reconcile_state, 'n') = 'n' THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN s.reconcile_state = 'c' THEN 1 ELSE 0 END),
-                    COALESCE(SUM(CASE WHEN COALESCE(s.reconcile_state, 'n') = 'n' THEN {signed} END), 0)
+                    SUM(CASE WHEN COALESCE(s.reconcile_state, 'n') = 'c' THEN 1 ELSE 0 END),
+                    COALESCE(SUM(CASE WHEN COALESCE(s.reconcile_state, 'n') = 'n' THEN {signed} END), 0),
+                    MAX(CASE WHEN s.reconcile_state = 'y' THEN substr(t.post_date, 1, 10) END)
              FROM splits s
              JOIN transactions t ON t.guid = s.tx_guid
              JOIN accounts a ON a.guid = s.account_guid
@@ -789,10 +790,17 @@ pub(crate) fn fetch_reconcile_summaries_inner(
                 row.get::<_, i64>(1)?,
                 row.get::<_, i64>(2)?,
                 row.get::<_, Units>(3)?,
+                row.get::<_, Option<String>>(4)?,
             ))
         })?;
         for row in rows {
-            let (account_guid, unreconciled_count, cleared_count, uncleared_total) = row?;
+            let (
+                account_guid,
+                unreconciled_count,
+                cleared_count,
+                uncleared_total,
+                last_reconciled_date,
+            ) = row?;
             summaries.insert(
                 account_guid.clone(),
                 ReconcileAccountSummary {
@@ -800,7 +808,7 @@ pub(crate) fn fetch_reconcile_summaries_inner(
                     unreconciled_count,
                     cleared_count,
                     uncleared_total,
-                    last_reconciled_date: None,
+                    last_reconciled_date,
                 },
             );
         }
@@ -808,7 +816,7 @@ pub(crate) fn fetch_reconcile_summaries_inner(
     {
         // Latest persisted batch per account (its through date is already a
         // plain day, unlike possibly-timed transaction dates).
-        let mut stmt = conn.prepare(&format!(
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT b.account_guid, b.through_date
              FROM reconcile_batches b
              JOIN accounts a ON a.guid = b.account_guid
@@ -838,44 +846,6 @@ pub(crate) fn fetch_reconcile_summaries_inner(
                     last_reconciled_date: None,
                 })
                 .last_reconciled_date = Some(last);
-        }
-    }
-    {
-        // Accounts with `'y'` splits but no batch row were reconciled outside
-        // Spendo (e.g. an imported book). Truncate to the day:
-        // imported books carry `HH:MM:SS`.
-        let mut stmt = conn.prepare(&format!(
-            "SELECT s.account_guid, substr(MAX(t.post_date), 1, 10)
-             FROM splits s
-             JOIN transactions t ON t.guid = s.tx_guid
-             JOIN accounts a ON a.guid = s.account_guid
-             WHERE s.reconcile_state = 'y'
-               AND a.placeholder = 0
-               AND a.account_type IN ({}, {})
-               AND {}
-               AND NOT EXISTS (
-                   SELECT 1 FROM reconcile_batches b WHERE b.account_guid = s.account_guid
-               )
-             GROUP BY s.account_guid",
-            utils::cash_like_types_sql(),
-            utils::liability_types_sql(),
-            utils::VISIBLE_TX_FILTER
-        ))?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-        })?;
-        for row in rows {
-            let (account_guid, last) = row?;
-            summaries
-                .entry(account_guid.clone())
-                .or_insert(ReconcileAccountSummary {
-                    account_guid,
-                    unreconciled_count: 0,
-                    cleared_count: 0,
-                    uncleared_total: Units::ZERO,
-                    last_reconciled_date: None,
-                })
-                .last_reconciled_date = last;
         }
     }
     let mut out: Vec<ReconcileAccountSummary> = summaries.into_values().collect();
@@ -1453,5 +1423,61 @@ mod tests {
             .collect();
         expected.sort_unstable();
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn multi_split_same_account_candidates_all_receive_counter_accounts() {
+        let conn = setup();
+        conn.execute(
+            "INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('groceries', 'Groceries', 'EXPENSE', 'root', 0, 'c-eur')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO transactions (guid, post_date) VALUES ('t-multi', '2024-03-02')",
+            [],
+        )
+        .unwrap();
+        // Two splits in the reconciled account (`checking`) within the same tx.
+        conn.execute(
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units, reconcile_state)
+             VALUES ('s-m1', 't-multi', 'checking', -40000, -400000000, 'n'),
+                    ('s-m2', 't-multi', 'checking', -60000, -600000000, 'n'),
+                    ('s-m3', 't-multi', 'groceries', 100000, 1000000000, 'n')",
+            [],
+        )
+        .unwrap();
+
+        let info = fetch_reconcile_info_inner(&conn, "checking", "2024-03-31").unwrap();
+        let multi: Vec<&ReconcileCandidate> = info
+            .candidates
+            .iter()
+            .filter(|c| c.tx_guid == "t-multi")
+            .collect();
+        assert_eq!(multi.len(), 2);
+        for c in multi {
+            assert_eq!(c.counter_accounts, vec!["Groceries".to_string()]);
+        }
+    }
+
+    #[test]
+    fn finish_rejects_i64_min_ending_balance_without_overflow() {
+        let conn = setup();
+        seed(&conn);
+        let err = finish_reconciliation_inner(
+            &conn,
+            FinishReconcileInput {
+                account_guid: "checking".into(),
+                statement_date: "2024-02-15".into(),
+                ending_balance: Units::new(i64::MIN),
+                updates: vec![],
+                statement_paths: vec![],
+            },
+            vec![],
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), "validation");
+        assert!(err.to_string().contains("ending balance is huge"), "{err}");
     }
 }

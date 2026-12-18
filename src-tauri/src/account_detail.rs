@@ -133,13 +133,81 @@ pub(crate) struct TxQuery<'a> {
 
 /// Grouped per-transaction effects keyed by GUID: `(post_date, description,
 /// num, [(currency, signed effect)])`, in ascending (post_date, guid) order.
-type TxGroups = HashMap<String, (String, Option<String>, Option<String>, Vec<(String, Units)>)>;
+/// `None` currency means a bare account without a commodity (treated as report currency).
+type TxGroups = HashMap<
+    String,
+    (
+        String,
+        Option<String>,
+        Option<String>,
+        Vec<(Option<String>, Units)>,
+    ),
+>;
 
-/// Per-request currency context shared by the balance and summary passes so
-/// FX data is loaded exactly once per IPC call.
+/// Per-request currency context shared by the balance, summary, and ledger
+/// passes so FX data is loaded lazily and at most once per IPC call.
 struct FxCtx {
     report_currency: String,
-    fx_map: HashMap<String, f64>,
+    fx_map: Option<HashMap<String, f64>>,
+    fx_history: Option<fx::FxHistory>,
+}
+
+impl FxCtx {
+    fn load(conn: &Connection) -> Result<Self, AppError> {
+        Ok(Self {
+            report_currency: fx::report_currency_or_empty(conn)?,
+            fx_map: None,
+            fx_history: None,
+        })
+    }
+
+    fn convert_current(
+        &mut self,
+        conn: &Connection,
+        amount: Units,
+        commodity: Option<&str>,
+    ) -> Result<Units, AppError> {
+        if amount.is_zero() || self.report_currency.is_empty() {
+            return Ok(amount);
+        }
+        let Some(mn) = commodity else {
+            return Ok(amount);
+        };
+        if mn == self.report_currency {
+            return Ok(amount);
+        }
+        let fx_map = match self.fx_map {
+            Some(ref m) => m,
+            None => self.fx_map.insert(fx::get_fx_map(conn, None)?),
+        };
+        Ok(fx::convert_units(amount, mn, &self.report_currency, fx_map))
+    }
+
+    fn convert_effects_on_date(
+        &mut self,
+        conn: &Connection,
+        post_date: &str,
+        effects: &[(Option<String>, Units)],
+    ) -> Result<Units, AppError> {
+        let needs_fx = !self.report_currency.is_empty()
+            && effects.iter().any(|(mn, v)| {
+                !v.is_zero() && mn.as_deref().is_some_and(|m| m != self.report_currency)
+            });
+        if !needs_fx {
+            return Ok(effects.iter().map(|(_, v)| *v).sum());
+        }
+        let history = match self.fx_history {
+            Some(ref h) => h,
+            None => self.fx_history.insert(fx::FxHistory::load(conn)?),
+        };
+        let fx_at = history.map_for_date(post_date);
+        Ok(effects
+            .iter()
+            .map(|(mn, v)| {
+                fx::convert_units_optional(*v, mn.as_deref(), &self.report_currency, &fx_at)
+            })
+            .sum())
+    }
 }
 
 struct AccountHeader {
@@ -203,72 +271,74 @@ fn month_start() -> String {
     Local::now().date_naive().format("%Y-%m-01").to_string()
 }
 
-/// Transaction count and this month's in/out across the subtree. Effects are
+/// This month's in/out across the subtree. Restricted to `post_date >= month_start`
+/// so historical splits outside the current month are never scanned here;
+/// `total_transactions` comes from the ledger's `all_order.len()`. Effects are
 /// converted to the report currency and bucketed by the split account's
 /// category: EXPENSE is debit-normal, so spending (a positive signed effect)
 /// counts as money out there, while balance-sheet/income accounts keep the
 /// sign heuristic (inflow = in). Ignores the ledger's search and dates.
 fn compute_summary(
     conn: &Connection,
-    ctx: &FxCtx,
+    ctx: &mut FxCtx,
     sub_guids: &[String],
     month_start: &str,
-) -> Result<(i64, Units, Units), AppError> {
-    let in_list = sql::in_clause(sub_guids.len());
-    let sub_params = sql::string_param_refs(sub_guids);
+) -> Result<(Units, Units), AppError> {
+    // Accumulate across chunks in case a transaction touches subaccounts in
+    // different chunks of a >500-account subtree.
+    let mut grouped: HashMap<(String, Option<String>, String), Units> = HashMap::new();
+    let signed = utils::signed_amount_expr(VALUE_UNITS, "a.account_type");
 
-    let w = filter_clauses(None, None, None, sub_guids.len())?;
+    for chunk in sub_guids.chunks(sql::MAX_IN_PARAMS) {
+        let in_list = sql::in_clause(chunk.len());
+        let sub_params = sql::string_param_refs(chunk);
+        let w = filter_clauses(None, None, None, chunk.len())?;
+        let month_idx = chunk.len() + w.params.len() + 1;
 
-    let summary_sql = format!(
-        "SELECT t.guid, t.post_date >= ?{} AS this_month, c.mnemonic, a.account_type,
-                SUM({}) as effect
-         FROM transactions t
-         JOIN splits s ON s.tx_guid = t.guid
-         JOIN accounts a ON a.guid = s.account_guid
-         JOIN commodities c ON c.guid = a.commodity_guid
-         WHERE s.account_guid IN ({})
-         AND {}
-         GROUP BY t.guid, c.mnemonic, a.account_type",
-        sub_guids.len() + w.params.len() + 1,
-        utils::signed_amount_expr(VALUE_UNITS, "a.account_type"),
-        in_list,
-        w.joined()
-    );
+        let summary_sql = format!(
+            "SELECT t.guid, c.mnemonic, a.account_type,
+                    SUM({signed}) as effect
+             FROM transactions t
+             JOIN splits s ON s.tx_guid = t.guid
+             JOIN accounts a ON a.guid = s.account_guid
+             LEFT JOIN commodities c ON c.guid = a.commodity_guid
+             WHERE s.account_guid IN ({in_list})
+               AND t.post_date >= ?{month_idx}
+               AND {}
+             GROUP BY t.guid, c.mnemonic, a.account_type",
+            w.joined()
+        );
 
-    let mut summary_stmt = conn.prepare(&summary_sql)?;
-    let month_param: &dyn rusqlite::types::ToSql = &month_start;
-    let summary_params: Vec<&dyn rusqlite::types::ToSql> = sub_params
-        .iter()
-        .copied()
-        .chain(w.params.iter().map(|p| p.as_ref()))
-        .chain(std::iter::once(month_param))
-        .collect();
+        let mut summary_stmt = conn.prepare(&summary_sql)?;
+        let month_param: &dyn rusqlite::types::ToSql = &month_start;
+        let summary_params: Vec<&dyn rusqlite::types::ToSql> = sub_params
+            .iter()
+            .copied()
+            .chain(w.params.iter().map(|p| p.as_ref()))
+            .chain(std::iter::once(month_param))
+            .collect();
 
-    let summary_rows: Vec<(String, bool, String, String, Units)> = summary_stmt
-        .query_map(summary_params.as_slice(), |row| {
+        let rows = summary_stmt.query_map(summary_params.as_slice(), |row| {
             Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Units>(3)?,
             ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+        })?;
+        for row in rows {
+            let (tx_guid, mnemonic, account_type, effect) = row?;
+            *grouped
+                .entry((tx_guid, mnemonic, account_type))
+                .or_insert(Units::ZERO) += effect;
+        }
+    }
 
-    let mut total_txns: i64 = 0;
     let mut month_in = Units::ZERO;
     let mut month_out = Units::ZERO;
-    let mut seen: HashSet<String> = HashSet::new();
-    for (tx_guid, this_month, mnemonic, account_type, effect) in &summary_rows {
-        if seen.insert(tx_guid.clone()) {
-            total_txns += 1;
-        }
-        if !this_month {
-            continue;
-        }
-        let converted = fx::convert_units(*effect, mnemonic, &ctx.report_currency, &ctx.fx_map);
-        if utils::category_for_type(account_type) == "EXPENSE" {
+    for ((_tx_guid, mnemonic, account_type), effect) in grouped {
+        let converted = ctx.convert_current(conn, effect, mnemonic.as_deref())?;
+        if utils::category_for_type(&account_type) == "EXPENSE" {
             // Debit-normal: a spend increases the expense, a refund reverses it.
             if converted >= Units::ZERO {
                 month_out += converted;
@@ -282,14 +352,14 @@ fn compute_summary(
         }
     }
 
-    Ok((total_txns, month_in, month_out))
+    Ok((month_in, month_out))
 }
 
 /// Cleared balance and last reconciled date for a reconcilable leaf account,
 /// in the report currency like the tree balance; `(None, None)` otherwise.
 fn reconcile_status(
     conn: &Connection,
-    ctx: &FxCtx,
+    ctx: &mut FxCtx,
     header: &AccountHeader,
     descendants_count: i64,
 ) -> Result<(Option<Units>, Option<String>), AppError> {
@@ -300,10 +370,7 @@ fn reconcile_status(
         return Ok((None, None));
     }
     let cleared = reconcile::cleared_balance(conn, &header.guid)?;
-    let converted = match header.commodity.as_deref() {
-        Some(mnemonic) => fx::convert_units(cleared, mnemonic, &ctx.report_currency, &ctx.fx_map),
-        None => cleared,
-    };
+    let converted = ctx.convert_current(conn, cleared, header.commodity.as_deref())?;
     let last = reconcile::last_reconciled_date(conn, &header.guid)?;
     Ok((Some(converted), last))
 }
@@ -323,11 +390,15 @@ pub(crate) fn fetch_account_detail_inner(
     }
 
     let descendants_count = (sub_guids.len() as i64) - 1;
-    let (child_accounts, subtree, parent) = accounts::fetch_children_and_subtree(conn, guid)?;
-    let ctx = FxCtx {
-        report_currency: fx::report_currency_or_empty(conn)?,
-        fx_map: fx::get_fx_map(conn, None)?,
-    };
+    let mut ctx = FxCtx::load(conn)?;
+    let (child_accounts, subtree, parent) = accounts::fetch_children_and_subtree_scoped(
+        conn,
+        guid,
+        header.parent_guid.as_deref(),
+        &sub_guids,
+        &ctx.report_currency,
+        &mut ctx.fx_map,
+    )?;
 
     // Single source of truth: the KPI balance is the tree-consistent subtree
     // balance (same valuation as the Accounts list, pie and child table), so
@@ -335,18 +406,17 @@ pub(crate) fn fetch_account_detail_inner(
     // from the tree (e.g. ROOT, which the tree excludes).
     let balance = subtree.as_ref().map(|n| n.balance).unwrap_or(Units::ZERO);
 
-    let (total_transactions, month_in, month_out) =
-        compute_summary(conn, &ctx, &sub_guids, &month_start())?;
+    let (month_in, month_out) = compute_summary(conn, &mut ctx, &sub_guids, &month_start())?;
     let (cleared_balance, last_reconciled_date) =
-        reconcile_status(conn, &ctx, &header, descendants_count)?;
+        reconcile_status(conn, &mut ctx, &header, descendants_count)?;
+    let tx_page = load_tx_page(conn, &mut ctx, &sub_guids, &query)?;
     let summary = AccountSummary {
-        total_transactions,
+        total_transactions: tx_page.total_transactions,
         month_in,
         month_out,
         cleared_balance,
         last_reconciled_date,
     };
-    let tx_page = load_tx_page(conn, &ctx, &sub_guids, &query)?;
 
     Ok(AccountDetailResult {
         account: AccountDetailInfo {
@@ -379,6 +449,7 @@ pub(crate) fn fetch_account_detail_inner(
 struct TxPage {
     transactions: Vec<DetailTransaction>,
     total: i64,
+    total_transactions: i64,
     safe_page: i64,
     total_pages: i64,
     page_size: i64,
@@ -390,13 +461,13 @@ struct TxEffect {
     post_date: String,
     description: Option<String>,
     num: Option<String>,
-    currency: String,
+    currency: Option<String>,
     balance_effect: Units,
 }
 
 fn load_tx_page(
     conn: &Connection,
-    ctx: &FxCtx,
+    ctx: &mut FxCtx,
     sub_guids: &[String],
     query: &TxQuery<'_>,
 ) -> Result<TxPage, AppError> {
@@ -408,21 +479,26 @@ fn load_tx_page(
         ..
     } = *query;
 
-    let total = count_subtree_transactions(conn, sub_guids, query)?;
-    let (page_size, total_pages, safe_page, _) = utils::paginate(total, page, page_size);
+    // Validate date bounds and resolve filtered GUIDs up front so malformed
+    // dates fail fast and we never run a duplicate COUNT(*) query.
+    let matching = filtered_tx_guids(conn, sub_guids, query)?;
 
     // The running balance accumulates over every visible transaction, so a
     // search or date range shows each row's true balance, not a sum of the
     // matches; the filters only pick which rows are listed.
     let (tx_map, all_order) = group_tx_effects(fetch_tx_effects(conn, sub_guids)?);
+    let total_transactions = all_order.len() as i64;
     let balances = accumulate_running_balances(conn, ctx, &all_order, &tx_map)?;
-    let tx_order = match filtered_tx_guids(conn, sub_guids, query)? {
+    let tx_order: Vec<String> = match matching {
         Some(matching) => all_order
             .into_iter()
             .filter(|g| matching.contains(g))
             .collect(),
         None => all_order,
     };
+
+    let total = tx_order.len() as i64;
+    let (page_size, total_pages, safe_page, _) = utils::paginate(total, page, page_size);
 
     let page_guids = order_page_guids(
         &tx_order,
@@ -446,48 +522,11 @@ fn load_tx_page(
     Ok(TxPage {
         transactions,
         total,
+        total_transactions,
         safe_page,
         total_pages,
         page_size,
     })
-}
-
-/// Count for pagination: distinct transactions matching the ledger filters in
-/// the subtree.
-fn count_subtree_transactions(
-    conn: &Connection,
-    sub_guids: &[String],
-    query: &TxQuery<'_>,
-) -> Result<i64, AppError> {
-    let placeholders_str = sql::in_clause(sub_guids.len());
-    let sub_params = sql::string_param_refs(sub_guids);
-
-    let w = filter_clauses(
-        query.date_from,
-        query.date_to,
-        query.search,
-        sub_guids.len(),
-    )?;
-    let count_sql = format!(
-        "SELECT COUNT(DISTINCT t.guid) as cnt
-         FROM transactions t
-         JOIN splits s ON s.tx_guid = t.guid
-         WHERE s.account_guid IN ({})
-         AND {}",
-        placeholders_str,
-        w.joined()
-    );
-
-    let mut count_stmt = conn.prepare(&count_sql)?;
-    let count_params: Vec<&dyn rusqlite::types::ToSql> = sub_params
-        .iter()
-        .copied()
-        .chain(w.params.iter().map(|p| p.as_ref()))
-        .collect();
-
-    count_stmt
-        .query_row(count_params.as_slice(), |row| row.get(0))
-        .map_err(AppError::from)
 }
 
 /// GUIDs of the subtree transactions matching the ledger's search and date
@@ -500,87 +539,63 @@ fn filtered_tx_guids(
     if query.date_from.is_none() && query.date_to.is_none() && query.search.is_none() {
         return Ok(None);
     }
-    let sub_params = sql::string_param_refs(sub_guids);
-    let w = filter_clauses(
-        query.date_from,
-        query.date_to,
-        query.search,
-        sub_guids.len(),
-    )?;
-    let guids_sql = format!(
-        "SELECT DISTINCT t.guid
-         FROM transactions t
-         JOIN splits s ON s.tx_guid = t.guid
-         WHERE s.account_guid IN ({})
-         AND {}",
-        sql::in_clause(sub_guids.len()),
-        w.joined()
-    );
-    let mut stmt = conn.prepare(&guids_sql)?;
-    let params: Vec<&dyn rusqlite::types::ToSql> = sub_params
-        .iter()
-        .copied()
-        .chain(w.params.iter().map(|p| p.as_ref()))
-        .collect();
-    let guids = stmt
-        .query_map(params.as_slice(), |row| row.get(0))?
-        .collect::<Result<HashSet<String>, _>>()?;
+    let mut guids = HashSet::new();
+    for chunk in sub_guids.chunks(sql::MAX_IN_PARAMS) {
+        let sub_params = sql::string_param_refs(chunk);
+        let w = filter_clauses(query.date_from, query.date_to, query.search, chunk.len())?;
+        let guids_sql = format!(
+            "SELECT DISTINCT t.guid
+             FROM transactions t
+             JOIN splits s ON s.tx_guid = t.guid
+             WHERE s.account_guid IN ({})
+               AND {}",
+            sql::in_clause(chunk.len()),
+            w.joined()
+        );
+        let mut stmt = conn.prepare(&guids_sql)?;
+        let params: Vec<&dyn rusqlite::types::ToSql> = sub_params
+            .iter()
+            .copied()
+            .chain(w.params.iter().map(|p| p.as_ref()))
+            .collect();
+        let rows = stmt.query_map(params.as_slice(), |row| row.get::<_, String>(0))?;
+        for row in rows {
+            guids.insert(row?);
+        }
+    }
     Ok(Some(guids))
 }
 
 /// Per-currency effects of every visible subtree transaction, in
-/// (post_date, guid) order. The running balance is accumulated in report
-/// currency in Rust so multi-currency subtrees convert each currency at the
-/// transaction's own date. The recursive CTE re-derives the subtree starting
-/// at ?1, so filter params start at ?2.
+/// (post_date, guid) order. Uses pre-resolved `sub_guids` directly (no
+/// duplicate recursive CTE) and `LEFT JOIN commodities` so bare accounts
+/// (`commodity_guid IS NULL`) are included as report-currency amounts.
 fn fetch_tx_effects(conn: &Connection, sub_guids: &[String]) -> Result<Vec<TxEffect>, AppError> {
-    let w = filter_clauses(None, None, None, 1)?;
+    let signed = utils::signed_amount_expr(VALUE_UNITS, "a.account_type");
+    let single_chunk = sub_guids.len() <= sql::MAX_IN_PARAMS;
+    let mut effects: Vec<TxEffect> = Vec::new();
+    // Used only when `sub_guids` spans multiple chunks (>500 accounts) so a
+    // transaction touching two chunks merges cleanly before sorting.
+    let mut merged: HashMap<(String, Option<String>), TxEffect> = HashMap::new();
 
-    let grouped_balance = utils::signed_amount_expr("t.raw_amount", "t.account_type");
-
-    let tx_sql = format!(
-        "WITH RECURSIVE sub AS (
-            SELECT guid FROM accounts WHERE guid = ?1
-            UNION
-            SELECT a.guid FROM accounts a JOIN sub ON a.parent_guid = sub.guid
-        ),
-        tx_splits AS (
-            SELECT t.guid, t.post_date, t.description, t.num,
-                {} as raw_amount,
-                a.account_type,
-                c.mnemonic as currency
-            FROM transactions t
-            JOIN splits s ON s.tx_guid = t.guid
-            JOIN accounts a ON a.guid = s.account_guid
-            JOIN commodities c ON c.guid = a.commodity_guid
-            WHERE s.account_guid IN (SELECT guid FROM sub)
-            AND {}
-        ),
-        tx_grouped AS (
-            SELECT t.guid, t.post_date, t.description, t.num, t.currency,
-                SUM({}) as balance_effect
-            FROM tx_splits t
-            GROUP BY t.guid, t.post_date, t.description, t.num, t.currency
-        )
-        SELECT guid, post_date, description, num, currency, balance_effect
-        FROM tx_grouped
-        ORDER BY post_date ASC, guid ASC",
-        VALUE_UNITS,
-        w.joined(),
-        grouped_balance
-    );
-
-    let mut tx_stmt = conn.prepare(&tx_sql)?;
-
-    let mut all_tx_params: Vec<Box<dyn rusqlite::types::ToSql>> =
-        vec![Box::new(sub_guids.first().cloned().unwrap_or_default())];
-    all_tx_params.extend(w.params);
-
-    let tx_refs: Vec<&dyn rusqlite::types::ToSql> =
-        all_tx_params.iter().map(|p| p.as_ref()).collect();
-
-    let tx_effects: Vec<TxEffect> = tx_stmt
-        .query_map(tx_refs.as_slice(), |row| {
+    for chunk in sub_guids.chunks(sql::MAX_IN_PARAMS) {
+        let tx_sql = format!(
+            "SELECT t.guid, t.post_date, t.description, t.num, c.mnemonic,
+                    SUM({signed}) as balance_effect
+             FROM transactions t
+             JOIN splits s ON s.tx_guid = t.guid
+             JOIN accounts a ON a.guid = s.account_guid
+             LEFT JOIN commodities c ON c.guid = a.commodity_guid
+             WHERE s.account_guid IN ({})
+               AND {}
+             GROUP BY t.guid, t.post_date, t.description, t.num, c.mnemonic
+             ORDER BY t.post_date ASC, t.guid ASC",
+            sql::in_clause(chunk.len()),
+            utils::VISIBLE_TX_FILTER,
+        );
+        let mut tx_stmt = conn.prepare(&tx_sql)?;
+        let tx_refs = sql::string_param_refs(chunk);
+        let rows = tx_stmt.query_map(tx_refs.as_slice(), |row| {
             Ok(TxEffect {
                 guid: row.get(0)?,
                 post_date: row.get(1)?,
@@ -589,10 +604,32 @@ fn fetch_tx_effects(conn: &Connection, sub_guids: &[String]) -> Result<Vec<TxEff
                 currency: row.get(4)?,
                 balance_effect: row.get(5)?,
             })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+        })?;
+        for row in rows {
+            let eff = row?;
+            if single_chunk {
+                effects.push(eff);
+            } else {
+                let key = (eff.guid.clone(), eff.currency.clone());
+                match merged.get_mut(&key) {
+                    Some(existing) => existing.balance_effect += eff.balance_effect,
+                    None => {
+                        merged.insert(key, eff);
+                    }
+                }
+            }
+        }
+    }
 
-    Ok(tx_effects)
+    if !single_chunk {
+        effects = merged.into_values().collect();
+        effects.sort_by(|a, b| {
+            a.post_date
+                .cmp(&b.post_date)
+                .then_with(|| a.guid.cmp(&b.guid))
+        });
+    }
+    Ok(effects)
 }
 
 /// Group per transaction, preserving (post_date, guid) order.
@@ -628,21 +665,16 @@ struct RunningBalances {
 /// Running balance in report currency: convert each currency at the transaction date.
 fn accumulate_running_balances(
     conn: &Connection,
-    ctx: &FxCtx,
+    ctx: &mut FxCtx,
     tx_order: &[String],
     tx_map: &TxGroups,
 ) -> Result<RunningBalances, AppError> {
-    let fx_history = fx::FxHistory::load(conn)?;
     let mut running = Units::ZERO;
-    let mut running_by_guid: HashMap<String, Units> = HashMap::new();
-    let mut amount_by_guid: HashMap<String, Units> = HashMap::new();
+    let mut running_by_guid: HashMap<String, Units> = HashMap::with_capacity(tx_order.len());
+    let mut amount_by_guid: HashMap<String, Units> = HashMap::with_capacity(tx_order.len());
     for guid in tx_order {
         let (post_date, _, _, effects) = &tx_map[guid];
-        let fx_at = fx_history.map_for_date(post_date);
-        let amount: Units = effects
-            .iter()
-            .map(|(mn, v)| fx::convert_units(*v, mn, &ctx.report_currency, &fx_at))
-            .sum();
+        let amount = ctx.convert_effects_on_date(conn, post_date, effects)?;
         running += amount;
         running_by_guid.insert(guid.clone(), running);
         amount_by_guid.insert(guid.clone(), amount);
@@ -751,21 +783,21 @@ fn enrich_page_transactions(
     Ok(transactions)
 }
 
-/// Notes for the page's transactions (kept out of the main CTE to avoid
+/// Notes for the page's transactions (kept out of the main query to avoid
 /// widening the grouping query).
 fn load_page_notes(
     conn: &Connection,
     page_guids: &[String],
 ) -> Result<HashMap<String, Option<String>>, AppError> {
     let mut notes_map: HashMap<String, Option<String>> = HashMap::new();
-    if !page_guids.is_empty() {
+    for chunk in page_guids.chunks(sql::MAX_IN_PARAMS) {
         let notes_sql = format!(
             "SELECT guid, notes FROM transactions WHERE guid IN ({})",
-            sql::in_clause(page_guids.len())
+            sql::in_clause(chunk.len())
         );
         let mut notes_stmt = conn.prepare(&notes_sql)?;
         let rows: Vec<(String, Option<String>)> = notes_stmt
-            .query_map(sql::string_param_refs(page_guids).as_slice(), |row| {
+            .query_map(sql::string_param_refs(chunk).as_slice(), |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -792,7 +824,7 @@ fn load_page_splits(
              FROM splits s
              JOIN accounts a ON a.guid = s.account_guid
              WHERE s.tx_guid IN ({})
-             ORDER BY s.tx_guid, ABS(s.value_units) DESC",
+             ORDER BY s.tx_guid, ABS(s.value_units) DESC, s.guid ASC",
             VALUE_UNITS,
             sql::in_clause(chunk.len()),
         );
@@ -860,9 +892,10 @@ fn split_counter_and_reconcile_state(
 
 #[tauri::command]
 #[specta::specta]
-// The flat argument list IS the IPC contract — the frontend invokes with
-// individual camelCase keys, so it can't be grouped without changing the wire format.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "flat argument list is the IPC contract (individual camelCase keys)"
+)]
 pub async fn fetch_account_detail(
     state: State<'_, AppState>,
     guid: String,
@@ -900,52 +933,69 @@ pub struct AccountBalancePoint {
     pub balance: f64,
 }
 
-/// Per-(day, currency) signed split-value deltas for the account subtree.
-/// Amounts carry display signs (credit-normal accounts negated) via
-/// `signed_amount_expr`, so running sums can be aggregated as-is.
-/// Half-open dates (`>= start AND < date(end, '+1 day')`): `post_date` carries
-/// `HH:MM:SS`, so `<= YYYY-MM-DD` would drop end-day timed rows.
-/// Returns `(post_date, commodity_guid, mnemonic, summed delta)`. The GUID
-/// keys price lookups (mnemonics can repeat across namespaces); the mnemonic
-/// is for FX/display.
-fn subtree_deltas_by_day(
+/// Per-(day, kind, commodity) signed split deltas for the account subtree in a
+/// single `CASE WHEN` pass. Investment accounts with a commodity aggregate
+/// share quantities; everything else (including bare accounts with
+/// `commodity_guid IS NULL`) aggregates cash value deltas.
+type TrendDeltaMaps = (
+    HashMap<String, Vec<(Option<String>, f64)>>,
+    HashMap<String, Vec<(String, f64)>>,
+);
+
+fn subtree_trend_deltas(
     conn: &Connection,
     sub_guids: &[String],
-    amount_expr: &str,
-    type_filter: &str,
-    start_date: &str,
-    end_date: &str,
-) -> Result<Vec<(String, String, String, f64)>, AppError> {
-    let n = sub_guids.len();
-    let sql = format!(
-        "SELECT substr(t.post_date, 1, 10) as day, c.guid, c.mnemonic, COALESCE(SUM({}), 0)
-         FROM splits s
-         JOIN accounts a ON a.guid = s.account_guid
-         JOIN commodities c ON c.guid = a.commodity_guid
-         JOIN transactions t ON t.guid = s.tx_guid
-         WHERE s.account_guid IN ({}) {}
-           AND t.post_date >= ?{}
-           AND t.post_date < min(date(?{}, '+1 day'), {})
-         GROUP BY day, c.guid, c.mnemonic
-         ORDER BY day ASC",
-        amount_expr,
-        sql::in_clause(n),
-        type_filter,
-        n + 1,
-        n + 2,
-        utils::VISIBLE_NOW_EXPR
-    );
-    let mut params = sql::string_param_refs(sub_guids);
-    params.push(&start_date);
-    params.push(&end_date);
+) -> Result<TrendDeltaMaps, AppError> {
+    let inv_types = utils::investment_types_sql();
+    let signed_cash = utils::signed_amount_expr(utils::RAW_AMOUNT, "a.account_type");
+    let signed_shares = utils::signed_amount_expr(utils::QUANTITY_AMOUNT, "a.account_type");
 
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt
-        .query_map(params.as_slice(), |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
+    let mut cash_by_day: HashMap<String, Vec<(Option<String>, f64)>> = HashMap::new();
+    let mut shares_by_day: HashMap<String, Vec<(String, f64)>> = HashMap::new();
+
+    for chunk in sub_guids.chunks(sql::MAX_IN_PARAMS) {
+        let query = format!(
+            "SELECT substr(t.post_date, 1, 10) AS day,
+                    CASE WHEN a.account_type IN ({inv_types}) AND c.guid IS NOT NULL THEN 1 ELSE 0 END AS is_inv,
+                    c.guid,
+                    c.mnemonic,
+                    COALESCE(SUM(CASE WHEN a.account_type IN ({inv_types}) AND c.guid IS NOT NULL
+                                      THEN {signed_shares}
+                                      ELSE {signed_cash} END), 0) AS delta
+             FROM splits s
+             JOIN accounts a ON a.guid = s.account_guid
+             LEFT JOIN commodities c ON c.guid = a.commodity_guid
+             JOIN transactions t ON t.guid = s.tx_guid
+             WHERE s.account_guid IN ({in_list})
+               AND {vis}
+             GROUP BY day, is_inv, c.guid, c.mnemonic
+             ORDER BY day ASC",
+            in_list = sql::in_clause(chunk.len()),
+            vis = utils::VISIBLE_TX_FILTER,
+        );
+        let mut stmt = conn.prepare(&query)?;
+        let params = sql::string_param_refs(chunk);
+        let rows = stmt.query_map(params.as_slice(), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)? != 0,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, f64>(4)?,
+            ))
+        })?;
+        for row in rows {
+            let (day, is_inv, comm_guid, mnemonic, delta) = row?;
+            if is_inv {
+                if let Some(guid) = comm_guid {
+                    shares_by_day.entry(day).or_default().push((guid, delta));
+                }
+            } else {
+                cash_by_day.entry(day).or_default().push((mnemonic, delta));
+            }
+        }
+    }
+    Ok((cash_by_day, shares_by_day))
 }
 
 /// End-of-day balance history for an account and its sub-accounts. Mirrors
@@ -961,44 +1011,7 @@ pub(crate) fn fetch_account_balance_trend_inner(
         return Err(AppError::NotFound(format!("Account not found: {}", guid)));
     }
 
-    // Full history through today: the chart always shows all data, with the
-    // as-of cutoff (if any) drawn as a marker line by the frontend.
-    let end_date = Local::now().format("%Y-%m-%d").to_string();
-    let start_date = "0000-01-01";
-    let signed_cash = utils::signed_amount_expr(utils::RAW_AMOUNT, "a.account_type");
-    let cash_filter = format!(
-        "AND a.account_type NOT IN ({})",
-        utils::investment_types_sql()
-    );
-    let signed_shares = utils::signed_amount_expr(utils::QUANTITY_AMOUNT, "a.account_type");
-    let shares_filter = format!("AND a.account_type IN ({})", utils::investment_types_sql());
-
-    let report_currency = fx::report_currency_or_empty(conn)?;
-    let fx_history = fx::FxHistory::load(conn)?;
-    let unified_prices = get_cached_prices_map(conn)?;
-
-    let mut cash_by_day: HashMap<String, Vec<(String, f64)>> = HashMap::new();
-    for (day, _guid, mnemonic, delta) in subtree_deltas_by_day(
-        conn,
-        &sub_guids,
-        &signed_cash,
-        &cash_filter,
-        start_date,
-        &end_date,
-    )? {
-        cash_by_day.entry(day).or_default().push((mnemonic, delta));
-    }
-    let mut shares_by_day: HashMap<String, Vec<(String, f64)>> = HashMap::new();
-    for (day, guid, _mnemonic, delta) in subtree_deltas_by_day(
-        conn,
-        &sub_guids,
-        &signed_shares,
-        &shares_filter,
-        start_date,
-        &end_date,
-    )? {
-        shares_by_day.entry(day).or_default().push((guid, delta));
-    }
+    let (cash_by_day, shares_by_day) = subtree_trend_deltas(conn, &sub_guids)?;
 
     let days: BTreeSet<String> = cash_by_day
         .keys()
@@ -1007,13 +1020,22 @@ pub(crate) fn fetch_account_balance_trend_inner(
         .collect();
 
     if days.is_empty() {
+        let end_date = Local::now().format("%Y-%m-%d").to_string();
         return Ok(vec![AccountBalancePoint {
             date: end_date,
             balance: 0.0,
         }]);
     }
 
-    let mut cash_running: HashMap<String, f64> = HashMap::new();
+    let report_currency = fx::report_currency_or_empty(conn)?;
+    let unified_prices = if shares_by_day.is_empty() {
+        HashMap::new()
+    } else {
+        get_cached_prices_map(conn)?
+    };
+    let mut fx_history: Option<fx::FxHistory> = None;
+
+    let mut cash_running: HashMap<Option<String>, f64> = HashMap::new();
     let mut shares_running: HashMap<String, f64> = HashMap::new();
     let mut trend: Vec<AccountBalancePoint> = Vec::with_capacity(days.len());
 
@@ -1024,15 +1046,30 @@ pub(crate) fn fetch_account_balance_trend_inner(
             }
         }
         if let Some(deltas) = shares_by_day.get(&day) {
-            for (mn, d) in deltas {
-                *shares_running.entry(mn.clone()).or_insert(0.0) += d;
+            for (guid, d) in deltas {
+                *shares_running.entry(guid.clone()).or_insert(0.0) += d;
             }
         }
-        let fx_map = fx_history.map_for_date(&day);
-        let cash_total: f64 = cash_running
-            .iter()
-            .map(|(mn, v)| fx::convert(*v, mn, &report_currency, &fx_map))
-            .sum();
+        let needs_fx = !report_currency.is_empty()
+            && cash_running
+                .iter()
+                .any(|(mn, v)| *v != 0.0 && mn.as_deref().is_some_and(|m| m != report_currency));
+        let cash_total: f64 = if needs_fx {
+            let hist = match fx_history {
+                Some(ref h) => h,
+                None => fx_history.insert(fx::FxHistory::load(conn)?),
+            };
+            let fx_map = hist.map_for_date(&day);
+            cash_running
+                .iter()
+                .map(|(mn, v)| match mn.as_deref() {
+                    Some(m) => fx::convert(*v, m, &report_currency, &fx_map),
+                    None => *v,
+                })
+                .sum()
+        } else {
+            cash_running.values().sum()
+        };
         let shares_total: f64 = shares_running
             .iter()
             .map(|(guid, q)| unified_prices.get(guid).unwrap_or(&0.0) * q)
@@ -1147,14 +1184,14 @@ mod tests {
         // Expense accounts can't be reconciled.
         assert_eq!(result.summary.cleared_balance, None);
 
-        let ctx = FxCtx {
+        let mut ctx = FxCtx {
             report_currency: "EUR".into(),
-            fx_map: HashMap::new(),
+            fx_map: None,
+            fx_history: None,
         };
         let subtree = accounts::get_subaccount_guids(&conn, "groceries").unwrap();
-        let (count, month_in, month_out) =
-            compute_summary(&conn, &ctx, &subtree, "2024-03-01").unwrap();
-        assert_eq!(count, 2);
+        let (month_in, month_out) =
+            compute_summary(&conn, &mut ctx, &subtree, "2024-03-01").unwrap();
         assert_eq!(month_out, Units::from_f64(42.10));
         assert_eq!(month_in, Units::from_f64(5.0));
     }
@@ -1174,15 +1211,15 @@ mod tests {
     #[test]
     fn month_figures_start_on_the_first_of_the_month() {
         let conn = setup();
-        let ctx = FxCtx {
+        let mut ctx = FxCtx {
             report_currency: "EUR".into(),
-            fx_map: HashMap::new(),
+            fx_map: None,
+            fx_history: None,
         };
         let subtree = accounts::get_subaccount_guids(&conn, "checking").unwrap();
         // t1 (+100, 2024-01-10) is before February; t2 (-30, 2024-02-05) is in it.
-        let (count, month_in, month_out) =
-            compute_summary(&conn, &ctx, &subtree, "2024-02-01").unwrap();
-        assert_eq!(count, 2);
+        let (month_in, month_out) =
+            compute_summary(&conn, &mut ctx, &subtree, "2024-02-01").unwrap();
         assert_eq!(month_in, Units::ZERO);
         assert_eq!(month_out, Units::from_f64(30.0));
     }
@@ -1370,14 +1407,15 @@ mod tests {
     #[test]
     fn tx_page_amounts_match_running_balance_deltas() {
         let conn = setup();
-        let ctx = FxCtx {
+        let mut ctx = FxCtx {
             report_currency: "EUR".into(),
-            fx_map: HashMap::new(),
+            fx_map: None,
+            fx_history: None,
         };
 
         let page = load_tx_page(
             &conn,
-            &ctx,
+            &mut ctx,
             &accounts::get_subaccount_guids(&conn, "assets").unwrap(),
             &TxQuery {
                 page: 1,
@@ -1402,7 +1440,7 @@ mod tests {
         // Credit-normal card spend shows as a negative amount under root.
         let page = load_tx_page(
             &conn,
-            &ctx,
+            &mut ctx,
             &accounts::get_subaccount_guids(&conn, "root").unwrap(),
             &TxQuery {
                 page: 1,
@@ -1452,14 +1490,15 @@ mod tests {
     #[test]
     fn tx_page_sorts_by_amount() {
         let conn = setup();
-        let ctx = FxCtx {
+        let mut ctx = FxCtx {
             report_currency: "EUR".into(),
-            fx_map: HashMap::new(),
+            fx_map: None,
+            fx_history: None,
         };
 
         let page = load_tx_page(
             &conn,
-            &ctx,
+            &mut ctx,
             &accounts::get_subaccount_guids(&conn, "assets").unwrap(),
             &TxQuery {
                 page: 1,
@@ -1483,7 +1522,7 @@ mod tests {
 
         let page = load_tx_page(
             &conn,
-            &ctx,
+            &mut ctx,
             &accounts::get_subaccount_guids(&conn, "assets").unwrap(),
             &TxQuery {
                 page: 1,
@@ -1602,6 +1641,42 @@ mod tests {
         assert!(
             (result.account.balance.to_f64() - 1000.0).abs() > 0.01,
             "must not be the old market-minus-cost total"
+        );
+    }
+
+    /// Bare imported accounts (`commodity_guid IS NULL`) must appear in the
+    /// ledger, summary, and balance trend (matching `accounts.rs` LEFT JOIN).
+    #[test]
+    fn bare_account_without_commodity_appears_in_detail_summary_and_trend() {
+        let conn = setup();
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        conn.execute(
+            "INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('bare', 'Bare Cash', 'BANK', 'root', 0, NULL)",
+            [],
+        )
+        .unwrap();
+        add_split(&conn, "t-bare", &today, "bare", 25_000);
+
+        let detail = fetch_account_detail_inner(&conn, "bare", detail_query()).unwrap();
+        assert_eq!(detail.account.balance, Units::from_f64(250.0));
+        assert_eq!(detail.total, 1);
+        assert_eq!(detail.summary.total_transactions, 1);
+        assert_eq!(detail.summary.month_in, Units::from_f64(250.0));
+        assert_eq!(detail.transactions.len(), 1);
+        assert_eq!(detail.transactions[0].amount, Units::from_f64(250.0));
+        assert_eq!(
+            detail.transactions[0].running_balance,
+            Units::from_f64(250.0)
+        );
+
+        let trend = fetch_account_balance_trend_inner(&conn, "bare").unwrap();
+        assert_eq!(
+            trend,
+            vec![AccountBalancePoint {
+                date: today,
+                balance: 250.0
+            }]
         );
     }
 }
