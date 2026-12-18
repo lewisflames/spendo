@@ -154,7 +154,7 @@ fn sanitize_file_name(name: &str) -> String {
 /// removed: subfolders are never entered and a symlink loses only the link,
 /// so nothing outside the folder is touched. Returns how many were deleted;
 /// a missing folder is nothing to clean, and a file that can't be removed
-/// (a viewer holding it open on Windows) waits for the next cleanup.
+/// waits for the next cleanup.
 pub(crate) fn clear_previews(dir: &Path, grace: Duration, now: SystemTime) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
