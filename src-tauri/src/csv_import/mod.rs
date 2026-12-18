@@ -196,18 +196,89 @@ struct ParsedFile {
     rows: Vec<ParsedRow>,
 }
 
+/// Decoded CSV records plus file-level options and decimal convention,
+/// computed off-lock in `run_io` before acquiring `db.conn`.
+struct PreparedCsv {
+    records: Vec<Vec<String>>,
+    has_header: bool,
+    delimiter: String,
+    use_pair: bool,
+    dot_is_thousands: bool,
+    signature: Option<String>,
+    name: String,
+}
+
+impl PreparedCsv {
+    fn data(&self) -> &[Vec<String>] {
+        if self.has_header {
+            self.records.get(1..).unwrap_or(&[])
+        } else {
+            &self.records
+        }
+    }
+}
+
+fn prepare_csv_file(
+    bytes: &[u8],
+    expected_sha256: &str,
+    encoding: Option<&str>,
+    delimiter: Option<&str>,
+    has_header: Option<bool>,
+    mapping: &CsvMapping,
+) -> Result<PreparedCsv, AppError> {
+    ensure_unchanged_file(bytes, expected_sha256)?;
+    let (text, _) = decode_bytes(bytes, encoding);
+    let (delim_byte, delimiter) = parse_delimiter(delimiter, &text)?;
+    let records = parse_records(&text, delim_byte)?;
+    let column_count = records.iter().map(|r| r.len()).max().unwrap_or(0);
+    if column_count == 0 {
+        return Err(AppError::Validation(
+            "That CSV has no columns. Check the delimiter and try again".to_string(),
+        ));
+    }
+    let use_pair = validate_mapping(mapping, column_count)?;
+    let has_header = has_header.unwrap_or_else(|| {
+        records
+            .first()
+            .map(|r| looks_like_header(r))
+            .unwrap_or(false)
+    });
+    let data: &[Vec<String>] = if has_header {
+        records.get(1..).unwrap_or(&[])
+    } else {
+        &records
+    };
+    let dot_is_thousands = detect_dot_thousands(data, use_pair, mapping);
+    let headers: &[String] = if has_header {
+        records.first().map(Vec::as_slice).unwrap_or(&[])
+    } else {
+        &[]
+    };
+    let signature = preset_signature(headers, has_header);
+    let name = preset_name(headers);
+    Ok(PreparedCsv {
+        records,
+        has_header,
+        delimiter,
+        use_pair,
+        dot_is_thousands,
+        signature,
+        name,
+    })
+}
+
 impl ParsedRow {
     /// Error row for a failure before the amount parsed.
     fn invalid(
         key: i64,
-        cells: &[String],
+        raw: Vec<String>,
         post_date: Option<String>,
         description: &str,
         error: String,
     ) -> Self {
         Self {
             key,
-            raw: cells.to_vec(),
+            raw,
             post_date,
             description: Some(description.to_string()),
             amount: None,
@@ -302,31 +373,25 @@ fn parse_amount_cell(
 
 fn parse_file_rows(
     conn: &Connection,
-    records: &[Vec<String>],
-    has_header: bool,
+    prepared: &PreparedCsv,
     mapping: &CsvMapping,
     target_guid: &str,
     offset_guid: &str,
     date_preference: &str,
+    keep_raw: bool,
 ) -> Result<ParsedFile, AppError> {
-    let column_count = records.iter().map(|r| r.len()).max().unwrap_or(0);
-    if column_count == 0 {
-        return Err(AppError::Validation(
-            "That CSV has no columns. Check the delimiter and try again".to_string(),
-        ));
-    }
-    let use_pair = validate_mapping(mapping, column_count)?;
     validate_accounts(conn, target_guid, offset_guid)?;
 
-    let data: &[Vec<String>] = if has_header {
-        records.get(1..).unwrap_or(&[])
-    } else {
-        records
+    let data = prepared.data();
+    let use_pair = prepared.use_pair;
+    let dot_is_thousands = prepared.dot_is_thousands;
+    let raw_for = |cells: &[String]| {
+        if keep_raw {
+            cells.to_vec()
+        } else {
+            Vec::new()
+        }
     };
-
-    // File-wide decimal convention, computed once: a lone dot is a thousands
-    // separator only when the file demonstrably uses comma decimals.
-    let dot_is_thousands = detect_dot_thousands(data, use_pair, mapping);
     // Import rules, loaded once: the first match picks the category per row,
     // the mapping step's offset account stays the fallback.
     let rules = import_rules::RuleMatcher::load(conn)?;
@@ -356,7 +421,7 @@ fn parse_file_rows(
             Err(e) => {
                 rows.push(ParsedRow::invalid(
                     key,
-                    cells,
+                    raw_for(cells),
                     None,
                     &description,
                     e.to_string(),
@@ -370,7 +435,7 @@ fn parse_file_rows(
             Err(e) => {
                 rows.push(ParsedRow::invalid(
                     key,
-                    cells,
+                    raw_for(cells),
                     Some(post_date.clone()),
                     &description,
                     e.to_string(),
@@ -433,7 +498,7 @@ fn parse_file_rows(
             rows.push(
                 ParsedRow::invalid(
                     key,
-                    cells,
+                    raw_for(cells),
                     Some(post_date.clone()),
                     &description,
                     e.to_string(),
@@ -444,7 +509,7 @@ fn parse_file_rows(
         }
         rows.push(ParsedRow {
             key,
-            raw: cells.clone(),
+            raw: raw_for(cells),
             post_date: Some(post_date),
             description: Some(description),
             amount: Some(amount),
@@ -587,30 +652,20 @@ fn csv_detect_inner(path: &str) -> Result<CsvDetectResult, AppError> {
     })
 }
 
-fn preview_inner(
+fn preview_prepared(
     conn: &Connection,
     input: CsvPreviewInput,
-    bytes: &[u8],
+    prepared: &PreparedCsv,
 ) -> Result<CsvPreviewResult, AppError> {
-    ensure_unchanged_file(bytes, &input.file_sha256)?;
-    let (text, _) = decode_bytes(bytes, input.encoding.as_deref());
-    let (delim_byte, _) = parse_delimiter(input.delimiter.as_deref(), &text)?;
-    let records = parse_records(&text, delim_byte)?;
-    let has_header = input.has_header.unwrap_or_else(|| {
-        records
-            .first()
-            .map(|r| looks_like_header(r))
-            .unwrap_or(false)
-    });
     let date_preference = input.date_preference.as_deref().unwrap_or("dmy");
     let parsed = parse_file_rows(
         conn,
-        &records,
-        has_header,
+        prepared,
         &input.mapping,
         &input.target_account_guid,
         &input.offset_account_guid,
         date_preference,
+        true,
     )?;
 
     let dup_flags = duplicate_flags_for_rows(conn, &input.target_account_guid, &parsed.rows)?;
@@ -675,40 +730,81 @@ fn preview_inner(
     })
 }
 
+#[cfg(test)]
+fn preview_inner(
+    conn: &Connection,
+    input: CsvPreviewInput,
+    bytes: &[u8],
+) -> Result<CsvPreviewResult, AppError> {
+    let prepared = prepare_csv_file(
+        bytes,
+        &input.file_sha256,
+        input.encoding.as_deref(),
+        input.delimiter.as_deref(),
+        input.has_header,
+        &input.mapping,
+    )?;
+    preview_prepared(conn, input, &prepared)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn csv_preview(
     state: State<'_, AppState>,
     input: CsvPreviewInput,
 ) -> Result<CsvPreviewResult, AppError> {
-    // Read the file off the runtime and before the DB lock.
-    let path = input.path.clone();
-    let bytes = run_io(move || read_file_bytes(&path)).await?;
+    // Read, verify hash, decode, parse and detect conventions off the runtime
+    // and before acquiring the DB lock.
+    let (input, prepared) = run_io(move || {
+        let bytes = read_file_bytes(&input.path)?;
+        let prepared = prepare_csv_file(
+            &bytes,
+            &input.file_sha256,
+            input.encoding.as_deref(),
+            input.delimiter.as_deref(),
+            input.has_header,
+            &input.mapping,
+        )?;
+        Ok::<_, AppError>((input, prepared))
+    })
+    .await?;
     run_blocking(state.db.clone(), move |conn| {
-        preview_inner(conn, input, &bytes)
+        preview_prepared(conn, input, &prepared)
     })
     .await
 }
 
-fn commit_inner(
+fn commit_prepared(
     conn: &Connection,
     input: CsvCommitInput,
-    bytes: &[u8],
+    prepared: &PreparedCsv,
+    backup_dir: Option<&std::path::Path>,
 ) -> Result<CsvCommitResult, AppError> {
-    ensure_unchanged_file(bytes, &input.file_sha256)?;
-    let CommitParse {
-        parsed,
-        signature,
-        name,
-        delimiter,
-        has_header,
-    } = parse_commit_rows(conn, &input, bytes)?;
+    let date_preference = input.date_preference.as_deref().unwrap_or("dmy");
+    let parsed = parse_file_rows(
+        conn,
+        prepared,
+        &input.mapping,
+        &input.target_account_guid,
+        &input.offset_account_guid,
+        date_preference,
+        false,
+    )?;
     let selection = select_rows_to_insert(
         conn,
         &input.target_account_guid,
         &parsed.rows,
-        input.selected_keys.clone(),
+        input.selected_keys,
     )?;
+    // Take the safety snapshot only after file hash, mapping, accounts and
+    // non-empty staged rows have all been validated.
+    if let Some(app_data_dir) = backup_dir {
+        crate::backups::before_change(
+            conn,
+            app_data_dir,
+            crate::backups::BackupReason::BeforeImport,
+        )?;
+    }
     let label = insert_staged_rows(
         conn,
         &input.path,
@@ -718,25 +814,25 @@ fn commit_inner(
     // Remember the mapping only after the rows landed, so a failed commit never
     // leaves a preset pointing at a mapping that was never applied.
     if input.remember_mapping {
-        if let Some(signature) = signature {
+        if let Some(signature) = prepared.signature.clone() {
             save_preset(
                 conn,
                 &CsvPreset {
                     signature,
-                    name,
+                    name: prepared.name.clone(),
                     encoding: input.encoding.clone(),
-                    delimiter,
-                    has_header,
-                    date_preference: input
-                        .date_preference
-                        .clone()
-                        .unwrap_or_else(|| "dmy".to_string()),
+                    delimiter: prepared.delimiter.clone(),
+                    has_header: prepared.has_header,
+                    date_preference: date_preference.to_string(),
                     mapping: input.mapping.clone(),
                     target_account_guid: input.target_account_guid.clone(),
                     offset_account_guid: input.offset_account_guid.clone(),
                 },
             )?;
         }
+    }
+    if let Err(e) = conn.execute_batch("PRAGMA optimize;") {
+        log::warn!("PRAGMA optimize after CSV import failed: {e}");
     }
     Ok(CsvCommitResult {
         created: selection.to_insert.len() as i64,
@@ -746,65 +842,21 @@ fn commit_inner(
     })
 }
 
-/// Parsed commit plus the effective file options a saved preset needs.
-struct CommitParse {
-    parsed: ParsedFile,
-    signature: Option<String>,
-    name: String,
-    delimiter: String,
-    has_header: bool,
-}
-
-/// Decode, parse and validate the commit input into rows.
-fn parse_commit_rows(
+#[cfg(test)]
+fn commit_inner(
     conn: &Connection,
-    input: &CsvCommitInput,
+    input: CsvCommitInput,
     bytes: &[u8],
-) -> Result<CommitParse, AppError> {
-    let (text, _) = decode_bytes(bytes, input.encoding.as_deref());
-    let (delim_byte, delimiter) = parse_delimiter(input.delimiter.as_deref(), &text)?;
-    let records = parse_records(&text, delim_byte)?;
-    let has_header = input.has_header.unwrap_or_else(|| {
-        records
-            .first()
-            .map(|r| looks_like_header(r))
-            .unwrap_or(false)
-    });
-    let headers: Vec<String> = if has_header {
-        records.first().cloned().unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let signature = preset_signature(&headers, has_header);
-    let name = preset_name(&headers);
-    let date_preference = input.date_preference.as_deref().unwrap_or("dmy");
-    let preview_input = CsvPreviewInput {
-        path: input.path.clone(),
-        file_sha256: input.file_sha256.clone(),
-        encoding: input.encoding.clone(),
-        delimiter: input.delimiter.clone(),
-        has_header: Some(has_header),
-        mapping: input.mapping.clone(),
-        target_account_guid: input.target_account_guid.clone(),
-        offset_account_guid: input.offset_account_guid.clone(),
-        date_preference: Some(date_preference.to_string()),
-    };
-    let parsed = parse_file_rows(
-        conn,
-        &records,
-        has_header,
-        &preview_input.mapping,
-        &preview_input.target_account_guid,
-        &preview_input.offset_account_guid,
-        date_preference,
+) -> Result<CsvCommitResult, AppError> {
+    let prepared = prepare_csv_file(
+        bytes,
+        &input.file_sha256,
+        input.encoding.as_deref(),
+        input.delimiter.as_deref(),
+        input.has_header,
+        &input.mapping,
     )?;
-    Ok(CommitParse {
-        parsed,
-        signature,
-        name,
-        delimiter,
-        has_header,
-    })
+    commit_prepared(conn, input, &prepared, None)
 }
 
 /// Filter the selected keys down to insertable rows, counting skipped
@@ -941,18 +993,24 @@ pub async fn csv_commit(
     let generation = state
         .book_generation
         .load(std::sync::atomic::Ordering::SeqCst);
-    let path = input.path.clone();
-    let bytes = run_io(move || read_file_bytes(&path)).await?;
+    let (input, prepared) = run_io(move || {
+        let bytes = read_file_bytes(&input.path)?;
+        let prepared = prepare_csv_file(
+            &bytes,
+            &input.file_sha256,
+            input.encoding.as_deref(),
+            input.delimiter.as_deref(),
+            input.has_header,
+            &input.mapping,
+        )?;
+        Ok::<_, AppError>((input, prepared))
+    })
+    .await?;
     let generation_handle = state.book_generation.clone();
     let app_data_dir = state.app_data_dir.clone();
     run_blocking(state.db.clone(), move |conn| {
         ensure_same_book(&generation_handle, generation)?;
-        crate::backups::before_change(
-            conn,
-            &app_data_dir,
-            crate::backups::BackupReason::BeforeImport,
-        )?;
-        commit_inner(conn, input, &bytes)
+        commit_prepared(conn, input, &prepared, Some(&app_data_dir))
     })
     .await
 }
@@ -1480,5 +1538,146 @@ mod tests {
         assert_eq!(splits_for("groceries"), 1);
 
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn parse_amount_signed_thousands_and_leading_zero_decimals() {
+        // Signed thousands-grouped integers must keep their magnitude.
+        assert_eq!(parse_csv_amount("1,234", false).unwrap(), u(123_400));
+        assert_eq!(parse_csv_amount("-1,234", false).unwrap(), u(-123_400));
+        assert_eq!(parse_csv_amount("+1,234", false).unwrap(), u(123_400));
+        assert_eq!(
+            parse_csv_amount("\u{2212}1,234", false).unwrap(),
+            u(-123_400)
+        );
+        assert_eq!(parse_csv_amount("-12,345", false).unwrap(), u(-1_234_500));
+        assert_eq!(parse_csv_amount("(1,234)", false).unwrap(), u(-123_400));
+        assert_eq!(parse_csv_amount("-$1,234", false).unwrap(), u(-123_400));
+
+        // Leading-zero comma amounts with 3 fractional digits are decimals, not thousands.
+        assert_eq!(parse_csv_amount("0,123", false).unwrap(), Units::new(1_230));
+        assert_eq!(
+            parse_csv_amount("-0,123", false).unwrap(),
+            Units::new(-1_230)
+        );
+        assert_eq!(
+            parse_csv_amount("+0,123", false).unwrap(),
+            Units::new(1_230)
+        );
+        assert_eq!(
+            parse_csv_amount("00,123", false).unwrap(),
+            Units::new(1_230)
+        );
+        assert_eq!(
+            parse_csv_amount("1,2345", false).unwrap(),
+            Units::new(12_345)
+        );
+
+        // Continental dot-thousands also handles signs and avoids zero-prefixed decimals.
+        assert_eq!(parse_csv_amount("-1.234", true).unwrap(), u(-123_400));
+        assert_eq!(parse_csv_amount("+1.234", true).unwrap(), u(123_400));
+        assert_eq!(parse_csv_amount("0.123", true).unwrap(), Units::new(1_230));
+        assert_eq!(
+            parse_csv_amount("-0.123", true).unwrap(),
+            Units::new(-1_230)
+        );
+    }
+
+    #[test]
+    fn load_existing_counts_accumulates_case_and_whitespace_variants() {
+        let conn = csv_e2e_setup();
+        // Existing book holds two same-day charges whose descriptions differ
+        // only by case/whitespace, plus a timestamped post_date on max_date.
+        conn.execute(
+            "INSERT INTO transactions (guid, post_date, description) VALUES
+             ('t1', '2024-03-10', 'Coffee'),
+             ('t2', '2024-03-10 14:30:00', '  COFFEE  ')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units) VALUES
+             ('s1', 't1', 'checking', -35000, -350000000),
+             ('s2', 't1', 'groceries', 35000, 350000000),
+             ('s3', 't2', 'checking', -35000, -350000000),
+             ('s4', 't2', 'groceries', 35000, 350000000)",
+            [],
+        )
+        .unwrap();
+
+        let counts = load_existing_counts(&conn, "checking", "2024-03-10", "2024-03-10").unwrap();
+        let hash = csv_row_hash("2024-03-10", -35_000, "coffee");
+        assert_eq!(counts.get(&hash).copied(), Some(2));
+
+        // A file with two matching copies must flag both as duplicates.
+        let csv = "Date,Description,Amount\n2024-03-10,coffee,-3.50\n2024-03-10,Coffee,-3.50\n";
+        let path = write_temp_csv("case-dups", csv);
+        let bytes = read_file_bytes(&path).unwrap();
+        let preview = preview_inner(&conn, preview_input(&path), &bytes).unwrap();
+        assert_eq!(preview.duplicate_count, 2);
+        assert_eq!(preview.valid_count, 0);
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn commit_skips_backup_when_validation_or_selection_fails() {
+        let base = std::env::temp_dir().join(format!(
+            "spendo-csv-backup-{}-{}",
+            std::process::id(),
+            rand_suffix()
+        ));
+        let app_data = base.join("data");
+        std::fs::create_dir_all(&app_data).unwrap();
+        let book_path = base.join("book.spendo");
+        let conn = Connection::open(&book_path).unwrap();
+        crate::db::init_db(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO commodities (guid, mnemonic, namespace) VALUES ('c-eur', 'EUR', 'CURRENCY')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('root', 'Root', 'ROOT', NULL, 0, 'c-eur'),
+                    ('checking', 'Checking', 'BANK', 'root', 0, 'c-eur'),
+                    ('groceries', 'Groceries', 'EXPENSE', 'root', 0, 'c-eur')",
+            [],
+        )
+        .unwrap();
+
+        let csv = "Date,Description,Amount\n2024-01-05,Coffee,-3.50\n";
+        let path = write_temp_csv("no-backup-on-err", csv);
+        let bytes = read_file_bytes(&path).unwrap();
+
+        let mut input = commit_input(&path, &bytes);
+        input.selected_keys = vec![];
+        let prepared = prepare_csv_file(
+            &bytes,
+            &input.file_sha256,
+            input.encoding.as_deref(),
+            input.delimiter.as_deref(),
+            input.has_header,
+            &input.mapping,
+        )
+        .unwrap();
+        // Empty selection fails before taking a backup.
+        assert!(commit_prepared(&conn, input, &prepared, Some(&app_data)).is_err());
+        assert!(!app_data.join("backups").exists());
+
+        // Bad account also fails before taking a backup.
+        let mut bad_acct = commit_input(&path, &bytes);
+        bad_acct.target_account_guid = "root".to_string();
+        assert!(commit_prepared(&conn, bad_acct, &prepared, Some(&app_data)).is_err());
+        assert!(!app_data.join("backups").exists());
+
+        // Valid commit takes a backup and inserts the row.
+        let valid = commit_input(&path, &bytes);
+        let res = commit_prepared(&conn, valid, &prepared, Some(&app_data)).unwrap();
+        assert_eq!(res.created, 1);
+        assert!(app_data.join("backups").exists());
+
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_dir_all(&base).ok();
     }
 }

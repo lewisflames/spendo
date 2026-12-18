@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use tauri::State;
 
 use crate::db::{run_blocking, AppError, AppState};
+use crate::fx;
 use crate::reports::{self, AccountMeta, ConvertedBucket};
 use crate::units::Units;
 use crate::utils;
@@ -170,18 +171,18 @@ fn group_buckets(
     out
 }
 
-/// One window's expense buckets in report currency, with the missing-FX list
-/// and report currency. Other account types are dropped before conversion:
-/// an investment account's security mnemonic has no FX rate and would raise
-/// a bogus missing-rate warning for a report that never shows it.
+/// One window's expense buckets in report currency, with the missing-FX list.
+/// Filtering to `EXPENSE` in SQL skips balance-sheet/income splits and keeps
+/// securities (which have no FX rate) from raising bogus missing-rate warnings.
 fn expense_buckets(
     conn: &Connection,
     date_from: &str,
     date_to: &str,
-) -> Result<(Vec<ConvertedBucket>, Vec<String>, String), AppError> {
-    let mut buckets = reports::fetch_monthly_buckets(conn, date_from, date_to)?;
-    buckets.retain(|b| b.account_type == "EXPENSE");
-    reports::convert_buckets(conn, &buckets)
+    report_currency: &str,
+    fx_history: &fx::FxHistory,
+) -> Result<(Vec<ConvertedBucket>, Vec<String>), AppError> {
+    let buckets = reports::fetch_monthly_buckets(conn, date_from, date_to, &["EXPENSE"])?;
+    reports::convert_buckets_with_fx(&buckets, report_currency, fx_history)
 }
 
 fn window_months(date_from: &str, date_to: &str) -> Result<Vec<String>, AppError> {
@@ -213,6 +214,7 @@ pub(crate) fn fetch_spending_report_inner(
     let meta = reports::fetch_account_meta(conn)?;
     let children = expense_children(&meta);
     let top = top_level(&meta, &children);
+    let top_parent = top.parent.clone();
     let level = match input.parent_guid.as_deref() {
         None => top,
         Some(guid) => {
@@ -229,7 +231,6 @@ pub(crate) fn fetch_spending_report_inner(
     // root is the top itself, so it never shows.
     let mut path = Vec::new();
     if let (Some(parent), Some(_)) = (level.parent.as_deref(), input.parent_guid.as_deref()) {
-        let top_parent = top_level(&meta, &children).parent;
         let mut chain: Vec<String> = reports::ancestor_chain(parent, &meta)
             .into_iter()
             .take_while(|a| is_expense(a, &meta) && Some(a) != top_parent.as_ref())
@@ -247,8 +248,12 @@ pub(crate) fn fetch_spending_report_inner(
             .collect();
     }
 
-    let (current, missing_cur, report_currency) = expense_buckets(conn, &date_from, &date_to)?;
-    let (prev, missing_prev, _) = expense_buckets(conn, &prev_from, &prev_to)?;
+    let report_currency = fx::report_currency_or_empty(conn)?;
+    let fx_history = fx::FxHistory::load(conn)?;
+    let (current, missing_cur) =
+        expense_buckets(conn, &date_from, &date_to, &report_currency, &fx_history)?;
+    let (prev, missing_prev) =
+        expense_buckets(conn, &prev_from, &prev_to, &report_currency, &fx_history)?;
 
     let months = window_months(&date_from, &date_to)?;
     let current = group_buckets(&current, &level, &meta);

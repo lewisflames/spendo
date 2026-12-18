@@ -1,6 +1,7 @@
 use crate::db::AppError;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use tauri::State;
 
@@ -141,13 +142,27 @@ fn default_book_settings() -> BookSettings {
 }
 
 fn read_setting(conn: &Connection, key: &str) -> Result<Option<String>, AppError> {
-    conn.query_row(
-        "SELECT value FROM app_settings WHERE key = ?1",
-        [key],
-        |row| row.get(0),
-    )
-    .optional()
-    .map_err(AppError::from)
+    let mut stmt = conn.prepare_cached("SELECT value FROM app_settings WHERE key = ?1")?;
+    stmt.query_row([key], |row| row.get(0))
+        .optional()
+        .map_err(AppError::from)
+}
+
+fn read_all_settings(conn: &Connection) -> Result<HashMap<String, String>, AppError> {
+    let mut stmt = conn.prepare_cached("SELECT key, value FROM app_settings")?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<HashMap<_, _>, _>>()?;
+    Ok(rows)
+}
+
+fn read_valid_setting(conn: &Connection, key: &str, fallback: &str) -> Result<String, AppError> {
+    match read_setting(conn, key)? {
+        Some(v) if validate_book_setting(key, &v).is_ok() => Ok(v),
+        _ => Ok(fallback.to_string()),
+    }
 }
 
 fn validate_book_setting(key: &str, value: &str) -> Result<(), AppError> {
@@ -224,33 +239,31 @@ fn validate_book_setting(key: &str, value: &str) -> Result<(), AppError> {
 }
 
 pub(crate) fn get_book_settings_inner(conn: &Connection) -> Result<BookSettings, AppError> {
+    let stored = read_all_settings(conn)?;
     let defaults = default_book_settings();
-    let pick = |key: &str, fallback: String| -> Result<String, AppError> {
-        match read_setting(conn, key)? {
-            Some(v) if validate_book_setting(key, &v).is_ok() => Ok(v),
-            _ => Ok(fallback),
+    let pick = |key: &str, fallback: String| -> String {
+        match stored.get(key) {
+            Some(v) if validate_book_setting(key, v).is_ok() => v.clone(),
+            _ => fallback,
         }
     };
     let fiscal_year_start_month = pick(
         "fiscal_year_start_month",
         defaults.fiscal_year_start_month.to_string(),
-    )?
+    )
     .parse()
     .unwrap_or(1);
     Ok(BookSettings {
         fiscal_year_start_month,
-        default_pnl_period: pick("default_pnl_period", defaults.default_pnl_period.clone())?,
-        price_auto_refresh: pick("price_auto_refresh", defaults.price_auto_refresh.clone())?,
-        export_csv_delimiter: pick(
-            "export_csv_delimiter",
-            defaults.export_csv_delimiter.clone(),
-        )?,
-        export_date_format: pick("export_date_format", defaults.export_date_format.clone())?,
-        auto_backup: pick("auto_backup", defaults.auto_backup.clone())?,
-        transit_account: pick("transit_account", defaults.transit_account.clone())?,
-        cost_basis_method: pick("cost_basis_method", defaults.cost_basis_method.clone())?,
-        tax_deductible_tag: pick("tax_deductible_tag", defaults.tax_deductible_tag.clone())?,
-        device_presence: pick("device_presence", defaults.device_presence.clone())?,
+        default_pnl_period: pick("default_pnl_period", defaults.default_pnl_period),
+        price_auto_refresh: pick("price_auto_refresh", defaults.price_auto_refresh),
+        export_csv_delimiter: pick("export_csv_delimiter", defaults.export_csv_delimiter),
+        export_date_format: pick("export_date_format", defaults.export_date_format),
+        auto_backup: pick("auto_backup", defaults.auto_backup),
+        transit_account: pick("transit_account", defaults.transit_account),
+        cost_basis_method: pick("cost_basis_method", defaults.cost_basis_method),
+        tax_deductible_tag: pick("tax_deductible_tag", defaults.tax_deductible_tag),
+        device_presence: pick("device_presence", defaults.device_presence),
     })
 }
 
@@ -265,20 +278,22 @@ pub(crate) fn device_presence_enabled(conn: &Connection) -> Result<bool, AppErro
     if !has_table {
         return Ok(true);
     }
-    Ok(get_book_settings_inner(conn)?.device_presence == "on")
+    Ok(read_valid_setting(conn, "device_presence", "on")? == "on")
 }
 
 /// Whether the daily snapshot runs for this book (`auto_backup`). Safety
 /// snapshots before bulk changes ignore it.
 pub(crate) fn auto_backup_enabled(conn: &Connection) -> Result<bool, AppError> {
-    Ok(get_book_settings_inner(conn)?.auto_backup == "daily")
+    Ok(read_valid_setting(conn, "auto_backup", "daily")? == "daily")
 }
 
 /// Lot-matching method for realized gains (`cost_basis_method`).
 pub(crate) fn cost_basis_method(conn: &Connection) -> Result<CostMethod, AppError> {
-    Ok(CostMethod::from_setting(
-        &get_book_settings_inner(conn)?.cost_basis_method,
-    ))
+    Ok(CostMethod::from_setting(&read_valid_setting(
+        conn,
+        "cost_basis_method",
+        "fifo",
+    )?))
 }
 
 fn set_book_setting_inner(
@@ -288,26 +303,7 @@ fn set_book_setting_inner(
 ) -> Result<BookSettings, AppError> {
     validate_book_setting(key, value)?;
     if key == "transit_account" && !value.is_empty() {
-        let placeholder: Option<i64> = conn
-            .query_row(
-                "SELECT COALESCE(placeholder, 0) FROM accounts WHERE guid = ?1",
-                [value],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match placeholder {
-            None => {
-                return Err(AppError::NotFound(
-                    "That account no longer exists".to_string(),
-                ))
-            }
-            Some(p) if p != 0 => {
-                return Err(AppError::Validation(
-                    "Pick an account that holds transactions, not a placeholder".to_string(),
-                ))
-            }
-            Some(_) => {}
-        }
+        crate::csv_import::ensure_postable_account(conn, value, "Transit")?;
     }
     if key == "tax_deductible_tag" && !value.is_empty() && tags::tag_name(conn, value)?.is_none() {
         return Err(AppError::NotFound("That tag no longer exists".to_string()));
@@ -502,12 +498,18 @@ mod tests {
         let conn = mem_db();
         conn.execute_batch(
             "INSERT INTO accounts (guid, name, account_type, placeholder)
-               VALUES ('aa11', 'Transit', 'ASSET', 0), ('bb22', 'Banks', 'ASSET', 1);",
+               VALUES ('0000', 'Root', 'ROOT', 0),
+                      ('aa11', 'Transit', 'ASSET', 0),
+                      ('bb22', 'Banks', 'ASSET', 1);",
         )
         .unwrap();
         assert!(matches!(
             set_book_setting_inner(&conn, "transit_account", "cc33"),
             Err(AppError::NotFound(_))
+        ));
+        assert!(matches!(
+            set_book_setting_inner(&conn, "transit_account", "0000"),
+            Err(AppError::Validation(_))
         ));
         assert!(matches!(
             set_book_setting_inner(&conn, "transit_account", "bb22"),

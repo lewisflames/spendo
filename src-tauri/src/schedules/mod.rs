@@ -1,4 +1,3 @@
-use chrono::{Datelike, NaiveDate};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -10,6 +9,14 @@ use crate::transactions::{self, SplitInput, TxInput};
 use crate::units::{json_decimal, Quantity, Units};
 use crate::utils;
 use crate::utils::opt_text;
+
+mod recurrence;
+
+pub(crate) use recurrence::next_occurrence;
+use recurrence::{
+    advance_occurrences, apply_caps, has_room_again, occurrence_amounts, parse_stored_date,
+    preview_amount, spread_count,
+};
 
 /// Frequencies supported by recurring schedules (v1: simple presets only —
 /// no RRULE/cron, no weekday rules).
@@ -202,121 +209,6 @@ fn read_row(row: &rusqlite::Row) -> rusqlite::Result<ScheduleRow> {
     })
 }
 
-// ── Recurrence math (pure, unit-tested) ──────────────────────────────────────
-
-fn last_day_of_month(year: i32, month: u32) -> u32 {
-    let first_next = if month == 12 {
-        NaiveDate::from_ymd_opt(year + 1, 1, 1)
-    } else {
-        NaiveDate::from_ymd_opt(year, month + 1, 1)
-    };
-    match first_next {
-        Some(d) => (d - chrono::Duration::days(1)).day(),
-        None => 28,
-    }
-}
-
-/// Month arithmetic with end-of-month clamping (Jan 31 + 1mo → Feb 28/29),
-/// implemented explicitly instead of relying on chrono's month behavior.
-fn add_months_clamped(date: NaiveDate, months: i64) -> Option<NaiveDate> {
-    let total = date.year() as i64 * 12 + date.month0() as i64 + months;
-    let year = total.div_euclid(12);
-    let month0 = total.rem_euclid(12);
-    if !(1..=9999).contains(&year) {
-        return None;
-    }
-    let month = (month0 + 1) as u32;
-    let day = date.day().min(last_day_of_month(year as i32, month));
-    NaiveDate::from_ymd_opt(year as i32, month, day)
-}
-
-/// Occurrence following `from` for `(frequency, interval_mult)`.
-/// `biweekly` is 14 days × mult; quarterly/yearly are month-based (clamped).
-pub(crate) fn next_occurrence(
-    from: NaiveDate,
-    frequency: &str,
-    interval_mult: i64,
-) -> Result<NaiveDate, AppError> {
-    let mult = interval_mult.max(1);
-    let next = match frequency {
-        "daily" => from.checked_add_days(chrono::Days::new(mult as u64)),
-        "weekly" => from.checked_add_days(chrono::Days::new((7 * mult) as u64)),
-        "biweekly" => from.checked_add_days(chrono::Days::new((14 * mult) as u64)),
-        "monthly" => add_months_clamped(from, mult),
-        "quarterly" => add_months_clamped(from, 3 * mult),
-        "yearly" => add_months_clamped(from, 12 * mult),
-        _ => {
-            return Err(AppError::Validation(format!(
-                "Invalid frequency: {frequency}"
-            )));
-        }
-    };
-    next.ok_or_else(|| {
-        AppError::Validation("Schedule date overflowed the supported range".to_string())
-    })
-}
-
-/// `a / n` rounded half away from zero, so a split and its negated
-/// counterpart round to exact opposites.
-fn div_round(a: i64, n: i64) -> i64 {
-    a.signum() * ((2 * a.abs() + n) / (2 * n))
-}
-
-/// The amounts occurrence `index` (0-based, posted + skipped before it) of a
-/// spread schedule posts: each split's slice is `round(total·(k+1)/n) −
-/// round(total·k/n)`, so the `n` slices sum exactly to the total and differ by
-/// at most a cent. The largest split absorbs any cross-split rounding so every
-/// occurrence balances on its own. Slices are whole cents (totals are
-/// validated to be), computed in integers.
-fn spread_occurrence_amounts(totals: &[Units], occurrences: i64, index: i64) -> Vec<Units> {
-    let n = occurrences.max(1);
-    let k = index.clamp(0, n - 1);
-    let mut cents: Vec<i64> = totals
-        .iter()
-        .map(|t| {
-            let t = t.round_to_cents();
-            div_round(t * (k + 1), n) - div_round(t * k, n)
-        })
-        .collect();
-    if let Some(anchor) = (0..totals.len()).max_by_key(|&i| totals[i].abs()) {
-        let others: i64 = cents
-            .iter()
-            .enumerate()
-            .filter(|&(i, _)| i != anchor)
-            .map(|(_, c)| c)
-            .sum();
-        cents[anchor] = -others;
-    }
-    cents.into_iter().map(Units::from_cents).collect()
-}
-
-/// The split amounts the occurrence at `index` posts: the template as-is, or
-/// its slice of the total for a spread schedule.
-fn occurrence_amounts(
-    template: &StoredTemplate,
-    spread: Option<i64>,
-    index: i64,
-) -> Result<Vec<Units>, AppError> {
-    let totals = template
-        .splits
-        .iter()
-        .map(|s| transactions::split_units(s.amount))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(match spread {
-        Some(n) => spread_occurrence_amounts(&totals, n, index),
-        None => totals,
-    })
-}
-
-/// Occurrence count a spread schedule divides by (`None` when not spread).
-fn spread_count(spread_total: bool, max_occurrences: Option<i64>) -> Option<i64> {
-    if spread_total {
-        max_occurrences
-    } else {
-        None
-    }
-}
-
 // ── Validation ───────────────────────────────────────────────────────────────
 
 fn validate_frequency(raw: &str) -> Result<String, AppError> {
@@ -336,27 +228,6 @@ fn parse_iso_date(raw: &str, field: &str) -> Result<String, AppError> {
             "That {field} doesn't look right (use YYYY-MM-DD): {raw}"
         ))
     })
-}
-
-fn parse_stored_date(raw: &str) -> Result<NaiveDate, AppError> {
-    NaiveDate::parse_from_str(raw, "%Y-%m-%d")
-        .map_err(|_| AppError::Validation(format!("Corrupt schedule date: {raw}")))
-}
-
-/// Advance a date by `steps` occurrences (the pointer position after `steps`
-/// posted/skipped occurrences). Used to resume a completed schedule at the
-/// first occurrence it never passed, instead of replaying from the start.
-fn advance_occurrences(
-    from: NaiveDate,
-    frequency: &str,
-    interval_mult: i64,
-    steps: i64,
-) -> Result<NaiveDate, AppError> {
-    let mut date = from;
-    for _ in 0..steps.max(0) {
-        date = next_occurrence(date, frequency, interval_mult)?;
-    }
-    Ok(date)
 }
 
 struct ValidatedSchedule {
@@ -512,51 +383,6 @@ fn save_options(
     Ok(())
 }
 
-// ── Pointer helpers ──────────────────────────────────────────────────────────
-
-/// Re-apply the end-date / occurrence-count caps to a candidate pointer.
-/// `passed_occurrences` is posted + skipped: a skipped occurrence consumes the
-/// same capacity as a posted one. Returns `None` when the schedule is complete.
-fn apply_caps(
-    next: Option<String>,
-    max_occurrences: Option<i64>,
-    passed_occurrences: i64,
-    end_date: Option<&str>,
-) -> Option<String> {
-    if max_occurrences
-        .map(|m| passed_occurrences >= m)
-        .unwrap_or(false)
-    {
-        return None;
-    }
-    match (next, end_date) {
-        (Some(n), Some(e)) if n.as_str() > e => None,
-        (n, _) => n,
-    }
-}
-
-/// Whether a completed schedule (`next_due_date IS NULL`) has room again after
-/// an edit that extended the count cap or end date.
-fn has_room_again(
-    max_occurrences: Option<i64>,
-    passed_occurrences: i64,
-    end_date: Option<&str>,
-    start_date: &str,
-) -> bool {
-    if max_occurrences
-        .map(|m| passed_occurrences >= m)
-        .unwrap_or(false)
-    {
-        return false;
-    }
-    if let Some(e) = end_date {
-        if start_date > e {
-            return false;
-        }
-    }
-    true
-}
-
 // ── Row → wire ───────────────────────────────────────────────────────────────
 
 fn account_names(conn: &Connection, guids: &[String]) -> Result<HashMap<String, String>, AppError> {
@@ -567,22 +393,21 @@ fn account_names(conn: &Connection, guids: &[String]) -> Result<HashMap<String, 
         .into_iter()
         .collect();
     uniq.sort();
-    if uniq.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let sql = format!(
-        "SELECT guid, name FROM accounts WHERE guid IN ({})",
-        sql::in_clause(uniq.len())
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let refs = sql::string_param_refs(&uniq);
-    let rows = stmt.query_map(refs.as_slice(), |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
     let mut map = HashMap::new();
-    for r in rows {
-        let (g, n) = r?;
-        map.insert(g, n);
+    for chunk in uniq.chunks(sql::MAX_IN_PARAMS) {
+        let sql = format!(
+            "SELECT guid, name FROM accounts WHERE guid IN ({})",
+            sql::in_clause(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let refs = sql::string_param_refs(chunk);
+        let rows = stmt.query_map(refs.as_slice(), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for r in rows {
+            let (g, n) = r?;
+            map.insert(g, n);
+        }
     }
     Ok(map)
 }
@@ -592,23 +417,11 @@ pub(crate) fn parse_template(template_json: &str) -> Result<StoredTemplate, AppE
         .map_err(|e| AppError::Validation(format!("Corrupt schedule data: {e}")))
 }
 
-fn preview_amount(amounts: &[Units]) -> Units {
-    amounts.iter().filter(|a| **a > Units::ZERO).sum()
-}
-
-fn template_account_guids(template_json: &str) -> Result<Vec<String>, AppError> {
-    Ok(parse_template(template_json)?
-        .splits
-        .iter()
-        .map(|s| s.account_guid.clone())
-        .collect())
-}
-
 fn to_schedule_with_names(
     row: ScheduleRow,
+    template: StoredTemplate,
     names: &HashMap<String, String>,
 ) -> Result<Schedule, AppError> {
-    let template = parse_template(&row.template_json)?;
     let next_amounts = occurrence_amounts(
         &template,
         spread_count(row.spread_total, row.max_occurrences),
@@ -649,9 +462,14 @@ fn to_schedule_with_names(
 }
 
 fn to_schedule(conn: &Connection, row: ScheduleRow) -> Result<Schedule, AppError> {
-    let guids = template_account_guids(&row.template_json)?;
+    let template = parse_template(&row.template_json)?;
+    let guids: Vec<String> = template
+        .splits
+        .iter()
+        .map(|s| s.account_guid.clone())
+        .collect();
     let names = account_names(conn, &guids)?;
-    to_schedule_with_names(row, &names)
+    to_schedule_with_names(row, template, &names)
 }
 
 fn fetch_row(conn: &Connection, guid: &str) -> Result<ScheduleRow, AppError> {
@@ -798,22 +616,41 @@ pub(crate) fn fetch_schedules_inner(conn: &Connection) -> Result<Vec<Schedule>, 
         "SELECT {SELECT_COLS} FROM recurring_schedules
          ORDER BY active DESC, next_due_date IS NULL, next_due_date, name"
     );
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt
         .query_map([], read_row)?
         .collect::<Result<Vec<_>, _>>()?;
-    // One account-name lookup for the whole list instead of per schedule.
+    // Parse each template once and resolve every account name in one batch.
+    let mut parsed = Vec::with_capacity(rows.len());
     let mut guids: Vec<String> = Vec::new();
-    for row in &rows {
-        guids.extend(template_account_guids(&row.template_json)?);
+    for row in rows {
+        let template = parse_template(&row.template_json)?;
+        guids.extend(template.splits.iter().map(|s| s.account_guid.clone()));
+        parsed.push((row, template));
     }
     let names = account_names(conn, &guids)?;
-    rows.into_iter()
-        .map(|r| to_schedule_with_names(r, &names))
+    parsed
+        .into_iter()
+        .map(|(row, template)| to_schedule_with_names(row, template, &names))
         .collect()
 }
 
 // ── Post / skip ──────────────────────────────────────────────────────────────
+
+fn build_occurrence_splits(template: &StoredTemplate, amounts: Vec<Units>) -> Vec<SplitInput> {
+    template
+        .splits
+        .iter()
+        .zip(amounts)
+        .map(|(s, amount)| SplitInput {
+            guid: None,
+            account_guid: s.account_guid.clone(),
+            amount,
+            quantity: s.quantity,
+            memo: s.memo.clone(),
+        })
+        .collect()
+}
 
 /// Materialize the due occurrence as a real transaction and advance the
 /// pointer atomically. Due dates are always ≤ today (manual Post and
@@ -857,18 +694,7 @@ fn post_occurrence_at(conn: &Connection, guid: &str, today: &str) -> Result<Stri
         unreconcile: false,
         tags: None,
         payee: None,
-        splits: template
-            .splits
-            .iter()
-            .zip(amounts)
-            .map(|(s, amount)| SplitInput {
-                guid: None,
-                account_guid: s.account_guid.clone(),
-                amount,
-                quantity: s.quantity,
-                memo: s.memo.clone(),
-            })
-            .collect(),
+        splits: build_occurrence_splits(&template, amounts),
     };
     // Full manual validation at posting time: accounts may have been deleted
     // or turned into placeholders since the schedule was created.
@@ -949,10 +775,131 @@ fn skip_schedule_occurrence_inner(
 /// daily schedule can't stall the book open; the rest post on the next run.
 const AUTO_POST_LIMIT: i64 = 500;
 
+/// Plan and commit all due occurrences (up to `limit`) for one schedule inside
+/// a single transaction, parsing `template_json` and loading its account facts
+/// once instead of per occurrence.
+fn post_due_batch_for_schedule(
+    conn: &Connection,
+    row: &ScheduleRow,
+    today: &str,
+    limit: i64,
+) -> Result<i64, AppError> {
+    if limit <= 0 {
+        return Ok(0);
+    }
+    let template = parse_template(&row.template_json)?;
+    let spread = spread_count(row.spread_total, row.max_occurrences);
+
+    // Load each referenced account's postability facts once per schedule.
+    let mut account_cache: HashMap<String, Option<transactions::SplitAccountInfo>> = HashMap::new();
+    for s in &template.splits {
+        let guid = s.account_guid.trim();
+        if !guid.is_empty() && !account_cache.contains_key(guid) {
+            account_cache.insert(
+                guid.to_string(),
+                transactions::account_info_lookup(conn, guid)?,
+            );
+        }
+    }
+    let lookup = |guid: &str| Ok(account_cache.get(guid).cloned().flatten());
+    let local_today = chrono::Local::now().format("%Y-%m-%d").to_string();
+
+    let fixed_splits = if spread.is_none() {
+        let amounts = occurrence_amounts(&template, None, 0)?;
+        Some(build_occurrence_splits(&template, amounts))
+    } else {
+        None
+    };
+
+    let mut posted = row.occurrences_posted;
+    let mut next_due = row.next_due_date.clone();
+    let mut planned: Vec<(String, Vec<SplitInput>)> = Vec::new();
+    let mut validated_fixed_body = false;
+
+    while (planned.len() as i64) < limit {
+        let due = match &next_due {
+            Some(d) if d.as_str() <= today => d.clone(),
+            _ => break,
+        };
+        let splits = match &fixed_splits {
+            Some(base) => base.clone(),
+            None => {
+                let amounts = occurrence_amounts(&template, spread, posted + row.skipped_count)?;
+                build_occurrence_splits(&template, amounts)
+            }
+        };
+        let needs_validate =
+            spread.is_some() || !validated_fixed_body || due.as_str() > local_today.as_str();
+        let post_date = if needs_validate {
+            let input = TxInput {
+                post_date: due.clone(),
+                description: template.description.clone(),
+                num: template.num.clone(),
+                notes: template.notes.clone(),
+                unreconcile: false,
+                tags: None,
+                payee: None,
+                splits: splits.clone(),
+            };
+            let normalized = transactions::validate_tx_input_with(&input, &lookup)?;
+            if spread.is_none() {
+                validated_fixed_body = true;
+            }
+            normalized
+        } else {
+            due.clone()
+        };
+        let advanced =
+            next_occurrence(parse_stored_date(&due)?, &row.frequency, row.interval_mult)?
+                .format("%Y-%m-%d")
+                .to_string();
+        posted += 1;
+        next_due = apply_caps(
+            Some(advanced),
+            row.max_occurrences,
+            posted + row.skipped_count,
+            row.end_date.as_deref(),
+        );
+        planned.push((post_date, splits));
+    }
+
+    if planned.is_empty() {
+        return Ok(0);
+    }
+
+    let desc = opt_text(&template.description);
+    let num = opt_text(&template.num);
+    let notes = opt_text(&template.notes);
+    let payee_name = template.payee.as_deref();
+
+    with_tx_err(conn, || -> Result<(), AppError> {
+        let payee_guid = payee_name
+            .map(|name| crate::payees::ensure_payee(conn, name))
+            .transpose()?;
+        let mut insert_tx = conn.prepare_cached(
+            "INSERT INTO transactions (guid, post_date, description, num, notes, payee_guid)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        for (post_date, splits) in &planned {
+            let tx_guid = uuid::Uuid::new_v4().to_string();
+            insert_tx.execute(params![tx_guid, post_date, desc, num, notes, payee_guid])?;
+            transactions::insert_split_rows(conn, &tx_guid, splits)?;
+        }
+        conn.execute(
+            "UPDATE recurring_schedules
+             SET occurrences_posted = ?1, next_due_date = ?2 WHERE guid = ?3",
+            params![posted, next_due, row.guid],
+        )?;
+        Ok(())
+    })?;
+    Ok(planned.len() as i64)
+}
+
 /// Post every due occurrence of active auto-post schedules, oldest first, up
-/// to `today`. A schedule that fails validation stops (its pointer stays put)
-/// and is reported; the others still post. DB failures abort the run. A
-/// read-only book posts nothing: its schedules stay due.
+/// to `today`. A schedule that fails validation or references a missing
+/// account stops (its pointer stays put) and is reported; the others still
+/// post. DB failures abort the run. A read-only book posts nothing: its
+/// schedules stay due.
 fn post_due_schedules_inner(conn: &Connection, today: &str) -> Result<AutoPostResult, AppError> {
     if conn.is_readonly(rusqlite::MAIN_DB)? {
         return Ok(AutoPostResult {
@@ -960,41 +907,35 @@ fn post_due_schedules_inner(conn: &Connection, today: &str) -> Result<AutoPostRe
             failed: Vec::new(),
         });
     }
-    let mut stmt = conn.prepare(
-        "SELECT r.guid, r.name FROM recurring_schedules r
-         WHERE r.auto_post = 1 AND r.active = 1
-           AND r.next_due_date IS NOT NULL AND r.next_due_date <= ?1
-         ORDER BY r.next_due_date, r.name",
-    )?;
-    let due: Vec<(String, String)> = stmt
-        .query_map(params![today], |row| Ok((row.get(0)?, row.get(1)?)))?
+    let sql = format!(
+        "SELECT {SELECT_COLS} FROM recurring_schedules
+         WHERE auto_post = 1 AND active = 1
+           AND next_due_date IS NOT NULL AND next_due_date <= ?1
+         ORDER BY next_due_date, name"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let due: Vec<ScheduleRow> = stmt
+        .query_map(params![today], read_row)?
         .collect::<Result<_, _>>()?;
     let mut result = AutoPostResult {
         posted: 0,
         failed: Vec::new(),
     };
-    for (guid, name) in due {
-        loop {
-            if result.posted >= AUTO_POST_LIMIT {
-                return Ok(result);
+    for row in due {
+        let remaining = AUTO_POST_LIMIT - result.posted;
+        if remaining <= 0 {
+            break;
+        }
+        match post_due_batch_for_schedule(conn, &row, today, remaining) {
+            Ok(count) => result.posted += count,
+            Err(AppError::Validation(message) | AppError::NotFound(message)) => {
+                result.failed.push(AutoPostFailure {
+                    guid: row.guid,
+                    name: row.name,
+                    message,
+                });
             }
-            let row = fetch_row(conn, &guid)?;
-            match row.next_due_date {
-                Some(next) if next.as_str() <= today => {}
-                _ => break,
-            }
-            match post_occurrence_at(conn, &guid, today) {
-                Ok(_) => result.posted += 1,
-                Err(AppError::Validation(message)) => {
-                    result.failed.push(AutoPostFailure {
-                        guid: guid.clone(),
-                        name: name.clone(),
-                        message,
-                    });
-                    break;
-                }
-                Err(e) => return Err(e),
-            }
+            Err(e) => return Err(e),
         }
     }
     Ok(result)
@@ -1110,6 +1051,7 @@ pub async fn skip_schedule_occurrence(
 mod tests {
     use super::*;
     use crate::db::init_db;
+    use recurrence::spread_occurrence_amounts;
 
     #[test]
     fn frequency_enum_matches_frequencies() {
@@ -1206,32 +1148,6 @@ mod tests {
 
     fn cents(amounts: &[f64]) -> Vec<Units> {
         amounts.iter().map(|a| Units::from_f64(*a)).collect()
-    }
-
-    #[test]
-    fn spread_slices_sum_to_total_and_balance() {
-        let totals = cents(&[1199.0, -1199.0]);
-        let slices: Vec<Vec<Units>> = (0..96)
-            .map(|k| spread_occurrence_amounts(&totals, 96, k))
-            .collect();
-        let sum: Units = slices.iter().map(|s| s[0]).sum();
-        assert_eq!(sum, totals[0]);
-        for s in &slices {
-            assert!((s[0] + s[1]).is_zero());
-            let c = s[0].to_cents().expect("slices are whole cents");
-            assert!((1248..=1249).contains(&c));
-        }
-        // Three legs that round independently still balance per occurrence.
-        let totals = cents(&[10.0, -5.0, -5.0]);
-        let mut legs = [Units::ZERO; 3];
-        for k in 0..3 {
-            let s = spread_occurrence_amounts(&totals, 3, k);
-            assert!(s.iter().sum::<Units>().is_zero());
-            for (leg, a) in legs.iter_mut().zip(&s) {
-                *leg += *a;
-            }
-        }
-        assert_eq!(legs.to_vec(), totals);
     }
 
     #[test]
@@ -1357,6 +1273,77 @@ mod tests {
         assert_eq!(still.next_due_date.as_deref(), Some("2024-01-01"));
     }
 
+    /// Regression: one schedule whose template references a missing account
+    /// (`AppError::NotFound`) must land in `result.failed` instead of aborting
+    /// the remaining due schedules.
+    #[test]
+    fn auto_post_reports_missing_account_and_continues() {
+        let conn = setup();
+        let mut missing = balanced_input();
+        missing.name = "Missing account".to_string();
+        missing.auto_post = true;
+        let m = create_schedule_inner(&conn, missing).unwrap();
+        let mut ok = balanced_input();
+        ok.name = "Healthy".to_string();
+        ok.auto_post = true;
+        ok.start_date = "2024-01-02".to_string();
+        ok.payee = Some("Landlord".to_string());
+        let h = create_schedule_inner(&conn, ok).unwrap();
+
+        conn.execute(
+            "UPDATE recurring_schedules
+             SET template_json = replace(template_json, 'rent-exp', 'deleted-acct')
+             WHERE guid = ?1",
+            [&m.guid],
+        )
+        .unwrap();
+
+        let r = post_due_schedules_inner(&conn, "2024-03-02").unwrap();
+        // Healthy posts Jan, Feb, Mar in one batch; Missing account is reported.
+        assert_eq!(r.posted, 3);
+        assert_eq!(r.failed.len(), 1);
+        assert_eq!(r.failed[0].guid, m.guid);
+        assert_eq!(r.failed[0].name, "Missing account");
+        assert_eq!(
+            fetch_schedule_inner(&conn, &m.guid)
+                .unwrap()
+                .next_due_date
+                .as_deref(),
+            Some("2024-01-01")
+        );
+        let healthy = fetch_schedule_inner(&conn, &h.guid).unwrap();
+        assert_eq!(healthy.occurrences_posted, 3);
+        assert_eq!(healthy.next_due_date.as_deref(), Some("2024-04-02"));
+        let payees: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM transactions WHERE payee_guid IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(payees, 3);
+    }
+
+    #[test]
+    fn account_names_chunks_large_guid_lists() {
+        let conn = setup();
+        let guids: Vec<String> = (0..(sql::MAX_IN_PARAMS + 25))
+            .map(|i| {
+                if i == 0 {
+                    "checking".to_string()
+                } else if i == sql::MAX_IN_PARAMS + 10 {
+                    "rent-exp".to_string()
+                } else {
+                    format!("missing-{i}")
+                }
+            })
+            .collect();
+        let map = account_names(&conn, &guids).unwrap();
+        assert_eq!(map.get("checking").map(String::as_str), Some("Checking"));
+        assert_eq!(map.get("rent-exp").map(String::as_str), Some("Rent"));
+        assert_eq!(map.len(), 2);
+    }
+
     #[test]
     fn options_round_trip_and_clear() {
         let conn = setup();
@@ -1374,70 +1361,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stored, (0, 0));
-    }
-
-    fn d(s: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
-    }
-
-    #[test]
-    fn next_occurrence_handles_all_frequencies() {
-        assert_eq!(
-            next_occurrence(d("2024-01-01"), "daily", 1).unwrap(),
-            d("2024-01-02")
-        );
-        assert_eq!(
-            next_occurrence(d("2024-01-01"), "daily", 3).unwrap(),
-            d("2024-01-04")
-        );
-        assert_eq!(
-            next_occurrence(d("2024-01-01"), "weekly", 1).unwrap(),
-            d("2024-01-08")
-        );
-        assert_eq!(
-            next_occurrence(d("2024-01-01"), "biweekly", 1).unwrap(),
-            d("2024-01-15")
-        );
-        assert_eq!(
-            next_occurrence(d("2024-01-01"), "monthly", 1).unwrap(),
-            d("2024-02-01")
-        );
-        assert_eq!(
-            next_occurrence(d("2024-01-01"), "quarterly", 1).unwrap(),
-            d("2024-04-01")
-        );
-        assert_eq!(
-            next_occurrence(d("2024-01-01"), "yearly", 1).unwrap(),
-            d("2025-01-01")
-        );
-        assert_eq!(
-            next_occurrence(d("2024-01-01"), "monthly", 2).unwrap(),
-            d("2024-03-01")
-        );
-        assert!(next_occurrence(d("2024-01-01"), "hourly", 1).is_err());
-    }
-
-    #[test]
-    fn next_occurrence_clamps_month_ends() {
-        // Jan 31 → Feb 29 in a leap year, Feb 28 otherwise.
-        assert_eq!(
-            next_occurrence(d("2024-01-31"), "monthly", 1).unwrap(),
-            d("2024-02-29")
-        );
-        assert_eq!(
-            next_occurrence(d("2023-01-31"), "monthly", 1).unwrap(),
-            d("2023-02-28")
-        );
-        // Feb 29 → Feb 28 in a common year.
-        assert_eq!(
-            next_occurrence(d("2024-02-29"), "yearly", 1).unwrap(),
-            d("2025-02-28")
-        );
-        // Quarterly from Nov 30 → Feb 29.
-        assert_eq!(
-            next_occurrence(d("2023-11-30"), "quarterly", 1).unwrap(),
-            d("2024-02-29")
-        );
     }
 
     #[test]

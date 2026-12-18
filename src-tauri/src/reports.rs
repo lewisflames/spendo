@@ -72,7 +72,7 @@ pub(crate) struct AccountMeta {
 pub(crate) fn fetch_account_meta(
     conn: &Connection,
 ) -> Result<HashMap<String, AccountMeta>, AppError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT guid, name, description, code, account_type, parent_guid, placeholder
              FROM accounts WHERE account_type != 'ROOT'",
     )?;
@@ -211,18 +211,31 @@ pub(crate) struct MonthlyBucket {
     raw: Units,
 }
 
+pub(crate) const PNL_ACCOUNT_TYPES: &[&str] = &["INCOME", "EXPENSE"];
+
 /// Per-account activity per calendar month within `[date_from, date_to]`
-/// (half-open, visibility-capped like every money query). Only accounts with
+/// (half-open, visibility-capped like every money query), scoped to
+/// `account_types` (e.g. `INCOME`/`EXPENSE` for P&L & tax, `EXPENSE` for
+/// spending) so balance-sheet splits are never scanned. Only accounts with
 /// in-window splits appear — zero-activity accounts contribute nothing to P&L
 /// trees, so omitting them just drops €0 rows.
 pub(crate) fn fetch_monthly_buckets(
     conn: &Connection,
     date_from: &str,
     date_to: &str,
+    account_types: &[&str],
 ) -> Result<Vec<MonthlyBucket>, AppError> {
+    if account_types.is_empty() {
+        return Ok(vec![]);
+    }
+    let types_sql = account_types
+        .iter()
+        .map(|t| format!("'{t}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
     let amount = utils::signed_amount_expr(VALUE_UNITS, "a.account_type");
     let visible_now = utils::VISIBLE_NOW_EXPR;
-    let mut stmt = conn.prepare(&format!(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT a.guid, a.name, a.description, a.code, a.account_type, a.parent_guid,
                     a.placeholder, c.mnemonic as commodity, strftime('%Y-%m', t.post_date) as month,
                     SUM({amount}) as total
@@ -230,7 +243,7 @@ pub(crate) fn fetch_monthly_buckets(
              JOIN transactions t ON t.guid = s.tx_guid
              JOIN accounts a ON a.guid = s.account_guid
              LEFT JOIN commodities c ON c.guid = a.commodity_guid
-             WHERE a.account_type != 'ROOT'
+             WHERE a.account_type IN ({types_sql})
                AND t.post_date >= ?1
                AND t.post_date < min(date(?2, '+1 day'), {visible_now})
              GROUP BY a.guid, a.name, a.description, a.code, a.account_type, a.parent_guid,
@@ -270,16 +283,15 @@ pub(crate) struct ConvertedBucket {
     pub(crate) amount: Units,
 }
 
-/// Convert buckets at month-end rates via a single `FxHistory` load (one rate
-/// map per distinct month). Returns converted buckets, the sorted missing-FX
-/// list and report currency. Zero buckets convert to zero at any rate and
-/// never warn.
-pub(crate) fn convert_buckets(
-    conn: &Connection,
+/// Convert buckets at month-end rates using a pre-loaded `FxHistory` (one rate
+/// map per distinct month that has a foreign-currency bucket). Returns
+/// converted buckets and the sorted missing-FX list. Zero buckets convert to
+/// zero at any rate and never warn.
+pub(crate) fn convert_buckets_with_fx(
     buckets: &[MonthlyBucket],
-) -> Result<(Vec<ConvertedBucket>, Vec<String>, String), AppError> {
-    let report = fx::report_currency_or_empty(conn)?;
-    let fx_history = fx::FxHistory::load(conn)?;
+    report: &str,
+    fx_history: &fx::FxHistory,
+) -> Result<(Vec<ConvertedBucket>, Vec<String>), AppError> {
     let mut missing = HashSet::new();
     let mut maps: HashMap<String, HashMap<String, f64>> = HashMap::new();
     let mut out = Vec::with_capacity(buckets.len());
@@ -287,14 +299,16 @@ pub(crate) fn convert_buckets(
         if b.raw.is_zero() {
             continue;
         }
-        if !maps.contains_key(&b.month) {
-            let end = utils::month_end(&b.month)?;
-            maps.insert(b.month.clone(), fx_history.map_for_date(&end));
-        }
-        let fx_at = &maps[&b.month];
         let amount = match b.commodity.as_deref() {
-            Some(m) => fx::convert_units_tracked(b.raw, m, &report, fx_at, Some(&mut missing)),
-            None => b.raw,
+            Some(m) if !report.is_empty() && m != report => {
+                if !maps.contains_key(&b.month) {
+                    let end = utils::month_end(&b.month)?;
+                    maps.insert(b.month.clone(), fx_history.map_for_date(&end));
+                }
+                let fx_at = &maps[&b.month];
+                fx::convert_units_tracked(b.raw, m, report, fx_at, Some(&mut missing))
+            }
+            _ => b.raw,
         };
         out.push(ConvertedBucket {
             guid: b.guid.clone(),
@@ -311,7 +325,7 @@ pub(crate) fn convert_buckets(
     }
     let mut missing: Vec<String> = missing.into_iter().collect();
     missing.sort();
-    Ok((out, missing, report))
+    Ok((out, missing))
 }
 
 /// Roll converted buckets up to per-account totals for the tree walker,
@@ -434,13 +448,11 @@ pub(crate) fn pnl_change_pct(current: Units, previous: Units) -> Option<f64> {
 }
 
 /// One P&L window in report currency: converted monthly buckets, the
-/// per-account rollup for the tree walker, missing-FX mnemonics and the
-/// window's report currency.
+/// per-account rollup for the tree walker and missing-FX mnemonics.
 struct PnlWindow {
     rows: Vec<RawAccountBalance>,
     converted: Vec<ConvertedBucket>,
     missing: Vec<String>,
-    report_currency: String,
 }
 
 /// Load one P&L window: monthly buckets, month-end conversion and the
@@ -449,15 +461,16 @@ fn fetch_pnl_window(
     conn: &Connection,
     date_from: &str,
     date_to: &str,
+    report_currency: &str,
+    fx_history: &fx::FxHistory,
 ) -> Result<PnlWindow, AppError> {
-    let buckets = fetch_monthly_buckets(conn, date_from, date_to)?;
-    let (converted, missing, report_currency) = convert_buckets(conn, &buckets)?;
+    let buckets = fetch_monthly_buckets(conn, date_from, date_to, PNL_ACCOUNT_TYPES)?;
+    let (converted, missing) = convert_buckets_with_fx(&buckets, report_currency, fx_history)?;
     let rows = roll_up_buckets(&converted);
     Ok(PnlWindow {
         rows,
         converted,
         missing,
-        report_currency,
     })
 }
 
@@ -521,7 +534,17 @@ pub(crate) fn fetch_pnl_report_inner(
             "Start date is after end date. Flip them around".to_string(),
         ));
     }
-    let current = fetch_pnl_window(conn, &date_from, &date_to)?;
+    // Previous period — subtract span to get same-length prior window
+    let (prev_date_from_owned, prev_date_to_owned) = resolve_pnl_prev_window(
+        &date_from,
+        &date_to,
+        prev_date_from.as_deref(),
+        prev_date_to.as_deref(),
+    )?;
+    let report_currency = fx::report_currency_or_empty(conn)?;
+    let fx_history = fx::FxHistory::load(conn)?;
+
+    let current = fetch_pnl_window(conn, &date_from, &date_to, &report_currency, &fx_history)?;
 
     let push_pnl = |r: &RawAccountBalance, indent: i32, total: Units| -> ProfitLossRow {
         ProfitLossRow {
@@ -536,14 +559,13 @@ pub(crate) fn fetch_pnl_report_inner(
         }
     };
 
-    // Previous period — subtract span to get same-length prior window
-    let (prev_date_from_owned, prev_date_to_owned) = resolve_pnl_prev_window(
-        &date_from,
-        &date_to,
-        prev_date_from.as_deref(),
-        prev_date_to.as_deref(),
+    let prev = fetch_pnl_window(
+        conn,
+        &prev_date_from_owned,
+        &prev_date_to_owned,
+        &report_currency,
+        &fx_history,
     )?;
-    let prev = fetch_pnl_window(conn, &prev_date_from_owned, &prev_date_to_owned)?;
 
     // Re-attach inactive placeholder parents (and union prev-only accounts)
     // so the trees keep their hierarchy instead of promoting children to
@@ -566,16 +588,14 @@ pub(crate) fn fetch_pnl_report_inner(
         .sum();
 
     // Union of currencies missing in either window; either window converts at
-    // 1.0 parity, so either can skew its totals. Only currencies on
-    // INCOME/EXPENSE buckets matter here: the trees below drop non-P&L types,
-    // so their mnemonics must not raise a warning.
+    // 1.0 parity, so either can skew its totals. Buckets are already filtered
+    // to INCOME/EXPENSE in SQL, so non-P&L mnemonics never warn.
     let mut missing_set: HashSet<String> = current.missing.into_iter().collect();
     missing_set.extend(prev.missing);
     let pnl_currencies: HashSet<&str> = current
         .converted
         .iter()
         .chain(prev.converted.iter())
-        .filter(|b| b.account_type == "INCOME" || b.account_type == "EXPENSE")
         .filter_map(|b| b.commodity.as_deref())
         .collect();
     let mut missing_fx: Vec<String> = missing_set
@@ -583,11 +603,6 @@ pub(crate) fn fetch_pnl_report_inner(
         .filter(|m| pnl_currencies.contains(m.as_str()))
         .collect();
     missing_fx.sort();
-    let report_currency = if current.report_currency.is_empty() {
-        prev.report_currency
-    } else {
-        current.report_currency
-    };
 
     let prev_income_rows = build_tree(&prev_rows, &["INCOME"], push_pnl);
     let prev_expense_rows = build_tree(&prev_rows, &["EXPENSE"], push_pnl);
@@ -662,8 +677,10 @@ pub(crate) fn fetch_pnl_trend_inner(
             "Start date is after end date. Flip them around".to_string(),
         ));
     }
-    let buckets = fetch_monthly_buckets(conn, &date_from, &date_to)?;
-    let (converted, _, _) = convert_buckets(conn, &buckets)?;
+    let buckets = fetch_monthly_buckets(conn, &date_from, &date_to, PNL_ACCOUNT_TYPES)?;
+    let report_currency = fx::report_currency_or_empty(conn)?;
+    let fx_history = fx::FxHistory::load(conn)?;
+    let (converted, _) = convert_buckets_with_fx(&buckets, &report_currency, &fx_history)?;
     let mut per_month: HashMap<String, (Units, Units)> = HashMap::new();
     for b in &converted {
         if b.account_type == "INCOME" {

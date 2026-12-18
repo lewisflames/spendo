@@ -255,19 +255,23 @@ fn save_tax_roles_inner(
 struct YearActivity {
     by_account: HashMap<String, Units>,
     missing_fx: Vec<String>,
-    report_currency: String,
 }
 
 /// [`YearActivity`] from the cash-flow buckets (month-end FX).
-fn year_activity(conn: &Connection, year: i32) -> Result<YearActivity, AppError> {
+fn year_activity(
+    conn: &Connection,
+    year: i32,
+    report_currency: &str,
+    fx_history: &fx::FxHistory,
+) -> Result<YearActivity, AppError> {
     let from = format!("{year:04}-01-01");
     let to = format!("{year:04}-12-31");
-    let mut buckets = reports::fetch_monthly_buckets(conn, &from, &to)?;
-    // Roles only live on income and expense accounts. Converting the rest
-    // would run investment accounts (priced in a security, not a currency)
-    // through FX and warn about rates that can never exist.
-    buckets.retain(|b| b.account_type == "INCOME" || b.account_type == "EXPENSE");
-    let (converted, missing, report) = reports::convert_buckets(conn, &buckets)?;
+    // Roles only live on income and expense accounts. Filtering in SQL skips
+    // balance-sheet splits and prevents securities (which have no FX rate)
+    // from warning about rates that can never exist.
+    let buckets = reports::fetch_monthly_buckets(conn, &from, &to, reports::PNL_ACCOUNT_TYPES)?;
+    let (converted, missing) =
+        reports::convert_buckets_with_fx(&buckets, report_currency, fx_history)?;
     let mut by_account: HashMap<String, Units> = HashMap::new();
     for b in converted {
         *by_account.entry(b.guid).or_default() += b.amount;
@@ -275,7 +279,6 @@ fn year_activity(conn: &Connection, year: i32) -> Result<YearActivity, AppError>
     Ok(YearActivity {
         by_account,
         missing_fx: missing,
-        report_currency: report,
     })
 }
 
@@ -320,6 +323,8 @@ fn deductible_totals(
     conn: &Connection,
     tag_guid: &str,
     year: i32,
+    report: &str,
+    history: &fx::FxHistory,
     missing: &mut HashSet<String>,
 ) -> Result<(Units, i64), AppError> {
     let from = format!("{year:04}-01-01");
@@ -330,7 +335,7 @@ fn deductible_totals(
     let tagged =
         "EXISTS(SELECT 1 FROM transaction_tags tt WHERE tt.tx_guid = t.guid AND tt.tag_guid = ?1)";
 
-    let mut stmt = conn.prepare(&format!(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT c.mnemonic, strftime('%Y-%m', t.post_date), SUM({amount})
          FROM splits s
          JOIN transactions t ON t.guid = s.tx_guid
@@ -350,23 +355,24 @@ fn deductible_totals(
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
-    let report = fx::report_currency_or_empty(conn)?;
-    let history = fx::FxHistory::load(conn)?;
+    let mut maps: HashMap<String, HashMap<String, f64>> = HashMap::new();
     let mut total = Units::ZERO;
     for (commodity, month, raw) in rows {
         total += match commodity.as_deref() {
-            Some(m) => {
-                let fx_at = history.map_for_date(&utils::month_end(&month)?);
-                fx::convert_units_tracked(raw, m, &report, &fx_at, Some(missing))
+            Some(m) if !report.is_empty() && m != report => {
+                if !maps.contains_key(&month) {
+                    let end = utils::month_end(&month)?;
+                    maps.insert(month.clone(), history.map_for_date(&end));
+                }
+                fx::convert_units_tracked(raw, m, report, &maps[&month], Some(missing))
             }
-            None => raw,
+            _ => raw,
         };
     }
-    let count: i64 = conn.query_row(
-        &format!("SELECT COUNT(*) FROM transactions t WHERE {window} AND {tagged}"),
-        params![tag_guid, from, to],
-        |row| row.get(0),
-    )?;
+    let mut count_stmt = conn.prepare_cached(&format!(
+        "SELECT COUNT(*) FROM transactions t WHERE {window} AND {tagged}"
+    ))?;
+    let count: i64 = count_stmt.query_row(params![tag_guid, from, to], |row| row.get(0))?;
     Ok((total, count))
 }
 
@@ -378,28 +384,54 @@ fn activity_years(
     meta: &HashMap<String, AccountMeta>,
     realized_years: &[i32],
 ) -> Result<Vec<i32>, AppError> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT DISTINCT s.account_guid, CAST(strftime('%Y', t.post_date) AS INTEGER)
-         FROM splits s JOIN transactions t ON t.guid = s.tx_guid
-         WHERE {}",
-        utils::VISIBLE_TX_FILTER
-    ))?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<i32>>(1)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
     let mut years: BTreeSet<i32> = realized_years.iter().copied().collect();
-    for (guid, year) in rows {
-        let Some(year) = year else { continue };
-        match effective_role(&guid, roles, meta) {
-            Some(TaxRole::TaxSettlement) => {
-                years.insert(year - SETTLEMENT_LAG_YEARS);
+    if roles.is_empty() {
+        return Ok(years.into_iter().collect());
+    }
+
+    // Pre-compute the role-bearing accounts (explicit + inherited) in memory so
+    // SQL seeks only those few accounts instead of scanning every split.
+    let mut role_by_account: HashMap<&str, TaxRole> = HashMap::new();
+    for guid in meta.keys().chain(roles.keys()) {
+        if role_by_account.contains_key(guid.as_str()) {
+            continue;
+        }
+        if let Some(role) = effective_role(guid, roles, meta) {
+            role_by_account.insert(guid.as_str(), role);
+        }
+    }
+    if role_by_account.is_empty() {
+        return Ok(years.into_iter().collect());
+    }
+
+    let guids: Vec<&str> = role_by_account.keys().copied().collect();
+    for chunk in guids.chunks(crate::sql::MAX_IN_PARAMS) {
+        let placeholders = (1..=chunk.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT DISTINCT s.account_guid, CAST(strftime('%Y', t.post_date) AS INTEGER)
+             FROM splits s JOIN transactions t ON t.guid = s.tx_guid
+             WHERE {} AND s.account_guid IN ({placeholders})",
+            utils::VISIBLE_TX_FILTER
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter().copied()), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<i32>>(1)?))
+        })?;
+        for row in rows {
+            let (guid, year) = row?;
+            let Some(year) = year else { continue };
+            match role_by_account.get(guid.as_str()) {
+                Some(TaxRole::TaxSettlement) => {
+                    years.insert(year - SETTLEMENT_LAG_YEARS);
+                }
+                Some(_) => {
+                    years.insert(year);
+                }
+                None => {}
             }
-            Some(_) => {
-                years.insert(year);
-            }
-            None => {}
         }
     }
     Ok(years.into_iter().collect())
@@ -417,10 +449,11 @@ pub(crate) fn fetch_tax_summary_inner(
     let meta = reports::fetch_account_meta(conn)?;
     let roles = load_roles(conn)?;
     let settlement_year = year + SETTLEMENT_LAG_YEARS;
+    let report_currency = fx::report_currency_or_empty(conn)?;
+    let fx_history = fx::FxHistory::load(conn)?;
 
-    let current = year_activity(conn, year)?;
-    let settling = year_activity(conn, settlement_year)?;
-    let report_currency = current.report_currency;
+    let current = year_activity(conn, year, &report_currency, &fx_history)?;
+    let settling = year_activity(conn, settlement_year, &report_currency, &fx_history)?;
     let mut missing: HashSet<String> = current
         .missing_fx
         .into_iter()
@@ -475,7 +508,14 @@ pub(crate) fn fetch_tax_summary_inner(
         "" => None,
         guid => match tags::tag_name(conn, guid)? {
             Some(tag_name) => {
-                let (total, transactions) = deductible_totals(conn, guid, year, &mut missing)?;
+                let (total, transactions) = deductible_totals(
+                    conn,
+                    guid,
+                    year,
+                    &report_currency,
+                    &fx_history,
+                    &mut missing,
+                )?;
                 Some(DeductibleTotals {
                     tag_guid: guid.to_string(),
                     tag_name,

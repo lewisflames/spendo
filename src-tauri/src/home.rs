@@ -49,74 +49,115 @@ pub struct OpenedBook {
     pub summary: DataSummary,
 }
 
+struct SummaryBucket {
+    guid: Option<String>,
+    mnemonic: Option<String>,
+    cash_assets: f64,
+    shares: f64,
+    liabilities: f64,
+}
+
+struct TrendRow {
+    ym: String,
+    guid: Option<String>,
+    mnemonic: Option<String>,
+    cash: f64,
+    shares: f64,
+    liabilities: f64,
+}
+
 pub fn get_summary(conn: &Connection) -> Result<DataSummary, AppError> {
     let currency = fx::get_report_currency_mnemonic(conn)?.unwrap_or_else(|| "Unknown".to_string());
 
-    let total_accounts: i64 =
-        conn.query_row("SELECT COUNT(*) FROM accounts", [], |row| row.get(0))?;
+    let total_accounts: i64 = conn
+        .prepare_cached("SELECT COUNT(*) FROM accounts")?
+        .query_row([], |row| row.get(0))?;
 
     // Same visibility window as every other page: future-dated transactions
     // must not inflate totals, the displayed date range or net worth.
-    let total_transactions: i64 = conn.query_row(
-        // Alias the table: VISIBLE_TX_FILTER qualifies its column as `t`.
-        &format!(
-            "SELECT COUNT(*) FROM transactions t WHERE {}",
+    let (total_transactions, earliest_date, latest_date): (i64, Option<String>, Option<String>) = {
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT COUNT(*), substr(MIN(t.post_date), 1, 10), substr(MAX(t.post_date), 1, 10)
+             FROM transactions t
+             WHERE {}",
             utils::VISIBLE_TX_FILTER
-        ),
-        [],
-        |row| row.get(0),
-    )?;
-
-    let (earliest_date, latest_date) = utils::visible_tx_window(conn)?;
+        ))?;
+        stmt.query_row([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+    };
 
     // Net worth in report currency: cash per account currency converted at latest FX,
     // investments marked to market with report-currency-normalized prices.
-    let cash_rows: Vec<(String, String, f64, f64, f64)> = {
-        let mut stmt = conn.prepare(&format!(
+    let cash_rows: Vec<SummaryBucket> = {
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT c.guid, c.mnemonic,
-                        COALESCE(SUM(CASE WHEN a.account_type IN ({})
-                            THEN {} ELSE 0 END), 0) as cash_assets,
-                        COALESCE(SUM(CASE WHEN a.account_type IN ({})
-                            THEN {} ELSE 0 END), 0) as shares,
-                        COALESCE(SUM(CASE WHEN a.account_type IN ({})
-                            THEN {} ELSE 0 END), 0) as liabilities
+                        COALESCE(SUM(CASE WHEN a.account_type IN ({cash})
+                            THEN {raw} ELSE 0 END), 0) as cash_assets,
+                        COALESCE(SUM(CASE WHEN a.account_type IN ({inv})
+                            THEN {qty} ELSE 0 END), 0) as shares,
+                        COALESCE(SUM(CASE WHEN a.account_type IN ({liab})
+                            THEN {raw} ELSE 0 END), 0) as liabilities
                  FROM splits s
                  JOIN accounts a ON a.guid = s.account_guid
-                 JOIN commodities c ON c.guid = a.commodity_guid
+                 LEFT JOIN commodities c ON c.guid = a.commodity_guid
                  JOIN transactions t ON t.guid = s.tx_guid
-                 WHERE {}
+                 WHERE {visible}
+                   AND a.account_type IN ({cash}, {inv}, {liab})
                  GROUP BY c.guid, c.mnemonic",
-            utils::cash_like_types_sql(),
-            utils::RAW_AMOUNT,
-            utils::investment_types_sql(),
-            utils::QUANTITY_AMOUNT,
-            utils::liability_types_sql(),
-            utils::RAW_AMOUNT,
-            utils::VISIBLE_TX_FILTER
+            cash = utils::cash_like_types_sql(),
+            inv = utils::investment_types_sql(),
+            liab = utils::liability_types_sql(),
+            raw = utils::RAW_AMOUNT,
+            qty = utils::QUANTITY_AMOUNT,
+            visible = utils::VISIBLE_TX_FILTER
         ))?;
         let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-            ))
+            Ok(SummaryBucket {
+                guid: row.get(0)?,
+                mnemonic: row.get(1)?,
+                cash_assets: row.get(2)?,
+                shares: row.get(3)?,
+                liabilities: row.get(4)?,
+            })
         })?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
 
-    let fx_map = fx::get_fx_map(conn, None)?;
-    let unified_prices = get_cached_prices_map(conn)?;
+    let needs_fx = cash_rows.iter().any(|b| {
+        (b.cash_assets != 0.0 || b.liabilities != 0.0)
+            && b.mnemonic.as_deref().is_some_and(|m| m != currency)
+    });
+    let fx_map = if needs_fx {
+        fx::get_fx_map(conn, None)?
+    } else {
+        HashMap::new()
+    };
+
+    let needs_prices = cash_rows.iter().any(|b| b.shares != 0.0);
+    let unified_prices = if needs_prices {
+        get_cached_prices_map(conn)?
+    } else {
+        HashMap::new()
+    };
 
     let net_worth: f64 = cash_rows
         .iter()
-        .map(|(guid, mnemonic, cash_assets, shares, liabilities)| {
+        .map(|b| {
             // Liabilities keep their raw (credit-negative) sign, so debt is
-            // added, not subtracted: 40 owed is a raw -40.
-            let cash_val = fx::convert(*cash_assets + *liabilities, mnemonic, &currency, &fx_map);
-            let inv_val = if *shares != 0.0 {
-                unified_prices.get(guid).copied().unwrap_or(0.0) * shares
+            // added, not subtracted: 40 owed is a raw -40. Accounts without a
+            // commodity default to the book's report currency.
+            let row_currency = b.mnemonic.as_deref().unwrap_or(&currency);
+            let cash_val = fx::convert(
+                b.cash_assets + b.liabilities,
+                row_currency,
+                &currency,
+                &fx_map,
+            );
+            let inv_val = if b.shares != 0.0 {
+                b.guid
+                    .as_deref()
+                    .and_then(|g| unified_prices.get(g).copied())
+                    .unwrap_or(0.0)
+                    * b.shares
             } else {
                 0.0
             };
@@ -169,14 +210,14 @@ struct Position {
 pub(crate) fn fetch_net_worth_trend_inner(
     conn: &Connection,
 ) -> Result<Vec<NetWorthPoint>, AppError> {
-    let mut stmt = conn.prepare(&format!(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT substr(t.post_date, 1, 7) as ym, c.guid, c.mnemonic,
                 COALESCE(SUM(CASE WHEN a.account_type IN ({cash}) THEN {raw} ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN a.account_type IN ({inv}) THEN {qty} ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN a.account_type IN ({liab}) THEN {raw} ELSE 0 END), 0)
          FROM splits s
          JOIN accounts a ON a.guid = s.account_guid
-         JOIN commodities c ON c.guid = a.commodity_guid
+         LEFT JOIN commodities c ON c.guid = a.commodity_guid
          JOIN transactions t ON t.guid = s.tx_guid
          WHERE {visible}
            AND a.account_type IN ({cash}, {inv}, {liab})
@@ -189,16 +230,16 @@ pub(crate) fn fetch_net_worth_trend_inner(
         qty = utils::QUANTITY_AMOUNT,
         visible = utils::VISIBLE_TX_FILTER
     ))?;
-    let rows: Vec<(String, String, String, f64, f64, f64)> = stmt
+    let rows: Vec<TrendRow> = stmt
         .query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-                row.get(5)?,
-            ))
+            Ok(TrendRow {
+                ym: row.get(0)?,
+                guid: row.get(1)?,
+                mnemonic: row.get(2)?,
+                cash: row.get(3)?,
+                shares: row.get(4)?,
+                liabilities: row.get(5)?,
+            })
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let Some(first) = rows.first() else {
@@ -206,26 +247,38 @@ pub(crate) fn fetch_net_worth_trend_inner(
     };
 
     let today = Local::now().format("%Y-%m-%d").to_string();
-    let first_month = utils::month_number(&first.0)?;
+    let first_month = utils::month_number(&first.ym)?;
     let last_month = utils::month_number(&today)?;
     let report_currency = fx::report_currency_or_empty(conn)?;
-    let fx_history = fx::FxHistory::load(conn)?;
-    let price_history = PriceHistory::load(conn)?;
+    let has_shares = rows.iter().any(|r| r.shares != 0.0);
+    let needs_fx = has_shares
+        || rows
+            .iter()
+            .any(|r| r.mnemonic.as_deref().is_some_and(|m| m != report_currency));
+    let fx_history = if needs_fx {
+        Some(fx::FxHistory::load(conn)?)
+    } else {
+        None
+    };
+    let price_history = if has_shares {
+        Some(PriceHistory::load(conn)?)
+    } else {
+        None
+    };
 
-    let mut positions: HashMap<String, Position> = HashMap::new();
+    let mut positions: HashMap<Option<String>, Position> = HashMap::new();
     let mut rows = rows.into_iter().peekable();
     let mut trend = Vec::with_capacity((last_month - first_month + 1).max(0) as usize);
     for n in first_month..=last_month {
         let ym = utils::format_month(n);
-        while let Some((_, guid, mnemonic, cash, shares, liabilities)) = rows.next_if(|r| r.0 == ym)
-        {
-            let pos = positions.entry(guid).or_insert_with(|| Position {
-                mnemonic,
+        while let Some(r) = rows.next_if(|r| r.ym == ym) {
+            let pos = positions.entry(r.guid).or_insert_with(|| Position {
+                mnemonic: r.mnemonic.unwrap_or_else(|| report_currency.clone()),
                 ..Default::default()
             });
-            pos.cash += cash;
-            pos.shares += shares;
-            pos.liabilities += liabilities;
+            pos.cash += r.cash;
+            pos.shares += r.shares;
+            pos.liabilities += r.liabilities;
         }
 
         let date = if n == last_month {
@@ -233,16 +286,23 @@ pub(crate) fn fetch_net_worth_trend_inner(
         } else {
             utils::month_end(&ym)?
         };
-        let fx_map = fx_history.map_for_date(&date);
+        let fx_map = match &fx_history {
+            Some(fxh) => fxh.map_for_date(&date),
+            None => HashMap::new(),
+        };
         let (mut assets, mut liabilities) = (0.0, 0.0);
         for (guid, pos) in &positions {
             assets += fx::convert(pos.cash, &pos.mnemonic, &report_currency, &fx_map);
             liabilities -= fx::convert(pos.liabilities, &pos.mnemonic, &report_currency, &fx_map);
             if pos.shares != 0.0 {
-                let price = price_history
-                    .price_as_of(guid, &date, &report_currency, &fx_history)
-                    .unwrap_or(0.0);
-                assets += price * pos.shares;
+                if let (Some(g), Some(ph), Some(fxh)) =
+                    (guid.as_deref(), &price_history, &fx_history)
+                {
+                    let price = ph
+                        .price_as_of(g, &date, &report_currency, fxh)
+                        .unwrap_or(0.0);
+                    assets += price * pos.shares;
+                }
             }
         }
         trend.push(NetWorthPoint {
@@ -282,13 +342,11 @@ pub async fn fetch_home_data(state: State<'_, AppState>) -> Result<HomeDataResul
             });
         }
 
-        let cnt: i64 =
-            conn.query_row("SELECT COUNT(*) as cnt FROM accounts", [], |row| row.get(0))?;
-
+        let summary = get_summary(conn)?;
         Ok(HomeDataResult {
-            has_data: cnt > 0,
+            has_data: summary.total_accounts > 0,
             book_generation,
-            summary: Some(get_summary(conn)?),
+            summary: Some(summary),
         })
     })
     .await
@@ -523,5 +581,26 @@ mod tests {
             get_summary(&conn).unwrap().net_worth
         );
         assert!(trend.iter().all(|p| p.date.as_str() < "9999"));
+    }
+
+    #[test]
+    fn accounts_without_commodity_count_in_report_currency() {
+        let conn = setup();
+        conn.execute(
+            "INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('bare-cash', 'Bare Cash', 'CASH', 'root', 0, NULL),
+                    ('expenses', 'Expenses', 'EXPENSE', 'root', 0, 'c-eur')",
+            [],
+        )
+        .unwrap();
+        add_split(&conn, "t-bare", "2024-02-20", "bare-cash", 2_500, 2_500);
+        // Expense splits must be ignored by the net worth scan.
+        add_split(&conn, "t-exp", "2024-02-21", "expenses", 9_900, 9_900);
+
+        let summary = get_summary(&conn).unwrap();
+        // 35 (checking) + 25 (bare-cash).
+        assert_eq!(summary.net_worth, 60.0);
+        let trend = fetch_net_worth_trend_inner(&conn).unwrap();
+        assert_eq!(trend.last().unwrap().net_worth, 60.0);
     }
 }

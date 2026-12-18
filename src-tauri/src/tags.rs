@@ -218,6 +218,11 @@ fn rename_tag_inner(conn: &Connection, input: &RenameTagInput) -> Result<String,
                  SELECT tx_guid, ?1 FROM transaction_tags WHERE tag_guid = ?2",
                 params![target, input.guid],
             )?;
+            conn.execute(
+                "UPDATE app_settings SET value = ?1
+                 WHERE key = 'tax_deductible_tag' AND value = ?2",
+                params![target, input.guid],
+            )?;
             conn.execute("DELETE FROM tags WHERE guid = ?1", params![input.guid])?;
             Ok(target)
         }
@@ -395,5 +400,57 @@ mod tests {
             delete_tag_inner(&conn, &work),
             Err(AppError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn merge_updates_tax_deductible_tag_setting() {
+        let conn = setup();
+        let old_tag = ensure_tag(&conn, "Deductible Old").unwrap();
+        let target_tag = ensure_tag(&conn, "Deductible").unwrap();
+        let other_tag = ensure_tag(&conn, "Other").unwrap();
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('tax_deductible_tag', ?1)",
+            params![old_tag],
+        )
+        .unwrap();
+
+        // Merging the deductible tag re-points the setting to the survivor.
+        let survivor = rename_tag_inner(
+            &conn,
+            &RenameTagInput {
+                guid: old_tag,
+                name: "deductible".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(survivor, target_tag);
+        let stored: String = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'tax_deductible_tag'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, target_tag);
+
+        // Merging an unrelated tag leaves the deductible setting untouched.
+        let extra = ensure_tag(&conn, "Extra").unwrap();
+        rename_tag_inner(
+            &conn,
+            &RenameTagInput {
+                guid: extra,
+                name: "other".into(),
+            },
+        )
+        .unwrap();
+        let stored_after: String = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'tax_deductible_tag'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_after, target_tag);
+        assert_ne!(stored_after, other_tag);
     }
 }

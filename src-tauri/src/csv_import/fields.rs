@@ -158,27 +158,38 @@ pub(super) fn parse_csv_amount(raw: &str, dot_is_thousands: bool) -> Result<Unit
         if comma_count > 1 {
             normalized = normalized.replace(',', "");
         } else if let Some(pos) = normalized.rfind(',') {
-            let frac_len = normalized.len() - pos - 1;
+            let head = &normalized[..pos];
+            let unsigned_head = head.strip_prefix(['+', '-']).unwrap_or(head);
+            let frac = &normalized[pos + 1..];
+            let frac_len = frac.len();
             if frac_len == 2 || frac_len == 1 {
                 normalized = normalized.replace(',', ".");
             } else if frac_len == 3
-                && normalized.len() > 4
-                && normalized[..pos].chars().all(|c| c.is_ascii_digit())
+                && !unsigned_head.is_empty()
+                && !unsigned_head.starts_with('0')
+                && unsigned_head.chars().all(|c| c.is_ascii_digit())
+                && frac.chars().all(|c| c.is_ascii_digit())
             {
-                // `1,234` thousands — drop the comma; `12,345` likewise.
-                // A 3-digit fraction with a short head is ambiguous, but bank
-                // exports use `1,234.00` (handled above) or `1234,00` for
-                // decimals, so thousands is the safer read here.
+                // `1,234` / `-1,234` / `12,345` thousands — drop the comma.
+                // Unsigned heads starting with `0` (`0,123`, `-0,123`) stay
+                // decimal commas instead of turning into integers.
                 normalized = normalized.replace(',', "");
             } else {
                 normalized = normalized.replace(',', ".");
             }
         }
     } else if has_dot && dot_is_thousands {
-        // Continental file (`1.234` means 1234). Only strip dots when every
-        // group after the first has exactly three digits, so `1.23` stays a
-        // (malformed but better-than-mangled) decimal.
-        if normalized.split('.').skip(1).all(|group| group.len() == 3) {
+        // Continental file (`1.234` means 1234). Only strip dots when the
+        // unsigned head is a nonzero integer group and every following group
+        // has exactly three digits, so `1.23` and `0.123` stay decimals.
+        let mut groups = normalized.split('.');
+        let head = groups.next().unwrap_or("");
+        let unsigned_head = head.strip_prefix(['+', '-']).unwrap_or(head);
+        if !unsigned_head.is_empty()
+            && !unsigned_head.starts_with('0')
+            && unsigned_head.chars().all(|c| c.is_ascii_digit())
+            && groups.all(|group| group.len() == 3 && group.chars().all(|c| c.is_ascii_digit()))
+        {
             normalized = normalized.replace('.', "");
         }
     }
@@ -384,11 +395,12 @@ pub(super) fn load_existing_counts(
     max_date: &str,
 ) -> Result<HashMap<String, i64>, AppError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT substr(t.post_date, 1, 10), s.value_units, COALESCE(t.description, ''), COUNT(*)
              FROM splits s JOIN transactions t ON t.guid = s.tx_guid
              WHERE s.account_guid = ?1
-               AND substr(t.post_date, 1, 10) BETWEEN ?2 AND ?3
+               AND t.post_date >= ?2
+               AND t.post_date < date(?3, '+1 day')
              GROUP BY 1, 2, 3",
         )
         .map_err(AppError::from)?;
@@ -404,7 +416,8 @@ pub(super) fn load_existing_counts(
     let mut out = HashMap::new();
     for row in rows {
         let (date, value_units, desc, count) = row.map_err(AppError::from)?;
-        out.insert(csv_row_hash(&date, value_units, &desc), count);
+        *out.entry(csv_row_hash(&date, value_units, &desc))
+            .or_default() += count;
     }
     Ok(out)
 }

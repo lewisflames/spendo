@@ -33,9 +33,8 @@ pub struct ImportRuleInput {
 }
 
 /// `match_type` values for the generated bindings; checked by `validate_rule_input`.
-#[derive(Serialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
 pub enum MatchType {
     Contains,
     Equals,
@@ -246,21 +245,27 @@ fn move_import_rule_inner(
     fetch_import_rules_inner(conn)
 }
 
+struct CompiledRule {
+    match_type: MatchType,
+    pattern: String,
+    account_guid: String,
+}
+
 /// Snapshot of the rules, ordered by priority. Load once per CSV parse and
 /// call [`RuleMatcher::resolve`] per row instead of querying per row.
 pub(crate) struct RuleMatcher {
-    rules: Vec<(String, String, String)>,
+    rules: Vec<CompiledRule>,
 }
 
 impl RuleMatcher {
     pub(crate) fn load(conn: &Connection) -> Result<Self, AppError> {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT match_type, pattern, account_guid
                  FROM import_rules ORDER BY priority ASC, id ASC",
             )
             .map_err(AppError::from)?;
-        let rules = stmt
+        let rows = stmt
             .query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -268,9 +273,24 @@ impl RuleMatcher {
                     row.get::<_, String>(2)?,
                 ))
             })
-            .map_err(AppError::from)?
-            .collect::<Result<Vec<_>, _>>()
             .map_err(AppError::from)?;
+        let mut rules = Vec::new();
+        for row in rows {
+            let (raw_match_type, raw_pattern, account_guid) = row.map_err(AppError::from)?;
+            let pattern = raw_pattern.trim().to_lowercase();
+            if pattern.is_empty() {
+                continue;
+            }
+            let match_type = match raw_match_type.as_str() {
+                "equals" => MatchType::Equals,
+                _ => MatchType::Contains,
+            };
+            rules.push(CompiledRule {
+                match_type,
+                pattern,
+                account_guid,
+            });
+        }
         Ok(Self { rules })
     }
 
@@ -281,17 +301,13 @@ impl RuleMatcher {
         if needle.is_empty() {
             return None;
         }
-        for (match_type, pattern, account_guid) in &self.rules {
-            let pattern = pattern.trim().to_lowercase();
-            if pattern.is_empty() {
-                continue;
-            }
-            let hit = match match_type.as_str() {
-                "equals" => needle == pattern,
-                _ => needle.contains(&pattern),
+        for rule in &self.rules {
+            let hit = match rule.match_type {
+                MatchType::Equals => needle == rule.pattern,
+                MatchType::Contains => needle.contains(&rule.pattern),
             };
             if hit {
-                return Some(account_guid);
+                return Some(&rule.account_guid);
             }
         }
         None
