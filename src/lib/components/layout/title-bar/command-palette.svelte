@@ -188,7 +188,7 @@
       bind:value={search}
       placeholder="Search or jump to…"
       aria-label="Search or jump to"
-      class="h-full w-full min-w-0 rounded-lg border border-input bg-transparent pr-14 pl-8 text-sm text-foreground transition-colors outline-none select-text placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
+      class="h-full w-full min-w-0 rounded-lg border border-border bg-card pr-14 pl-8 text-sm text-foreground shadow-2xs transition-colors outline-none select-text placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-card"
       onfocus={() => (commandPalette.value = true)}
       onclick={() => (commandPalette.value = true)}
       oninput={() => (commandPalette.value = true)}
@@ -220,7 +220,7 @@
     <div
       bind:this={panelEl}
       data-drag-ignore
-      class="fixed z-50 grid animate-in gap-0 overflow-hidden rounded-lg bg-popover p-0 text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 fade-in-0 slide-in-from-top-2"
+      class="fixed z-50 grid animate-in gap-0 overflow-hidden rounded-lg border border-border bg-popover p-0 text-sm text-popover-foreground shadow-lg duration-100 fade-in-0 slide-in-from-top-2"
       style={panelStyle}
       onmousedown={(e) => e.preventDefault()}
     >

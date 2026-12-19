@@ -104,7 +104,7 @@
                 <div class="text-xs text-muted-foreground">{centerLabel}</div>
               {/if}
               {#if centerValue}
-                <div class="text-sm font-medium tabular-nums">{centerValue}</div>
+                <div class="text-base font-semibold tracking-tight tabular-nums">{centerValue}</div>
               {/if}
             </div>
           </div>

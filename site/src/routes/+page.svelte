@@ -92,7 +92,7 @@
 </svelte:head>
 
 <header class="mx-auto flex max-w-5xl items-center justify-between px-4 py-5 sm:px-6">
-  <a href="#top" class="flex items-center gap-2.5 font-semibold tracking-tight">
+  <a href="#top" class="flex items-center gap-2.5 font-display text-lg font-medium tracking-tight">
     <img src={icon} alt="" class="size-8" />
     Spendo
   </a>
@@ -107,7 +107,7 @@
   <section class="mx-auto max-w-5xl px-4 pt-12 sm:px-6 md:pt-20">
     <div>
       <p class="mb-4 text-sm font-medium text-brand">For macOS and Linux · Free and open source</p>
-      <h1 class="text-4xl font-semibold tracking-tight text-balance sm:text-5xl">
+      <h1 class="font-display text-4xl font-medium tracking-tight text-balance sm:text-5xl">
         Your money, in a file you own.
       </h1>
       <p class="mt-5 max-w-xl text-lg text-pretty text-muted-foreground">
@@ -125,7 +125,7 @@
         </a>
         <a
           href={release.appImage}
-          class="inline-flex items-center gap-2 rounded-lg border bg-card px-4 py-2.5 text-sm font-medium hover:bg-muted"
+          class="inline-flex items-center gap-2 rounded-lg border bg-card px-4 py-2.5 text-sm font-medium shadow-xs hover:bg-muted"
         >
           <ArrowDownToLine class="size-4" />
           Download for Linux
@@ -150,9 +150,11 @@
     <Screenshot shot={SCREENSHOTS.overview} eager />
   </div>
 
-  <section id="features" class="border-t bg-card">
+  <section id="features" class="border-t bg-muted/45 dark:bg-card/45">
     <div class="mx-auto max-w-5xl px-4 py-20 sm:px-6">
-      <h2 class="text-2xl font-semibold tracking-tight">Everything a household ledger needs</h2>
+      <h2 class="font-display text-2xl font-medium tracking-tight sm:text-[1.75rem]">
+        Everything a household ledger needs
+      </h2>
       <p class="mt-2 max-w-2xl text-muted-foreground">
         Double-entry accounts with splits underneath, plain screens on top.
       </p>
@@ -175,7 +177,9 @@
 
   <section id="tour" class="border-t">
     <div class="mx-auto max-w-6xl px-4 py-20 sm:px-6">
-      <h2 class="text-2xl font-semibold tracking-tight">A closer look</h2>
+      <h2 class="font-display text-2xl font-medium tracking-tight sm:text-[1.75rem]">
+        A closer look
+      </h2>
       <p class="mt-2 max-w-2xl text-muted-foreground">
         A made-up household book, as it appears in the app.
       </p>
@@ -193,10 +197,12 @@
     </div>
   </section>
 
-  <section class="border-t bg-card">
+  <section class="border-t bg-muted/45 dark:bg-card/45">
     <div class="mx-auto grid max-w-5xl gap-8 px-4 py-20 sm:px-6 md:grid-cols-2">
       <div>
-        <h2 class="text-2xl font-semibold tracking-tight">Private by design</h2>
+        <h2 class="font-display text-2xl font-medium tracking-tight sm:text-[1.75rem]">
+          Private by design
+        </h2>
         <p class="mt-3 text-muted-foreground">
           There is no Spendo server and nothing to sign up for. The app only goes online to fetch
           security prices from Yahoo Finance and exchange rates from the European Central Bank, and
@@ -204,13 +210,13 @@
         </p>
       </div>
       <ul class="space-y-3 text-sm">
-        <li class="rounded-lg border bg-card p-4">
+        <li class="rounded-lg border bg-card p-4 shadow-xs">
           <span class="font-medium">Yours to keep.</span>
           <span class="text-muted-foreground">
             A book is a standard SQLite database, so your data never depends on the app.</span
           >
         </li>
-        <li class="rounded-lg border bg-card p-4">
+        <li class="rounded-lg border bg-card p-4 shadow-xs">
           <span class="font-medium">Synced your way.</span>
           <span class="text-muted-foreground">
             Keep a book in a Syncthing, Dropbox or iCloud folder. Spendo reloads it when another
@@ -223,9 +229,9 @@
 
   <section id="install" class="border-t">
     <div class="mx-auto max-w-5xl px-4 py-20 sm:px-6">
-      <h2 class="text-2xl font-semibold tracking-tight">Install</h2>
+      <h2 class="font-display text-2xl font-medium tracking-tight sm:text-[1.75rem]">Install</h2>
       <div class="mt-8 grid gap-4 md:grid-cols-3">
-        <div class="rounded-xl border bg-card p-5">
+        <div class="rounded-xl border bg-card p-5 shadow-xs">
           <h3 class="font-medium">macOS</h3>
           <p class="mt-2 text-sm/6 text-muted-foreground">
             Download the <a href={release.mac} class="text-brand hover:underline">universal dmg</a>.
@@ -234,7 +240,7 @@
             → Updates.
           </p>
         </div>
-        <div class="rounded-xl border bg-card p-5">
+        <div class="rounded-xl border bg-card p-5 shadow-xs">
           <h3 class="font-medium">Linux</h3>
           <p class="mt-2 text-sm/6 text-muted-foreground">
             Download the <a href={release.appImage} class="text-brand hover:underline">AppImage</a>,
@@ -249,7 +255,7 @@
             >.
           </p>
         </div>
-        <div class="rounded-xl border bg-card p-5">
+        <div class="rounded-xl border bg-card p-5 shadow-xs">
           <h3 class="font-medium">Arch Linux</h3>
           <p class="mt-2 text-sm/6 text-muted-foreground">
             Install <a

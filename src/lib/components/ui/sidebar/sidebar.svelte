@@ -18,18 +18,17 @@
   class="group peer block text-sidebar-foreground"
   data-state={sidebar.collapsed ? 'collapsed' : 'expanded'}
   data-collapsible={sidebar.collapsed ? 'icon' : 'none'}
-  data-variant="inset"
   data-side="left"
   data-slot="sidebar"
 >
   <div
     data-slot="sidebar-gap"
-    class="relative w-(--sidebar-width) bg-transparent transition-[width] duration-200 ease-linear group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(2)))]"
+    class="relative w-(--sidebar-width) bg-transparent transition-[width] duration-200 ease-linear group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4))+1px)]"
   ></div>
   <div
     data-slot="sidebar-container"
     class={cn(
-      'fixed inset-s-0 z-10 flex w-(--sidebar-width) transition-[left,right,width] duration-200 ease-linear group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(2)))]',
+      'fixed inset-s-0 z-10 flex w-(--sidebar-width) transition-[left,right,width] duration-200 ease-linear group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4))+1px)]',
       className
     )}
     {...restProps}
@@ -37,7 +36,7 @@
     <div
       data-sidebar="sidebar"
       data-slot="sidebar-inner"
-      class="flex size-full flex-col bg-sidebar"
+      class="flex size-full flex-col border-r border-sidebar-border bg-sidebar"
     >
       {@render children?.()}
     </div>

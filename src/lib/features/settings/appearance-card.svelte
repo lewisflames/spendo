@@ -72,12 +72,12 @@
   }
 
   const accents: { value: AccentId; label: string; swatch: string }[] = [
-    { value: 'zinc', label: 'Zinc', swatch: '#71717a' },
-    { value: 'blue', label: 'Blue', swatch: '#2563eb' },
-    { value: 'emerald', label: 'Emerald', swatch: '#059669' },
-    { value: 'amber', label: 'Amber', swatch: '#d97706' },
-    { value: 'rose', label: 'Rose', swatch: '#e11d48' },
-    { value: 'violet', label: 'Violet', swatch: '#7c3aed' },
+    { value: 'zinc', label: 'Zinc', swatch: '#3a352f' },
+    { value: 'blue', label: 'Blue', swatch: '#1357ce' },
+    { value: 'emerald', label: 'Emerald', swatch: '#006e43' },
+    { value: 'amber', label: 'Amber', swatch: '#e18b00' },
+    { value: 'rose', label: 'Rose', swatch: '#ba1037' },
+    { value: 'violet', label: 'Violet', swatch: '#6438ca' },
     { value: 'custom', label: 'Custom', swatch: '' }
   ];
 

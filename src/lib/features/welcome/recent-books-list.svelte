@@ -28,14 +28,16 @@
   });
 </script>
 
-<ul class="-mx-2 flex flex-col">
+<ul
+  class="flex flex-col divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card shadow-xs"
+>
   {#each recentBooks.value as book (book.path)}
     {@const gone = missing.includes(book.path)}
     {@const name = bookDisplayName(book.path)}
-    <li class="group flex items-center gap-1 rounded-lg pr-1 hover:bg-accent">
+    <li class="group flex items-center gap-1 pr-2 transition-colors hover:bg-muted/50">
       <button
         type="button"
-        class="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-2 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed"
+        class="flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset disabled:cursor-not-allowed"
         disabled={disabled || gone}
         onclick={() => onOpen(book.path)}
       >

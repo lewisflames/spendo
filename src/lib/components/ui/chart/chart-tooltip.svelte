@@ -124,7 +124,7 @@
   <div
     bind:this={ref}
     class={cn(
-      'grid min-w-[10rem] gap-2 rounded-lg bg-popover p-2.5 text-xs text-popover-foreground shadow-md ring-1 ring-foreground/10',
+      'grid min-w-[10rem] gap-2 rounded-lg border border-border bg-popover p-2.5 text-xs text-popover-foreground shadow-md',
       className
     )}
     {...restProps}

@@ -13,7 +13,10 @@
 <thead
   bind:this={ref}
   data-slot="table-header"
-  class={cn('sticky top-0 z-10 [&_tr]:border-b', className)}
+  class={cn(
+    'sticky top-0 z-10 bg-muted/65 [&_tr]:border-b [&_tr]:border-border [&_tr]:hover:bg-transparent',
+    className
+  )}
   {...restProps}
 >
   {@render children?.()}

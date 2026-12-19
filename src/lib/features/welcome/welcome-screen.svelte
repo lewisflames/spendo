@@ -116,14 +116,18 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <div class="relative grid flex-1 gap-(--page-gap) @3xl:grid-cols-[5fr_6fr]">
-  <aside class="flex flex-col gap-8 rounded-xl border bg-muted/40 p-6 @3xl:p-10">
+  <aside
+    class="relative flex flex-col gap-8 overflow-hidden rounded-xl border border-border bg-card p-6 shadow-xs @3xl:p-10"
+  >
+    <div aria-hidden="true" class="absolute top-0 right-10 h-7 w-3 rounded-b-sm bg-warning"></div>
+
     <div class="flex items-center gap-3">
       <img src="/favicon.svg" alt="" class="size-10" />
-      <span class="text-2xl font-semibold tracking-tighter">spendo</span>
+      <span class="font-display text-2xl font-medium">spendo</span>
     </div>
 
     <div class="flex flex-col gap-3">
-      <h1 class="text-3xl font-bold tracking-tight text-balance @5xl:text-4xl">
+      <h1 class="font-display text-3xl font-medium tracking-tight text-balance @5xl:text-4xl">
         Your money, kept on this machine.
       </h1>
       <p class="max-w-sm text-sm text-pretty text-muted-foreground">
@@ -135,7 +139,12 @@
     <ul class="hidden flex-col gap-4 @3xl:flex">
       {#each FEATURES as feature (feature.title)}
         <li class="flex gap-3">
-          <feature.icon aria-hidden="true" class="mt-0.5 size-4 shrink-0 text-primary" />
+          <span
+            aria-hidden="true"
+            class="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary dark:bg-primary/15"
+          >
+            <feature.icon class="size-4" />
+          </span>
           <div class="flex flex-col">
             <span class="text-sm font-medium">{feature.title}</span>
             <span class="text-xs text-muted-foreground">{feature.detail}</span>
@@ -144,7 +153,7 @@
       {/each}
     </ul>
 
-    <footer class="mt-auto font-mono text-xs text-muted-foreground">
+    <footer class="mt-auto border-t border-border/60 pt-4 font-mono text-xs text-muted-foreground">
       Spendo{appVersion ? ` ${appVersion}` : ''} ·
       <a
         class="rounded-sm underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
@@ -156,7 +165,7 @@
   <section
     class="@container mx-auto flex w-full max-w-md flex-col justify-center gap-6 py-6 @3xl:py-10"
   >
-    <h2 class="text-lg font-semibold tracking-tight">
+    <h2 class="font-display text-2xl font-medium tracking-tight">
       {recentBooks.value.length > 0 ? 'Welcome back' : 'Get started'}
     </h2>
 
@@ -164,14 +173,16 @@
 
     {#if recentBooks.value.length > 0}
       <div class="flex flex-col gap-2">
-        <h3 class="text-xs font-medium text-muted-foreground">Recent books</h3>
+        <h3 class="text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
+          Recent books
+        </h3>
         <RecentBooksList disabled={busy !== null} onOpen={handleOpenPath} />
       </div>
     {/if}
 
     {#if inTauri}
       <div
-        class="flex items-center gap-3 rounded-xl border-2 border-dashed p-4 text-sm text-muted-foreground"
+        class="flex items-center gap-3 rounded-xl border-2 border-dashed border-border/80 bg-card/60 p-4 text-sm text-muted-foreground"
       >
         <FileDown aria-hidden="true" class="size-5 shrink-0" />
         <div class="flex flex-col">
