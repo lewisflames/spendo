@@ -39,6 +39,10 @@
     // override the default stroke color of lines
     '[&_.lc-line]:stroke-border/50',
 
+    // Whisper-subtle dashed warm horizontal gridlines (Cartesian Y grid only,
+    // leaving radial grid circles/lines, axis rules and bar strokes untouched)
+    '[&_.lc-line.lc-grid-y-rule]:stroke-border/70 [&_.lc-line.lc-grid-y-rule]:[stroke-dasharray:3_4]',
+
     // by default, layerchart shows a line intersecting the point when hovering, this hides that
     '[&_.lc-highlight-line]:stroke-0',
 

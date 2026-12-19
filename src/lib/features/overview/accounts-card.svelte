@@ -35,13 +35,18 @@
         <Landmark aria-hidden="true" class="size-4 text-muted-foreground" />
       {/snippet}
       {#snippet action()}
-        <Button variant="ghost" size="sm" href={resolve('/accounts')}>
+        <Button
+          variant="ghost"
+          size="sm"
+          class="text-muted-foreground hover:text-foreground"
+          href={resolve('/accounts')}
+        >
           All accounts
           <ArrowRight aria-hidden="true" class="size-3.5" />
         </Button>
       {/snippet}
     </IconCardHeader>
-    <Card.Content class="flex flex-col gap-4 text-sm">
+    <Card.Content class="flex flex-col gap-3 text-sm">
       {#if !res.data}
         {#each [0, 1] as section (section)}
           <div class="flex flex-col gap-2" aria-hidden="true">
@@ -57,7 +62,10 @@
         </p>
       {:else}
         {#each sections as section (section.category)}
-          <section class="flex flex-col gap-1.5" aria-label={section.label}>
+          <section
+            class="flex flex-col gap-2 border-t border-border/60 pt-3 first:border-t-0 first:pt-0"
+            aria-label={section.label}
+          >
             <div class="flex items-baseline justify-between gap-3 font-medium">
               <span>{section.label}</span>
               <Amount units={section.total} weight="semibold" />
@@ -65,7 +73,7 @@
             {#if section.rows.length === 0}
               <p class="text-muted-foreground">Nothing held here.</p>
             {:else}
-              <ul class="flex flex-col gap-1">
+              <ul class="flex flex-col gap-1.5 border-l border-border/70 pl-2.5">
                 {#each section.rows as row (row.node.guid)}
                   <li class="flex items-baseline justify-between gap-3">
                     <a

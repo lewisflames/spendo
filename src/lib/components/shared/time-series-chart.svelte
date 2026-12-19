@@ -17,7 +17,7 @@
   import * as Chart from '$lib/components/ui/chart';
   import ChartTooltipRow from '$lib/components/ui/chart/chart-tooltip-row.svelte';
   import { Skeleton } from '$lib/components/ui/skeleton';
-  import { AreaChart, BarChart } from 'layerchart';
+  import { Area, AreaChart, BarChart, LinearGradient } from 'layerchart';
   import {
     formatCurrency,
     formatDate,
@@ -86,6 +86,9 @@
     action?: Snippet;
   } = $props();
 
+  const uid = $props.id();
+  const gradientPrefix = `ts-area-${uid.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+
   let dateRange = $state<ChartRange>('All');
 
   let rangeThreshold = $derived.by(() => {
@@ -133,6 +136,10 @@
     return filtered.length > 0 ? filtered : series;
   });
 
+  let lineSeriesKeys = $derived(
+    new Set(visibleSeries.filter((s) => s.kind === 'line').map((s) => s.key))
+  );
+
   // A line chart has no fill to anchor it, so its extremes get some air
   // instead of running along the frame.
   let linesOnly = $derived(visibleSeries.every((s) => s.kind === 'line'));
@@ -141,18 +148,8 @@
     Object.fromEntries(visibleSeries.map((s) => [s.key, { label: s.label, color: s.color }]))
   );
 
-  let barSeries = $derived(
+  let chartSeries = $derived(
     visibleSeries.map((s) => ({ key: s.key, label: s.label, color: s.color }))
-  );
-
-  let areaSeries = $derived(
-    visibleSeries.map((s) => ({
-      key: s.key,
-      label: s.label,
-      color: s.color,
-      // Later series draw on top, so a line reads over an earlier area.
-      props: s.kind === 'line' ? { fillOpacity: 0, line: { 'stroke-width': 2 } } : undefined
-    }))
   );
 
   // Locale-aware axis ticks: layerchart defaults to English month names, so
@@ -204,17 +201,15 @@
   }
 
   const barChartProps = {
-    // layerchart outlines bars in black; a card-coloured edge only
-    // separates stacked segments.
-    bars: { stroke: 'var(--color-card)' },
+    // layerchart outlines bars in black; a card-coloured edge separates
+    // stacked segments. Leave `rounded` to BarChart so grouped bars round
+    // their outer edge and stacked bars round only the top segment per row.
+    bars: { stroke: 'var(--color-card)', radius: 3 },
     xAxis: { format: xBarTickFormatter },
     yAxis: { format: yTickFormatter }
   };
 
   const areaChartProps = {
-    area: {
-      curve: curveStepAfter
-    },
     // d3 snaps the tick count to a time interval and has nothing
     // between 3 months and a year, so ticks can land at half the
     // spacing: 140px keeps "Mon Year" labels (~52px) evenly apart.
@@ -254,14 +249,18 @@
       </div>
       <div class="flex items-start gap-2">
         {#if showRangeFilter}
-          <div class="flex flex-wrap gap-1" role="group" aria-label="Chart date range">
+          <div
+            class="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-border/60 bg-muted p-0.5"
+            role="group"
+            aria-label="Chart date range"
+          >
             {#each rangeOptions as opt (opt.value)}
               <button
                 type="button"
                 class="rounded-md px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring {dateRange ===
                 opt.value
-                  ? 'bg-primary text-primary-foreground'
-                  : 'text-muted-foreground hover:bg-muted'}"
+                  ? 'bg-card text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'}"
                 aria-pressed={dateRange === opt.value}
                 aria-label={opt.value === 'All' ? 'Show all dates' : `Show last ${opt.value}`}
                 onclick={() => (dateRange = opt.value)}
@@ -299,7 +298,7 @@
             seriesLayout={stacked ? 'stack' : 'group'}
             yNice={false}
             axis
-            series={barSeries}
+            series={chartSeries}
             padding={CHART_PADDING}
             bandPadding={0.4}
             groupPadding={0.15}
@@ -323,10 +322,41 @@
             yNice={false}
             yPadding={linesOnly ? [12, 12] : undefined}
             axis
-            series={areaSeries}
+            series={chartSeries}
             padding={CHART_PADDING}
             props={areaChartProps}
           >
+            {#snippet marks({ context })}
+              {#each context.series.visibleSeries as s, i (s.key)}
+                {#if lineSeriesKeys.has(s.key)}
+                  <!-- Later series draw on top, so a line reads over an earlier area. -->
+                  <Area
+                    seriesKey={s.key}
+                    curve={curveStepAfter}
+                    fillOpacity={0}
+                    line={{ stroke: s.color, strokeWidth: 2 }}
+                  />
+                {:else}
+                  <LinearGradient
+                    id={`${gradientPrefix}-${i}-${s.key.replace(/[^a-zA-Z0-9_-]/g, '_')}`}
+                    vertical
+                  >
+                    {#snippet stopsContent()}
+                      <stop offset="0%" stop-color={s.color} stop-opacity={0.24} />
+                      <stop offset="100%" stop-color={s.color} stop-opacity={0} />
+                    {/snippet}
+                    {#snippet children({ gradient })}
+                      <Area
+                        seriesKey={s.key}
+                        curve={curveStepAfter}
+                        fill={gradient}
+                        line={{ stroke: s.color, strokeWidth: 2 }}
+                      />
+                    {/snippet}
+                  </LinearGradient>
+                {/if}
+              {/each}
+            {/snippet}
             {#snippet tooltip()}
               <Chart.Tooltip
                 labelFormatter={formatTooltipLabel}

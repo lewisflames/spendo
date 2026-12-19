@@ -48,7 +48,9 @@
   {/if}
   <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
     <div class="flex min-w-0 shrink grow basis-80 flex-col gap-1">
-      <h1 class="text-2xl font-semibold tracking-tight break-words">{title}</h1>
+      <h1 class="font-display text-[1.75rem] leading-tight font-medium tracking-tight break-words">
+        {title}
+      </h1>
       {#if description !== undefined}
         {#if typeof description === 'function'}
           <!-- min-h-5 reserves the text-sm line height so an empty description

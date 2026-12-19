@@ -1,7 +1,6 @@
 <script lang="ts">
   import * as Card from '$lib/components/ui/card';
   import { Skeleton } from '$lib/components/ui/skeleton';
-  import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import { cn } from '$lib/utils';
   import {
     clampZero,
@@ -66,6 +65,13 @@
 
   let changeValue = $derived(change ? clampZero(change.difference) : null);
 
+  let changePillClass = $derived.by(() => {
+    if (changeValue === null || (!(changeValue > 0) && !(changeValue < 0))) return '';
+    return changeValue > 0 === positiveGood
+      ? 'inline-flex items-center rounded-full bg-success/10 px-1.5 py-0.5 font-medium text-success dark:bg-success/16'
+      : 'inline-flex items-center rounded-full bg-destructive/10 px-1.5 py-0.5 font-medium text-destructive dark:bg-destructive/16';
+  });
+
   let resultValue = $derived(
     tone === 'result' && result !== null && result !== undefined ? clampZero(result) : null
   );
@@ -88,7 +94,11 @@
   });
 </script>
 
-<Card.Root class={href ? 'relative transition-colors hover:bg-muted/50' : undefined}>
+<Card.Root
+  class={href
+    ? 'relative transition-[border-color,box-shadow] hover:border-primary/40 hover:shadow-sm'
+    : undefined}
+>
   {#if href && !loading}
     <!-- Stretched link: the whole card is clickable, middle-click and keyboard included. -->
     <!-- eslint-disable svelte/no-navigation-without-resolve -- callers pass resolved hrefs -->
@@ -100,46 +110,44 @@
     <!-- eslint-enable svelte/no-navigation-without-resolve -->
   {/if}
   {#if loading}
-    <Card.Header>
+    <Card.Header class="flex flex-row items-center justify-between gap-2 space-y-0">
       <Skeleton class="h-4 w-20" />
+      {#if icon}
+        <Skeleton class="size-6 shrink-0 rounded-md" />
+      {/if}
     </Card.Header>
     <Card.Content>
       <Skeleton class="h-7 w-28" />
     </Card.Content>
   {:else}
-    {#if icon}
-      <IconCardHeader {title}>
-        {#snippet icon()}
+    <Card.Header class="flex flex-row items-center justify-between gap-2 space-y-0">
+      <Card.Title class="text-xs font-medium text-muted-foreground">{title}</Card.Title>
+      {#if icon}
+        <span
+          class="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground [&_svg]:size-3.5"
+        >
           {@render icon()}
-        {/snippet}
-      </IconCardHeader>
-    {:else}
-      <Card.Header>
-        <Card.Title>{title}</Card.Title>
-      </Card.Header>
-    {/if}
+        </span>
+      {/if}
+    </Card.Header>
     {#if shown !== undefined}
       <Card.Content>
         {#if typeof shown === 'function'}
-          <div class={cn('text-2xl font-bold tracking-tight tabular-nums', toneClass)}>
+          <div class={cn('text-2xl font-semibold tracking-tight tabular-nums', toneClass)}>
             {@render shown()}
           </div>
         {:else}
-          <p class={cn('text-2xl font-bold tracking-tight tabular-nums', toneClass)}>{shown}</p>
+          <p class={cn('text-2xl font-semibold tracking-tight tabular-nums', toneClass)}>{shown}</p>
         {/if}
         {#if change && changeValue !== null}
-          <p class="mt-1 text-xs text-muted-foreground tabular-nums">
+          <p class="mt-1.5 text-xs leading-relaxed text-muted-foreground tabular-nums">
             {#if changeValue === 0}
               No change {change.label}
             {:else if change.pct === null}
-              <span class={cn('font-medium', resultColor(changeValue, positiveGood))}
-                >{withSign(format(changeValue), changeValue)}</span
-              >
+              <span class={changePillClass}>{withSign(format(changeValue), changeValue)}</span>
               {change.label}
             {:else}
-              <span class={cn('font-medium', resultColor(changeValue, positiveGood))}
-                >{fmtPct(change.pct)}</span
-              >
+              <span class={changePillClass}>{fmtPct(change.pct)}</span>
               · {withSign(format(changeValue), changeValue)}
               {change.label}
             {/if}

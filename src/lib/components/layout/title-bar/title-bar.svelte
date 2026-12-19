@@ -49,7 +49,7 @@
 <!-- Handlers implement Tauri window dragging/maximize, not document interaction. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <header
-  class="flex h-10 shrink-0 items-center select-none"
+  class="flex h-10 shrink-0 items-center border-b border-border bg-sidebar select-none"
   data-title-bar={mode}
   data-tauri-drag-region={custom ? 'true' : undefined}
   ondblclick={custom ? onHeaderDoubleClick : undefined}

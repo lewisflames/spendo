@@ -52,7 +52,6 @@
     journalIgnoreWarning,
     refreshJournalIgnore
   } from '$lib/stores/journal-ignore.svelte';
-  import { cn } from '$lib/utils';
   import { Sonner, toast } from '$lib/components/ui/sonner';
   import KeyboardShortcutsDialog from '$lib/components/layout/keyboard-shortcuts-dialog.svelte';
   import AccountDialog from '$lib/features/accounts/account-dialog.svelte';
@@ -213,9 +212,6 @@
 
   // Chrome is always mounted now; only the sidebar and the title bar's search
   // depend on having a book.
-  // While book-less (welcome) the inset panel keeps its frame through the
-  // explicit classes below, because Sidebar.Inset’s peer-driven styles
-  // (rounded corners, gutter) need a rendered Sidebar.Root to match.
   let showSidebar = $derived(!!dbSession.value);
 
   // Keep the sidebar badges current: they refresh on navigation, when a book
@@ -381,13 +377,13 @@
 <svelte:window onfocus={onWindowFocus} />
 
 <div class="[--header-height:calc(--spacing(10))]">
-  <Sidebar.Provider class={cn('flex flex-col', !showSidebar && 'bg-sidebar')}>
+  <Sidebar.Provider class="flex flex-col">
     <TitleBar showSidebarTrigger={showSidebar} showSearch={showSidebar} />
     <div class="flex flex-1 overflow-hidden">
       {#if showSidebar}
         <AppSidebar />
       {/if}
-      <Sidebar.Inset class={cn('min-w-0', !showSidebar && 'mx-2 mb-2 rounded-xl shadow-sm')}>
+      <Sidebar.Inset class="min-w-0">
         <main id="main-content" class="flex flex-1 flex-col overflow-auto p-(--page-padding)">
           <!-- `@container`: page grids respond to the content width, not the
                window, so the sidebar never leaves them cramped. -->

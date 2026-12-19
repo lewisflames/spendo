@@ -71,7 +71,12 @@
         <CalendarClock aria-hidden="true" class="size-4 text-muted-foreground" />
       {/snippet}
       {#snippet action()}
-        <Button variant="ghost" size="sm" href={resolve('/scheduled')}>
+        <Button
+          variant="ghost"
+          size="sm"
+          class="text-muted-foreground hover:text-foreground"
+          href={resolve('/scheduled')}
+        >
           All schedules
           <ArrowRight aria-hidden="true" class="size-3.5" />
         </Button>
@@ -89,10 +94,10 @@
           Nothing scheduled. Set up rent, subscriptions or paydays on Scheduled.
         </p>
       {:else}
-        <ul class="flex flex-col gap-2.5">
+        <ul class="flex flex-col divide-y divide-border/60">
           {#each upcoming.items as schedule (schedule.guid)}
             {@const status = scheduleStatus(schedule, today)}
-            <li class="flex items-center justify-between gap-3">
+            <li class="flex items-center justify-between gap-3 py-2 first:pt-0 last:pb-0">
               <div class="flex min-w-0 flex-col">
                 {#if writable}
                   <a

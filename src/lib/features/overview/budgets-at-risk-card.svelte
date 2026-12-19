@@ -39,7 +39,12 @@
         <Gauge aria-hidden="true" class="size-4 text-muted-foreground" />
       {/snippet}
       {#snippet action()}
-        <Button variant="ghost" size="sm" href={resolve('/budgets')}>
+        <Button
+          variant="ghost"
+          size="sm"
+          class="text-muted-foreground hover:text-foreground"
+          href={resolve('/budgets')}
+        >
           All budgets
           <ArrowRight aria-hidden="true" class="size-3.5" />
         </Button>
@@ -59,9 +64,11 @@
       {:else if atRisk.length === 0}
         <p class="text-muted-foreground">Every budget is on pace this year. Nicely done.</p>
       {:else}
-        <ul class="flex flex-col gap-3">
+        <ul class="flex flex-col divide-y divide-border/60">
           {#each atRisk as row (row.guid)}
-            <li class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <li
+              class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2 first:pt-0 last:pb-0"
+            >
               <div class="flex min-w-0 flex-col">
                 <a
                   href="{resolve('/budgets/[accountGuid]', {

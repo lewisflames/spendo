@@ -76,13 +76,13 @@
 
 <Sidebar.Root class="top-(--header-height) h-[calc(100svh-var(--header-height))]!">
   <Sidebar.Content class="group-data-[collapsible=icon]:gap-2">
-    <Sidebar.Group class="pr-0 pb-1">
+    <Sidebar.Group class="pt-2 pb-1">
       <Sidebar.Menu>
         <Sidebar.MenuItem>
           <!-- A read-only book keeps the button in place, disabled, with the
                reason as its hint. -->
           <Sidebar.MenuButton
-            class="bg-sidebar-primary text-sidebar-primary-foreground hover:bg-sidebar-primary/90 hover:text-sidebar-primary-foreground active:bg-sidebar-primary/90 active:text-sidebar-primary-foreground aria-disabled:pointer-events-auto aria-disabled:cursor-not-allowed"
+            class="border border-sidebar-primary bg-sidebar-primary text-sidebar-primary-foreground shadow-xs hover:bg-sidebar-primary/90 hover:text-sidebar-primary-foreground active:bg-sidebar-primary/90 active:text-sidebar-primary-foreground aria-disabled:pointer-events-auto aria-disabled:cursor-not-allowed"
             tooltipContent={readOnly ? undefined : 'New transaction'}
           >
             {#snippet child({ props })}
@@ -110,7 +110,7 @@
     </Sidebar.Group>
 
     {#each groups as group (group.label)}
-      <Sidebar.Group class="pr-0">
+      <Sidebar.Group>
         <Sidebar.GroupLabel>{group.label}</Sidebar.GroupLabel>
         <Sidebar.GroupContent>
           <Sidebar.Menu>
@@ -148,7 +148,7 @@
       </Sidebar.Group>
     {/each}
   </Sidebar.Content>
-  <Sidebar.Footer class="pr-0">
+  <Sidebar.Footer class="border-t border-sidebar-border/70">
     <Sidebar.Menu>
       {#if updateEntry}
         <Sidebar.MenuItem>
@@ -181,11 +181,15 @@
                 size="lg"
                 class="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
               >
-                <Database aria-hidden="true" />
+                <span
+                  class="flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-card text-muted-foreground group-data-[collapsible=icon]:size-auto group-data-[collapsible=icon]:border-0 group-data-[collapsible=icon]:bg-transparent"
+                >
+                  <Database aria-hidden="true" />
+                </span>
                 <div
                   class="grid min-w-0 flex-1 text-left leading-tight group-data-[collapsible=icon]:sr-only"
                 >
-                  <span class="truncate font-medium">{bookName}</span>
+                  <span class="truncate font-medium text-sidebar-foreground">{bookName}</span>
                   {#if bookSubtitle}
                     <span class="truncate text-xs text-muted-foreground">{bookSubtitle}</span>
                   {/if}

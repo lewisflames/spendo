@@ -13,10 +13,7 @@
 <main
   bind:this={ref}
   data-slot="sidebar-inset"
-  class={cn(
-    'relative flex w-full flex-1 flex-col bg-background peer-data-[variant=inset]:m-2 peer-data-[variant=inset]:mt-0 peer-data-[variant=inset]:rounded-xl peer-data-[variant=inset]:shadow-sm',
-    className
-  )}
+  class={cn('relative flex w-full flex-1 flex-col bg-background', className)}
   {...restProps}
 >
   {@render children?.()}
