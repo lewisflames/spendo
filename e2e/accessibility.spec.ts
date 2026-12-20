@@ -144,20 +144,21 @@ for (const visit of [...Object.values(ROUTES).flat(), ...OTHER]) {
 }
 
 // The other tests only see the default accent. An accent mostly changes filled
-// buttons, so this measures one per fill token instead of every page again.
-test('text on filled buttons is readable in every accent', async ({ page }) => {
+// buttons and active tinted surfaces, so this measures one per accent text token
+// instead of every page again.
+test('accented buttons and active nav items are readable in every accent', async ({ page }) => {
   const css = readFileSync(fileURLToPath(new URL('../src/app.css', import.meta.url)), 'utf8');
   // Zinc is the base palette and has no block of its own.
   const accents = new Set(['zinc', ...[...css.matchAll(/data-accent='(\w+)'/g)].map((m) => m[1])]);
   expect(accents.size).toBeGreaterThan(1);
 
   await openVisit(page, ROUTES['/accounts'][0]);
-  // The element that holds each button's text, which is what axe reports.
+  // The element that holds each token's text, which is what axe reports.
   const labels = {
     '--primary': page.getByRole('button', { name: 'New account' }),
-    '--sidebar-primary': page
-      .getByRole('link', { name: 'New transaction' })
-      .getByText('New transaction')
+    '--primary-text': page
+      .getByRole('link', { name: 'Accounts', exact: true })
+      .getByText('Accounts')
   };
   for (const [token, label] of Object.entries(labels)) {
     await label.evaluate((el, token) => el.setAttribute('data-axe-token', token), token);

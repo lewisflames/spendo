@@ -13,7 +13,7 @@
 
 <div
   data-slot="command-input-wrapper"
-  class="flex h-10 items-center gap-2 border-b px-3 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:opacity-50"
+  class="flex h-10 items-center gap-2 border-b border-border px-3 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:opacity-50"
 >
   <SearchIcon aria-hidden="true" />
   <CommandPrimitive.Input

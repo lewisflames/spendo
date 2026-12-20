@@ -72,12 +72,12 @@
   }
 
   const accents: { value: AccentId; label: string; swatch: string }[] = [
-    { value: 'zinc', label: 'Zinc', swatch: '#71717a' },
-    { value: 'blue', label: 'Blue', swatch: '#2563eb' },
-    { value: 'emerald', label: 'Emerald', swatch: '#059669' },
-    { value: 'amber', label: 'Amber', swatch: '#d97706' },
-    { value: 'rose', label: 'Rose', swatch: '#e11d48' },
-    { value: 'violet', label: 'Violet', swatch: '#7c3aed' },
+    { value: 'zinc', label: 'Zinc', swatch: '#525866' },
+    { value: 'blue', label: 'Blue', swatch: '#2657d6' },
+    { value: 'emerald', label: 'Emerald', swatch: '#0f8c66' },
+    { value: 'amber', label: 'Amber', swatch: '#d98218' },
+    { value: 'rose', label: 'Rose', swatch: '#d6335c' },
+    { value: 'violet', label: 'Violet', swatch: '#6f45e0' },
     { value: 'custom', label: 'Custom', swatch: '' }
   ];
 
@@ -207,7 +207,7 @@
     <SettingSelectRow
       label="Density"
       labelFor="setting-density"
-      description="Squeeze a little more onto each page"
+      description="Tightens page margins, KPI strips and table rows"
     >
       <Select.Root
         type="single"

@@ -61,22 +61,87 @@ function isHexColorOrNull(v: unknown): v is string | null {
   return v === null || isHexColor(v);
 }
 
-/** Readable text color (near-white or near-black) on top of a custom hex primary. */
-function customPrimaryForeground(hex: string): string {
-  const channel = (i: number) => {
-    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
-    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-  };
-  const luminance = 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
-  return luminance > 0.18 ? '#18181b' : '#fafafa';
+type Rgb = readonly [number, number, number];
+
+function parseHexRgb(hex: string): Rgb {
+  return [
+    parseInt(hex.slice(1, 3), 16) / 255,
+    parseInt(hex.slice(3, 5), 16) / 255,
+    parseInt(hex.slice(5, 7), 16) / 255
+  ];
 }
 
-/** Inline `<html>` overrides for a user-picked primary: rings, sidebar and chart-1 follow it. */
-function customAccentVars(hex: string): Record<string, string> {
+function relativeLuminance([r, g, b]: Rgb): number {
+  const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function contrastRatio(a: Rgb, b: Rgb): number {
+  const la = relativeLuminance(a);
+  const lb = relativeLuminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+function mixRgb(a: Rgb, pct: number, b: Rgb): Rgb {
+  const t = pct / 100;
+  return [a[0] * t + b[0] * (1 - t), a[1] * t + b[1] * (1 - t), a[2] * t + b[2] * (1 - t)];
+}
+
+// Reference sRGB approximations of the light and dark surfaces in `src/app.css`
+// so custom `--primary-text` clears >= 4.8:1 contrast on cards, sidebar, muted
+// surfaces and its own `--primary-soft` tint in both themes.
+const LIGHT_FG_RGB: Rgb = [0.039, 0.055, 0.082];
+const DARK_FG_RGB: Rgb = [0.933, 0.941, 0.957];
+const LIGHT_REF_SURFACES: readonly Rgb[] = [
+  [0.922, 0.933, 0.949], // --sidebar
+  [1, 1, 1] // --card
+];
+const DARK_REF_SURFACES: readonly Rgb[] = [
+  [0.082, 0.094, 0.125], // --card
+  [0.106, 0.122, 0.157] // --muted
+];
+
+/** Readable text color (near-white or cool-slate near-black) on top of a custom hex primary. */
+function customPrimaryForeground(hex: string): string {
+  const rgb = parseHexRgb(hex);
+  const darkInk: Rgb = [0.039, 0.055, 0.082]; // #0a0e15
+  const lightInk: Rgb = [0.988, 0.988, 0.992]; // #fcfcfd
+  return contrastRatio(rgb, darkInk) >= contrastRatio(rgb, lightInk) ? '#0a0e15' : '#fcfcfd';
+}
+
+/**
+ * Contrast-safe `--primary-text` expression for a custom hex accent: preserves
+ * as much of the chosen hex as possible while mixing toward `var(--foreground)`
+ * until it reaches >= 4.8:1 across the active theme's surfaces and soft tint.
+ */
+function customPrimaryText(hex: string, dark: boolean): string {
+  const rgb = parseHexRgb(hex);
+  const fg = dark ? DARK_FG_RGB : LIGHT_FG_RGB;
+  const surfaces = dark ? DARK_REF_SURFACES : LIGHT_REF_SURFACES;
+  const softAlpha = dark ? 0.16 : 0.1;
+  for (let pct = 100; pct >= 0; pct -= 2) {
+    const candidate = mixRgb(rgb, pct, fg);
+    const passes = surfaces.every(
+      (surface) =>
+        contrastRatio(candidate, surface) >= 4.8 &&
+        contrastRatio(candidate, mixRgb(rgb, softAlpha * 100, surface)) >= 4.8
+    );
+    if (passes) {
+      return pct === 100 ? hex : `color-mix(in srgb, ${hex} ${pct}%, var(--foreground))`;
+    }
+  }
+  return 'var(--foreground)';
+}
+
+/** Inline `<html>` overrides for a user-picked primary: soft tint, text, rings, sidebar and chart-1 follow it. */
+export function customAccentVars(hex: string, dark = false): Record<string, string> {
   const foreground = customPrimaryForeground(hex);
+  const softAlpha = dark ? 16 : 10;
   return {
     '--primary': hex,
     '--primary-foreground': foreground,
+    '--primary-soft': `color-mix(in srgb, ${hex} ${softAlpha}%, transparent)`,
+    '--primary-text': customPrimaryText(hex, dark),
     '--ring': hex,
     '--chart-1': hex,
     '--sidebar-primary': hex,
@@ -92,8 +157,9 @@ export function applyAccent(accent: AccentId, customPrimary: string | null): voi
   if (!browser) return;
   const root = document.documentElement;
   root.dataset.accent = accent;
+  const dark = root.classList.contains('dark');
   const vars =
-    accent === 'custom' && isHexColor(customPrimary) ? customAccentVars(customPrimary) : null;
+    accent === 'custom' && isHexColor(customPrimary) ? customAccentVars(customPrimary, dark) : null;
   if (vars) {
     for (const [key, value] of Object.entries(vars)) root.style.setProperty(key, value);
   } else {
