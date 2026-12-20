@@ -30,7 +30,7 @@
 {#if h.accounts.length > 0}
   <TableShell>
     <Table.Header>
-      <Table.Row class="bg-muted/75">
+      <Table.Row>
         <Table.Head class="w-full max-w-0 min-w-28 text-muted-foreground">Account</Table.Head>
         <Table.Head class="text-right text-muted-foreground">Shares</Table.Head>
         <Table.Head class="text-right text-muted-foreground">Avg cost</Table.Head>
@@ -45,7 +45,7 @@
         {@const gainPerShare = h.shares > 0 ? h.gainLoss / h.shares : 0}
         {@const acctGain = acct.shares * gainPerShare}
         <NavRow onNavigate={() => openAccount(acct.accountGuid)}>
-          <Table.Cell class="max-w-0 py-2.5">
+          <Table.Cell class="max-w-0">
             <a
               href={resolve('/accounts/[guid]', { guid: acct.accountGuid })}
               class="block min-w-0 focus-visible:outline-2 focus-visible:outline-ring"
@@ -57,23 +57,23 @@
               />
             </a>
           </Table.Cell>
-          <Table.Cell class="py-2.5 text-right tabular-nums">
+          <Table.Cell class="text-right tabular-nums">
             {formatShares(acct.shares)}
           </Table.Cell>
-          <Table.Cell class="py-2.5 text-right text-muted-foreground tabular-nums">
+          <Table.Cell class="text-right text-muted-foreground tabular-nums">
             {#if acct.shares > 0}
               {fmt(acct.costBasis / acct.shares)}
             {:else}
               <EmptyValue />
             {/if}
           </Table.Cell>
-          <Table.Cell class="py-2.5 text-right text-muted-foreground tabular-nums">
+          <Table.Cell class="text-right text-muted-foreground tabular-nums">
             {fmt(acct.costBasis)}
           </Table.Cell>
-          <Table.Cell class="py-2.5 text-right font-medium tabular-nums">
+          <Table.Cell class="text-right font-medium tabular-nums">
             {fmt(acct.shares * unitPrice)}
           </Table.Cell>
-          <Table.Cell class="py-2.5 text-right tabular-nums {resultColor(clampZero(acctGain))}">
+          <Table.Cell class="text-right tabular-nums {resultColor(clampZero(acctGain))}">
             {formatSignedCurrency(acctGain, currency)}
           </Table.Cell>
         </NavRow>

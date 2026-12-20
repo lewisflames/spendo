@@ -173,7 +173,7 @@
 
 <TableShell>
   <Table.Header>
-    <Table.Row class="bg-muted/75">
+    <Table.Row>
       {#if selectable}
         <Table.Head class="w-10 text-muted-foreground">
           <Checkbox
@@ -261,14 +261,14 @@
               onRangeSelect?.(txn.guid);
             }
           : null}
-        class={isSelected ? 'cursor-pointer bg-muted/40 hover:bg-muted/60' : undefined}
+        class={isSelected ? 'cursor-pointer bg-primary-soft/75 hover:bg-primary-soft' : undefined}
       >
         {#if selectable}
           <!-- The label fills the cell so a near-miss toggles instead of
                opening the row (the row-click guard ignores labels). -->
           <Table.Cell class="w-10 py-0">
             <label
-              class="flex cursor-pointer items-center py-2.5"
+              class="flex cursor-pointer items-center py-(--row-py)"
               {@attach tooltip('Shift-click for a range')}
             >
               <Checkbox
@@ -280,12 +280,14 @@
           </Table.Cell>
         {/if}
         {#if showDate}
-          <Table.Cell class="py-2.5 whitespace-nowrap text-muted-foreground tabular-nums">
+          <Table.Cell
+            class="font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+          >
             {fmtDate(txn.postDate)}
           </Table.Cell>
         {/if}
         {#if isVisible('payee')}
-          <Table.Cell class={cn('py-2.5 text-muted-foreground', payeeWidth)}>
+          <Table.Cell class={cn('text-muted-foreground', payeeWidth)}>
             {#if txn.payee}
               <!-- Opens the list filtered to this payee; the row click ignores links. -->
               <!-- eslint-disable svelte/no-navigation-without-resolve -- payeeListHref resolves the path -->
@@ -302,7 +304,7 @@
             {/if}
           </Table.Cell>
         {/if}
-        <Table.Cell class={cn('py-2.5 font-medium', WIDTH[variant].description)}>
+        <Table.Cell class={cn('font-medium', WIDTH[variant].description)}>
           <!-- Tags sit on the description's line so every row keeps one height;
                a narrow cell leaves them to the transaction page. -->
           <div class="@container flex min-w-0 items-center gap-2">
@@ -342,7 +344,9 @@
         </Table.Cell>
         {#if variant === 'all'}
           {#if isVisible('num')}
-            <Table.Cell class="py-2.5 whitespace-nowrap text-muted-foreground tabular-nums">
+            <Table.Cell
+              class="font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+            >
               {#if txn.num}
                 {txn.num}
               {:else}
@@ -352,36 +356,36 @@
           {/if}
           {#if isVisible('accounts')}
             {@const flow = accountFlow(txn.splits)}
-            <Table.Cell class={cn('py-2.5 text-muted-foreground', WIDTH.all.accounts)}>
+            <Table.Cell class={cn('text-muted-foreground', WIDTH.all.accounts)}>
               {@render flowCell(flow)}
             </Table.Cell>
           {/if}
           {#if isVisible('amount')}
-            <Table.Cell class="py-2.5 text-right">
+            <Table.Cell class="text-right">
               <Amount value={totalOf(txn)} format={(n) => formatSignedCurrency(n, currency)} />
             </Table.Cell>
           {/if}
         {:else if isDetail(txn)}
           {#if isVisible('transfer')}
             <Table.Cell
-              class={cn('py-2.5 text-muted-foreground', WIDTH.account.transfer)}
+              class={cn('text-muted-foreground', WIDTH.account.transfer)}
               {@attach tooltip(txn.counterAccounts.join(', '))}
             >
               {@render multiValue(txn.counterAccounts)}
             </Table.Cell>
           {/if}
           {#if isVisible('status')}
-            <Table.Cell class="w-8 px-0 py-2.5 text-center">
+            <Table.Cell class="w-8 px-0 text-center">
               {@render statusMarker(txn.reconcileState)}
             </Table.Cell>
           {/if}
           {#if isVisible('amount')}
-            <Table.Cell class="py-2.5 text-right">
+            <Table.Cell class="text-right">
               <Amount units={txn.amount} format={(n) => formatSignedCurrency(n, currency)} />
             </Table.Cell>
           {/if}
           {#if isVisible('runningBalance')}
-            <Table.Cell class="py-2.5 text-right">
+            <Table.Cell class="text-right">
               <Amount units={txn.runningBalance} />
             </Table.Cell>
           {/if}

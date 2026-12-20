@@ -132,6 +132,7 @@
     return res.data.holdings.map((h, i) => ({
       key: h.commodityGuid,
       label: holdingLabel(h),
+      shortLabel: h.mnemonic,
       value: Math.max(h.marketValue, 0),
       color: holdingColor(i),
       sharePct: total > 0 ? (Math.max(h.marketValue, 0) / total) * 100 : null

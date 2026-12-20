@@ -21,7 +21,7 @@
 {:else}
   <TableShell>
     <Table.Header>
-      <Table.Row class="bg-muted/75">
+      <Table.Row>
         <Table.Head class="text-muted-foreground">Acquired</Table.Head>
         <Table.Head class="text-right text-muted-foreground">Shares</Table.Head>
         <Table.Head class="text-right text-muted-foreground">Cost per share</Table.Head>
@@ -33,19 +33,21 @@
     <Table.Body>
       {#each lots as lot, i (`${lot.acquired}:${i}`)}
         <Table.Row>
-          <Table.Cell class="py-2.5 whitespace-nowrap text-muted-foreground tabular-nums">
+          <Table.Cell
+            class="font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+          >
             {formatDate(lot.acquired)}
           </Table.Cell>
-          <Table.Cell class="py-2.5 text-right tabular-nums">{formatShares(lot.shares)}</Table.Cell>
-          <Table.Cell class="py-2.5 text-right">
+          <Table.Cell class="text-right tabular-nums">{formatShares(lot.shares)}</Table.Cell>
+          <Table.Cell class="text-right">
             <Amount value={lot.basis / lot.shares} weight="normal" />
           </Table.Cell>
-          <Table.Cell class="py-2.5 text-right"><Amount value={lot.basis} /></Table.Cell>
-          <Table.Cell class="py-2.5 text-right">
+          <Table.Cell class="text-right"><Amount value={lot.basis} /></Table.Cell>
+          <Table.Cell class="text-right">
             {#if lot.marketValue !== null}<Amount value={lot.marketValue} />{:else}<EmptyValue
               />{/if}
           </Table.Cell>
-          <Table.Cell class="py-2.5 text-right">
+          <Table.Cell class="text-right">
             {#if lot.unrealizedGain !== null}<Amount
                 value={lot.unrealizedGain}
                 tone

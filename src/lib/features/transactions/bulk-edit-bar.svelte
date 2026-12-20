@@ -27,49 +27,69 @@
     onClear: () => void;
     onAction: (kind: BulkAction['kind']) => void;
   } = $props();
+  const ACTION_CLASS =
+    'h-7 rounded-md px-2 text-xs font-medium text-background hover:bg-background/15 hover:text-background dark:hover:bg-background/15';
 </script>
 
 <div
   role="toolbar"
   aria-label="Bulk actions"
-  class="sticky bottom-4 z-10 flex flex-wrap items-center gap-2 rounded-lg border bg-background/95 px-3 py-2 shadow-lg backdrop-blur"
+  class="sticky bottom-4 z-20 mx-auto flex w-fit max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-background/15 bg-foreground px-3 py-1.5 text-xs text-background shadow-lg"
 >
-  <p class="text-sm font-medium tabular-nums" aria-live="polite">
+  <p class="px-1 font-medium tabular-nums" aria-live="polite">
     {allMatching ? `All ${plural(total, 'transaction')} selected` : `${count} selected`}
   </p>
   {#if pageFullySelected && !allMatching && total > count}
     <Button
       variant="link"
       size="sm"
-      class="h-auto px-0 dark:text-foreground"
+      class="h-auto px-1 text-xs font-medium text-background underline underline-offset-2 hover:text-background/80"
       onclick={onSelectAllMatching}
     >
       Select all {plural(total, 'matching transaction')}
     </Button>
   {/if}
-  <div class="ml-auto flex flex-wrap items-center gap-2">
-    <Button variant="outline" size="sm" onclick={() => onAction('moveSplits')}>
+  <span aria-hidden="true" class="mx-0.5 hidden h-4 w-px bg-background/20 sm:inline-block"></span>
+  <div class="flex flex-wrap items-center gap-0.5">
+    <Button variant="ghost" size="sm" class={ACTION_CLASS} onclick={() => onAction('moveSplits')}>
       <ArrowRightLeft aria-hidden="true" />
       Move
     </Button>
-    <Button variant="outline" size="sm" onclick={() => onAction('setDescription')}>
+    <Button
+      variant="ghost"
+      size="sm"
+      class={ACTION_CLASS}
+      onclick={() => onAction('setDescription')}
+    >
       <PencilLine aria-hidden="true" />
       Rename
     </Button>
-    <Button variant="outline" size="sm" onclick={() => onAction('setPayee')}>
+    <Button variant="ghost" size="sm" class={ACTION_CLASS} onclick={() => onAction('setPayee')}>
       <Store aria-hidden="true" />
       Payee
     </Button>
-    <Button variant="outline" size="sm" onclick={() => onAction('addTag')}>
+    <Button variant="ghost" size="sm" class={ACTION_CLASS} onclick={() => onAction('addTag')}>
       <Tag aria-hidden="true" />
       Tag
     </Button>
-    <Button variant="destructive" size="sm" onclick={() => onAction('delete')}>
+    <Button
+      variant="ghost"
+      size="sm"
+      class="h-7 rounded-md px-2 text-xs font-medium text-[oklch(0.78_0.16_22)] hover:bg-background/15 hover:text-[oklch(0.84_0.16_22)] dark:text-[oklch(0.48_0.20_22)] dark:hover:bg-background/15 dark:hover:text-[oklch(0.42_0.20_22)]"
+      onclick={() => onAction('delete')}
+    >
       <Trash2 aria-hidden="true" />
       Delete
     </Button>
-    <Button variant="ghost" size="icon-sm" aria-label="Clear selection" onclick={onClear}>
-      <X aria-hidden="true" />
+    <span aria-hidden="true" class="mx-0.5 h-4 w-px bg-background/20"></span>
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      class="size-7 rounded-md text-background/80 hover:bg-background/15 hover:text-background dark:hover:bg-background/15"
+      aria-label="Clear selection"
+      onclick={onClear}
+    >
+      <X aria-hidden="true" class="size-3.5" />
     </Button>
   </div>
 </div>

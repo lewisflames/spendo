@@ -101,27 +101,27 @@
 
 {#snippet metricCells(m: BudgetTotals, weight: 'normal' | 'semibold')}
   {#if cols.isVisible('budget')}
-    <Table.Cell class="py-2.5 text-right">
+    <Table.Cell class="text-right">
       <Amount units={m.budgetAmount} format={fmtDec} {weight} />
     </Table.Cell>
   {/if}
   {#if cols.isVisible('monthly')}
-    <Table.Cell class="hidden py-2.5 text-right @4xl:table-cell">
+    <Table.Cell class="hidden text-right @4xl:table-cell">
       <Amount units={m.monthlyAmount} format={fmtDec} {weight} />
     </Table.Cell>
   {/if}
   {#if cols.isVisible('carryIn')}
-    <Table.Cell class="py-2.5 text-right">
+    <Table.Cell class="text-right">
       <Amount units={m.rolloverBalance} format={fmtDec} tone {weight} />
     </Table.Cell>
   {/if}
   {#if cols.isVisible('spent')}
-    <Table.Cell class="py-2.5 text-right">
+    <Table.Cell class="text-right">
       <Amount units={m.actualAmount} format={fmtDec} {weight} />
     </Table.Cell>
   {/if}
   {#if cols.isVisible('expectedYtd')}
-    <Table.Cell class="py-2.5 text-right">
+    <Table.Cell class="text-right">
       {#if m.elapsedMonths > 0}
         <Amount units={m.expectedYtd} format={fmtDec} {weight} />
       {:else}
@@ -130,7 +130,7 @@
     </Table.Cell>
   {/if}
   {#if cols.isVisible('aheadBehind')}
-    <Table.Cell class="py-2.5 text-right">
+    <Table.Cell class="text-right">
       {#if m.elapsedMonths > 0}
         <Amount
           units={m.delta}
@@ -144,7 +144,7 @@
     </Table.Cell>
   {/if}
   {#if cols.isVisible('pacing')}
-    <Table.Cell class="py-2.5">
+    <Table.Cell>
       {#if m.elapsedMonths > 0}
         <PacingBar
           pacingPercentage={m.pacingPercentage}
@@ -159,7 +159,7 @@
     </Table.Cell>
   {/if}
   {#if cols.isVisible('remaining')}
-    <Table.Cell class="py-2.5 text-right">
+    <Table.Cell class="text-right">
       <Amount units={m.remaining} format={fmtDec} tone {weight} />
     </Table.Cell>
   {/if}
@@ -191,7 +191,7 @@
   {@const totals = budgetTotals(rows)}
   <TableShell>
     <Table.Header>
-      <Table.Row class="bg-muted/75">
+      <Table.Row>
         <Table.Head class="w-full max-w-0 min-w-28 text-muted-foreground">Account</Table.Head>
         {#if cols.isVisible('budget')}
           <Table.Head class="text-right text-muted-foreground">Annual</Table.Head>
@@ -225,7 +225,7 @@
     <Table.Body>
       {#each rows as item (item.guid)}
         <NavRow onNavigate={() => openBudget(item.accountGuid, year)}>
-          <Table.Cell class="max-w-0 py-2.5">
+          <Table.Cell class="max-w-0">
             <!-- Accessible link target for keyboard/middle-click; the row click
                  is a convenience shortcut. -->
             <a
@@ -246,8 +246,8 @@
       {/each}
     </Table.Body>
     <Table.Footer>
-      <Table.Row class="border-t bg-muted/50 font-semibold">
-        <Table.Cell class="py-2.5 text-xs font-semibold tracking-wider uppercase">Total</Table.Cell>
+      <Table.Row class="border-t font-semibold">
+        <Table.Cell class="text-xs font-semibold tracking-wider uppercase">Total</Table.Cell>
         {@render metricCells(totals, 'semibold')}
       </Table.Row>
     </Table.Footer>

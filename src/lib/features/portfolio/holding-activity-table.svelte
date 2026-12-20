@@ -90,7 +90,7 @@
   <DimWrapper active={loading} class="flex flex-col gap-4">
     <TableShell>
       <Table.Header>
-        <Table.Row class="bg-muted/75">
+        <Table.Row>
           <Table.Head class="text-muted-foreground">Date</Table.Head>
           <Table.Head class="text-muted-foreground">Description</Table.Head>
           {#if cols.isVisible('action')}
@@ -116,10 +116,12 @@
       <Table.Body>
         {#each transactions as t (t.guid)}
           <NavRow onNavigate={() => openTransaction(t.guid)}>
-            <Table.Cell class="py-2.5 whitespace-nowrap text-muted-foreground tabular-nums">
+            <Table.Cell
+              class="font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+            >
               {formatDate(t.postDate)}
             </Table.Cell>
-            <Table.Cell class="max-w-md py-2.5 font-medium">
+            <Table.Cell class="max-w-md font-medium">
               <!-- Accessible link target for keyboard/middle-click; the row click
                      is a convenience shortcut. Its event must keep bubbling so
                      SvelteKit’s router can intercept it. -->
@@ -145,7 +147,7 @@
               {/if}
             </Table.Cell>
             {#if cols.isVisible('action')}
-              <Table.Cell class="py-2.5">
+              <Table.Cell>
                 {@const action = actionFor(t.sharesDelta)}
                 {#if action}
                   <Badge variant={action.variant}>{action.label}</Badge>
@@ -155,7 +157,7 @@
               </Table.Cell>
             {/if}
             {#if cols.isVisible('account')}
-              <Table.Cell class="py-2.5 text-xs text-muted-foreground">
+              <Table.Cell class="text-xs text-muted-foreground">
                 <span class="block max-w-48 min-w-0">
                   <AccountLabel
                     name={t.accountName}
@@ -167,13 +169,13 @@
             {/if}
             {#if cols.isVisible('shares')}
               <!-- A buy or sell is a flow, not a result: signed, never toned. -->
-              <Table.Cell class="py-2.5 text-right tabular-nums">
+              <Table.Cell class="text-right tabular-nums">
                 {withSign(formatShares(t.sharesDelta), t.sharesDelta)}
               </Table.Cell>
             {/if}
             {#if cols.isVisible('price')}
               {@const unitPrice = pricePerShare(t)}
-              <Table.Cell class="py-2.5 text-right text-muted-foreground tabular-nums">
+              <Table.Cell class="text-right text-muted-foreground tabular-nums">
                 {#if unitPrice === null}
                   <EmptyValue />
                 {:else}
@@ -182,13 +184,13 @@
               </Table.Cell>
             {/if}
             {#if cols.isVisible('value')}
-              <Table.Cell class="py-2.5 text-right tabular-nums">
+              <Table.Cell class="text-right tabular-nums">
                 {formatSignedCurrency(t.valueDelta, currency)}
               </Table.Cell>
             {/if}
             {#if cols.isVisible('runningBalance')}
               <Table.Cell
-                class="py-2.5 text-right text-muted-foreground tabular-nums"
+                class="text-right text-muted-foreground tabular-nums"
                 {@attach tooltip('Share balance after this transaction')}
               >
                 {formatShares(t.runningShares)}

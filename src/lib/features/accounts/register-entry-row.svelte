@@ -184,7 +184,7 @@
 <div
   role="group"
   aria-label="New transaction"
-  class="flex flex-col gap-2 rounded-xl border bg-card p-3 text-card-foreground"
+  class="flex flex-col gap-2 rounded-xl border border-border bg-card p-3 text-card-foreground shadow-2xs"
   onkeydown={handleKeydown}
 >
   <div class="grid grid-cols-2 gap-2 @3xl:grid-cols-[9.5rem_minmax(0,1fr)_minmax(0,1fr)_9rem_auto]">
@@ -229,7 +229,7 @@
         placeholder="-12.50"
         inputmode="decimal"
         autocomplete="off"
-        class="text-right tabular-nums"
+        class="text-right font-mono tabular-nums"
         aria-invalid={showErrors && !!amountError}
         {@attach tooltip('Signed like the Amount column: negative lowers this balance')}
       />

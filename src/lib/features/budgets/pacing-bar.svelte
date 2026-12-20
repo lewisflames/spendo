@@ -24,7 +24,9 @@
   } = $props();
 
   let barClass = $derived(size === 'md' ? 'h-2 flex-1' : 'h-1.5 w-20');
-  let pctClass = $derived(size === 'md' ? 'text-sm tabular-nums' : 'text-xs tabular-nums');
+  let pctClass = $derived(
+    size === 'md' ? 'font-mono text-sm tabular-nums' : 'font-mono text-xs tabular-nums'
+  );
   let hint = $derived(
     tooltip
       ? `${fmt(actualAmount)} spent of ${fmt(expectedYtd)} expected (${

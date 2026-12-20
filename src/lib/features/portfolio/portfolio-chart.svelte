@@ -28,7 +28,8 @@
       key: 'costBasis',
       label: 'Cost basis',
       color: 'var(--color-muted-foreground)',
-      kind: 'line'
+      kind: 'line',
+      dashed: true
     }
   ]}
   {currency}

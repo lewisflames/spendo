@@ -124,7 +124,7 @@
   <div
     bind:this={ref}
     class={cn(
-      'grid min-w-[10rem] gap-2 rounded-lg bg-popover p-2.5 text-xs text-popover-foreground shadow-md ring-1 ring-foreground/10',
+      'grid min-w-[10rem] gap-2 rounded-lg border border-border bg-popover p-2.5 text-xs text-popover-foreground shadow-md',
       className
     )}
     {...restProps}
@@ -173,7 +173,7 @@
       {/each}
     </div>
     {#if footer}
-      <div class="grid gap-1.5 border-t border-border/60 pt-1.5">
+      <div class="grid gap-1.5 border-t border-border-subtle pt-1.5">
         {@render footer({ data: chartCtx.tooltip.data })}
       </div>
     {/if}

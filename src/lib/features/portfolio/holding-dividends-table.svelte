@@ -51,7 +51,7 @@
   <div class="flex flex-col gap-4">
     <TableShell>
       <Table.Header>
-        <Table.Row class="bg-muted/75">
+        <Table.Row>
           <Table.Head class="text-muted-foreground">Date</Table.Head>
           <Table.Head class="text-muted-foreground">Description</Table.Head>
           <Table.Head class="text-right text-muted-foreground">Amount</Table.Head>
@@ -60,10 +60,12 @@
       <Table.Body>
         {#each pageRows as d (d.txGuid)}
           <NavRow onNavigate={() => openTransaction(d.txGuid)}>
-            <Table.Cell class="py-2.5 whitespace-nowrap text-muted-foreground tabular-nums">
+            <Table.Cell
+              class="font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+            >
               {formatDate(d.postDate)}
             </Table.Cell>
-            <Table.Cell class="max-w-md py-2.5 font-medium">
+            <Table.Cell class="max-w-md font-medium">
               <a
                 class="block truncate focus-visible:outline-2 focus-visible:outline-ring"
                 href={resolve('/transactions/[guid]', { guid: d.txGuid })}
@@ -72,7 +74,7 @@
                 {#if d.description}{d.description}{:else}<EmptyValue />{/if}
               </a>
             </Table.Cell>
-            <Table.Cell class="py-2.5 text-right">
+            <Table.Cell class="text-right">
               <Amount value={d.amount} />
             </Table.Cell>
           </NavRow>

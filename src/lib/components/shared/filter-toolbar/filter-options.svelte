@@ -107,7 +107,7 @@
     {/if}
   </Command.List>
   {#if filtered.truncated > 0}
-    <p class="border-t px-3 py-1.5 text-center text-xs text-muted-foreground">
+    <p class="border-t border-border-subtle px-3 py-1.5 text-center text-xs text-muted-foreground">
       Showing {filtered.items.length} of {filtered.total} — keep typing to narrow
     </p>
   {/if}

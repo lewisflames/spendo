@@ -162,7 +162,7 @@
     {:else}
       <TableShell>
         <Table.Header>
-          <Table.Row class="bg-muted/75">
+          <Table.Row>
             <SortHead
               label="Holding"
               class="w-full max-w-0 min-w-28"
@@ -195,7 +195,7 @@
                 ? 'cursor-pointer text-muted-foreground hover:bg-muted/50'
                 : 'cursor-pointer hover:bg-muted/50'}
             >
-              <Table.Cell class="max-w-0 py-2.5">
+              <Table.Cell class="max-w-0">
                 <!-- Real link for keyboard/AT users; the row click stays as a
                  convenience target for pointer input. -->
                 <a
@@ -218,16 +218,14 @@
                       >
                     {/if}
                   </span>
-                  <span class="truncate text-xs text-muted-foreground">{h.mnemonic}</span>
+                  <span class="truncate font-mono text-xs text-muted-foreground">{h.mnemonic}</span>
                 </a>
               </Table.Cell>
               {#if cols.isVisible('shares')}
-                <Table.Cell class="py-2.5 text-right tabular-nums"
-                  >{formatShares(h.shares)}</Table.Cell
-                >
+                <Table.Cell class="text-right tabular-nums">{formatShares(h.shares)}</Table.Cell>
               {/if}
               {#if cols.isVisible('avgCost')}
-                <Table.Cell class="py-2.5 text-right">
+                <Table.Cell class="text-right">
                   {#if h.shares > 0}
                     <Amount value={h.avgCostPerShare} format={fmt} weight="normal" />
                   {:else}
@@ -236,7 +234,7 @@
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('price')}
-                <Table.Cell class="py-2.5 text-right {HOLDING_NARROW_HIDDEN.price}">
+                <Table.Cell class="text-right {HOLDING_NARROW_HIDDEN.price}">
                   {#if h.price !== null}
                     {@const stale =
                       h.priceDate !== null && priceStaleDays(h.priceDate) > STALE_PRICE_DAYS}
@@ -252,22 +250,22 @@
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('marketValue')}
-                <Table.Cell class="py-2.5 text-right">
+                <Table.Cell class="text-right">
                   <Amount value={h.marketValue} format={fmt} />
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('costBasis')}
-                <Table.Cell class="py-2.5 text-right">
+                <Table.Cell class="text-right">
                   <Amount value={h.costBasis} format={fmt} weight="normal" />
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('openBasis')}
-                <Table.Cell class="py-2.5 text-right">
+                <Table.Cell class="text-right">
                   <Amount value={h.openCostBasis} format={fmt} weight="normal" />
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('unrealized')}
-                <Table.Cell class="py-2.5 text-right">
+                <Table.Cell class="text-right">
                   {#if h.unrealizedGain !== null}
                     <Amount value={h.unrealizedGain} format={fmt} tone weight="normal" />
                   {:else}
@@ -276,17 +274,17 @@
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('realized')}
-                <Table.Cell class="py-2.5 text-right {HOLDING_NARROW_HIDDEN.realized}">
+                <Table.Cell class="text-right {HOLDING_NARROW_HIDDEN.realized}">
                   <Amount value={h.realizedGain} format={fmt} tone weight="normal" />
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('dividends')}
-                <Table.Cell class="py-2.5 text-right">
+                <Table.Cell class="text-right">
                   <Amount value={h.dividends} format={fmt} weight="normal" />
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('totalReturn')}
-                <Table.Cell class="py-2.5 text-right">
+                <Table.Cell class="text-right">
                   {#if h.totalReturn !== null}
                     <Amount value={h.totalReturn} format={fmt} tone weight="normal" />
                   {:else}
@@ -295,13 +293,13 @@
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('gainLoss')}
-                <Table.Cell class="py-2.5 text-right">
+                <Table.Cell class="text-right">
                   <Amount value={h.gainLoss} format={fmt} tone weight="normal" />
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('xirr')}
                 <Table.Cell
-                  class="py-2.5 text-right tabular-nums {h.xirr !== null
+                  class="text-right font-mono text-xs tabular-nums {h.xirr !== null
                     ? resultColor(clampPctZero(h.xirr))
                     : 'text-muted-foreground'}"
                 >
@@ -309,12 +307,14 @@
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('alloc')}
-                <Table.Cell class="py-2.5 text-right tabular-nums">
+                <Table.Cell class="text-right font-mono text-xs tabular-nums">
                   {formatAllocPct(h.allocationPct)}
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('target')}
-                <Table.Cell class="py-2.5 text-right tabular-nums {HOLDING_NARROW_HIDDEN.target}">
+                <Table.Cell
+                  class="text-right font-mono text-xs text-muted-foreground tabular-nums {HOLDING_NARROW_HIDDEN.target}"
+                >
                   {#if rebalance && rebalance.targetPct > 0}
                     {formatAllocPct(rebalance.targetPct)}
                   {:else}
@@ -323,7 +323,7 @@
                 </Table.Cell>
               {/if}
               {#if cols.isVisible('buy')}
-                <Table.Cell class="py-2.5 text-right tabular-nums {HOLDING_NARROW_HIDDEN.buy}">
+                <Table.Cell class="text-right tabular-nums {HOLDING_NARROW_HIDDEN.buy}">
                   {#if rebalance && rebalance.buyAmount >= TRADE_DUST}
                     <Amount value={rebalance.buyAmount} format={fmt} />
                     {#if rebalance.buyShares !== null}
@@ -340,15 +340,11 @@
           {/each}
         </Table.Body>
         <Table.Footer>
-          <Table.Row class="border-t bg-muted/50 font-semibold">
-            <Table.Cell class="py-2.5 text-xs font-semibold tracking-wider uppercase"
-              >Total</Table.Cell
-            >
+          <Table.Row class="border-t font-semibold">
+            <Table.Cell class="text-xs font-semibold tracking-wider uppercase">Total</Table.Cell>
             {#each HOLDING_COLUMNS as col (col.id)}
               {#if cols.isVisible(col.id)}
-                <Table.Cell
-                  class="py-2.5 text-right tabular-nums {HOLDING_NARROW_HIDDEN[col.id] ?? ''}"
-                >
+                <Table.Cell class="text-right tabular-nums {HOLDING_NARROW_HIDDEN[col.id] ?? ''}">
                   {#if col.id === 'marketValue'}
                     <Amount value={totals.marketValue} format={fmt} weight="semibold" />
                   {:else if col.id === 'costBasis'}

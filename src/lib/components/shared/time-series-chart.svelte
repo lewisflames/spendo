@@ -2,7 +2,7 @@
   const ALL_RANGES = ['1M', '3M', '6M', '1Y', '5Y', 'All'] as const;
   export type ChartRange = (typeof ALL_RANGES)[number];
 
-  const CHART_PADDING = { top: 0, right: 10, bottom: 20, left: 50 };
+  const CHART_PADDING = { top: 8, right: 10, bottom: 20, left: 52 };
   const RANGE_MS: Record<Exclude<ChartRange, 'All'>, number> = {
     '1M': 30 * 24 * 60 * 60 * 1000,
     '3M': 90 * 24 * 60 * 60 * 1000,
@@ -17,15 +17,19 @@
   import * as Chart from '$lib/components/ui/chart';
   import ChartTooltipRow from '$lib/components/ui/chart/chart-tooltip-row.svelte';
   import { Skeleton } from '$lib/components/ui/skeleton';
-  import { AreaChart, BarChart } from 'layerchart';
+  import { Area, AreaChart, BarChart, LinearGradient } from 'layerchart';
   import {
     formatCurrency,
     formatDate,
     formatInteger,
     formatNumber
   } from '$lib/utils/format.svelte';
-  import { curveStepAfter } from 'd3-shape';
+  import { cn } from '$lib/utils';
+  import { curveMonotoneX } from 'd3-shape';
   import type { Snippet } from 'svelte';
+
+  const rawChartUid = $props.id();
+  const chartUid = rawChartUid.replace(/[^a-zA-Z0-9_-]/g, '');
 
   interface TimeSeriesSeries {
     key: string;
@@ -37,6 +41,8 @@
      * baseline isn't zero (a price), where a fill would exaggerate moves.
      */
     kind?: 'area' | 'line';
+    /** Area variant, `line` only: draws a dashed reference line (e.g. cost basis). */
+    dashed?: boolean;
   }
 
   /** Derived row shown under the series rows in the tooltip (e.g. Gain/Loss). */
@@ -145,13 +151,13 @@
     visibleSeries.map((s) => ({ key: s.key, label: s.label, color: s.color }))
   );
 
+  let seriesByKey = $derived(new Map(visibleSeries.map((s) => [s.key, s])));
+
   let areaSeries = $derived(
     visibleSeries.map((s) => ({
       key: s.key,
       label: s.label,
-      color: s.color,
-      // Later series draw on top, so a line reads over an earlier area.
-      props: s.kind === 'line' ? { fillOpacity: 0, line: { 'stroke-width': 2 } } : undefined
+      color: s.color
     }))
   );
 
@@ -206,28 +212,27 @@
   const barChartProps = {
     // layerchart outlines bars in black; a card-coloured edge only
     // separates stacked segments.
-    bars: { stroke: 'var(--color-card)' },
-    xAxis: { format: xBarTickFormatter },
-    yAxis: { format: yTickFormatter }
+    bars: { stroke: 'var(--color-card)', radius: 3 },
+    xAxis: { format: xBarTickFormatter, tickLabelProps: { fontSize: 11 } },
+    yAxis: { format: yTickFormatter, tickLabelProps: { fontSize: 11 } }
   };
 
   const areaChartProps = {
     area: {
-      curve: curveStepAfter
+      curve: curveMonotoneX
     },
     // d3 snaps the tick count to a time interval and has nothing
     // between 3 months and a year, so ticks can land at half the
-    // spacing: 140px keeps "Mon Year" labels (~52px) evenly apart.
+    // spacing: 160px keeps monospace "Mon Year" labels evenly apart.
     // Occlusion is the fallback for long month names; it measures
-    // at `fontSize`, which must match the container's text-xs
-    // (layerchart assumes 10px).
+    // at `fontSize`, which must match the container's 11px tick label.
     xAxis: {
       format: xTickFormatter,
-      tickSpacing: 140,
-      tickOcclusion: { padding: 8 },
-      tickLabelProps: { fontSize: 12 }
+      tickSpacing: 160,
+      tickOcclusion: { padding: 10 },
+      tickLabelProps: { fontSize: 11 }
     },
-    yAxis: { format: yTickFormatter }
+    yAxis: { format: yTickFormatter, tickLabelProps: { fontSize: 11 } }
   };
 
   let rangeOptions = $derived(ranges.map((value) => ({ value, label: value })));
@@ -243,25 +248,31 @@
   {/each}
 {/snippet}
 
-<Card.Root>
+<Card.Root class="flex flex-col justify-between">
   <Card.Header>
     <div class="flex flex-col gap-3 @xl:flex-row @xl:items-start @xl:justify-between @xl:gap-4">
-      <div class="flex min-w-0 flex-col gap-1">
-        <Card.Title class="truncate">{title}</Card.Title>
+      <div class="flex min-w-0 flex-col gap-0.5">
+        <Card.Title class="truncate text-sm font-semibold tracking-tight">{title}</Card.Title>
         {#if description}
-          <Card.Description>{description}</Card.Description>
+          <Card.Description class="text-xs">{description}</Card.Description>
         {/if}
       </div>
       <div class="flex items-start gap-2">
         {#if showRangeFilter}
-          <div class="flex flex-wrap gap-1" role="group" aria-label="Chart date range">
+          <div
+            class="inline-flex items-center rounded-lg border border-border-subtle bg-muted p-0.5"
+            role="group"
+            aria-label="Chart date range"
+          >
             {#each rangeOptions as opt (opt.value)}
               <button
                 type="button"
-                class="rounded-md px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring {dateRange ===
-                opt.value
-                  ? 'bg-primary text-primary-foreground'
-                  : 'text-muted-foreground hover:bg-muted'}"
+                class={cn(
+                  'rounded-md px-2.5 py-0.5 text-xs transition-all focus-visible:outline-2 focus-visible:outline-ring',
+                  dateRange === opt.value
+                    ? 'bg-card font-medium text-foreground shadow-2xs'
+                    : 'font-normal text-muted-foreground hover:text-foreground'
+                )}
                 aria-pressed={dateRange === opt.value}
                 aria-label={opt.value === 'All' ? 'Show all dates' : `Show last ${opt.value}`}
                 onclick={() => (dateRange = opt.value)}
@@ -278,18 +289,18 @@
   <Card.Content>
     {#if loading}
       <div class="flex items-center justify-center">
-        <Skeleton class="h-72 w-full" />
+        <Skeleton class="h-64 w-full" />
       </div>
     {:else if filteredData.length === 0}
       <div
-        class="flex min-h-72 items-center justify-center py-6 text-center text-sm text-muted-foreground"
+        class="flex min-h-64 items-center justify-center py-6 text-center text-sm text-muted-foreground"
       >
         {emptyMessage}
       </div>
     {:else}
       <Chart.Container
         config={chartConfig satisfies Chart.ChartConfig}
-        class="aspect-auto h-72 w-full"
+        class="aspect-auto h-64 w-full"
       >
         {#if variant === 'bar'}
           <BarChart
@@ -327,6 +338,47 @@
             padding={CHART_PADDING}
             props={areaChartProps}
           >
+            {#snippet marks({ context })}
+              {#each context.series.visibleSeries as s (s.key)}
+                {@const meta = seriesByKey.get(s.key)}
+                {@const seriesColor = meta?.color ?? s.color ?? 'var(--color-primary)'}
+                {#if meta?.kind === 'line'}
+                  <Area
+                    seriesKey={s.key}
+                    curve={curveMonotoneX}
+                    fillOpacity={0}
+                    line={{
+                      stroke: seriesColor,
+                      'stroke-width': meta.dashed ? 1.5 : 2,
+                      'stroke-linecap': 'round',
+                      'stroke-linejoin': 'round',
+                      ...(meta.dashed ? { 'stroke-dasharray': '4 4' } : {})
+                    }}
+                  />
+                {:else}
+                  <LinearGradient id="{chartUid}-grad-{s.key}" vertical>
+                    {#snippet stopsContent()}
+                      <stop offset="0%" stop-color={seriesColor} stop-opacity="0.24" />
+                      <stop offset="100%" stop-color={seriesColor} stop-opacity="0" />
+                    {/snippet}
+                    {#snippet children({ gradient })}
+                      <Area
+                        seriesKey={s.key}
+                        curve={curveMonotoneX}
+                        fill={gradient}
+                        fillOpacity={1}
+                        line={{
+                          stroke: seriesColor,
+                          'stroke-width': 2,
+                          'stroke-linecap': 'round',
+                          'stroke-linejoin': 'round'
+                        }}
+                      />
+                    {/snippet}
+                  </LinearGradient>
+                {/if}
+              {/each}
+            {/snippet}
             {#snippet tooltip()}
               <Chart.Tooltip
                 labelFormatter={formatTooltipLabel}

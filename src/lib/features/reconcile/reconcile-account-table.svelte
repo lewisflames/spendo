@@ -34,7 +34,7 @@
 
 <TableShell>
   <Table.Header>
-    <Table.Row class="bg-muted/75">
+    <Table.Row>
       <Table.Head class="text-muted-foreground">Account</Table.Head>
       <Table.Head class="hidden text-muted-foreground @xl:table-cell">Type</Table.Head>
       <Table.Head class="text-right text-muted-foreground">Uncleared</Table.Head>
@@ -47,7 +47,7 @@
   <Table.Body>
     {#each rows as row (row.guid)}
       <NavRow onNavigate={() => (writable ? openReconcile(row.guid) : openAccount(row.guid))}>
-        <Table.Cell class="py-2.5">
+        <Table.Cell>
           <!-- Accessible link target for keyboard/middle-click; the row click
                is a convenience shortcut. Cell padding comes from TableShell
                (px-4) so all tables share the same horizontal rhythm. -->
@@ -68,10 +68,10 @@
             </span>
           </a>
         </Table.Cell>
-        <Table.Cell class="hidden py-2.5 text-sm text-muted-foreground @xl:table-cell">
+        <Table.Cell class="hidden text-sm text-muted-foreground @xl:table-cell">
           {accountTypeLabel(row.accountType)}
         </Table.Cell>
-        <Table.Cell class="py-2.5 text-right text-sm tabular-nums">
+        <Table.Cell class="text-right text-sm tabular-nums">
           {#if row.stats.unreconciledCount > 0}
             <span class="font-medium">{formatNumber(row.stats.unreconciledCount)}</span>
             <span class="block text-xs text-muted-foreground">
@@ -81,7 +81,7 @@
             <EmptyValue />
           {/if}
         </Table.Cell>
-        <Table.Cell class="hidden py-2.5 text-right @xl:table-cell">
+        <Table.Cell class="hidden text-right @xl:table-cell">
           {#if row.stats.clearedCount > 0}
             <Badge
               variant={STATUS_VARIANT[statusFor('c').tone]}
@@ -94,15 +94,17 @@
             <EmptyValue />
           {/if}
         </Table.Cell>
-        <Table.Cell class="hidden py-2.5 text-sm text-muted-foreground @2xl:table-cell">
+        <Table.Cell
+          class="hidden font-mono text-xs text-muted-foreground tabular-nums @2xl:table-cell"
+        >
           {row.stats.lastReconciledDate ? formatDate(row.stats.lastReconciledDate) : EMPTY_DASH}
         </Table.Cell>
         <Table.Cell
-          class="hidden py-2.5 text-right text-sm text-muted-foreground tabular-nums @5xl:table-cell"
+          class="hidden text-right text-sm text-muted-foreground tabular-nums @5xl:table-cell"
         >
           {formatNumber(row.txCount)}
         </Table.Cell>
-        <Table.Cell class="py-2.5 text-right font-medium whitespace-nowrap tabular-nums">
+        <Table.Cell class="text-right font-medium whitespace-nowrap tabular-nums">
           {formatSessionCurrency(clampZero(fromUnits(row.balance)))}
         </Table.Cell>
       </NavRow>

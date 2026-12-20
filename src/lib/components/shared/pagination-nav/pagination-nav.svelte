@@ -32,8 +32,8 @@
   });
 </script>
 
-<div class="flex items-center justify-between">
-  <p class="text-sm text-muted-foreground">
+<div class="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs">
+  <p class="text-muted-foreground tabular-nums">
     {#if rangeLabel}
       {rangeLabel}
     {:else}
@@ -42,14 +42,18 @@
   </p>
   <div class="flex items-center gap-2">
     {#if hasPageSize}
-      <p class="text-sm text-muted-foreground">Rows per page</p>
+      <p class="text-muted-foreground">Rows per page</p>
       <Select.Root
         type="single"
         value={String(pageSize)}
         onValueChange={(v) => onPageSizeChange?.(Number(v))}
         items={PAGE_SIZE_OPTIONS.map((opt) => ({ value: String(opt), label: String(opt) }))}
       >
-        <Select.Trigger size="sm" class="w-16" aria-label="Rows per page: {pageSize}">
+        <Select.Trigger
+          size="sm"
+          class="h-7 w-16 bg-card font-mono text-xs tabular-nums"
+          aria-label="Rows per page: {pageSize}"
+        >
           <Select.Value />
         </Select.Trigger>
         <Select.Content>
@@ -59,13 +63,32 @@
         </Select.Content>
       </Select.Root>
     {/if}
-    <Button variant="outline" size="sm" disabled={page <= 1} onclick={() => page--}>
-      <ArrowLeft aria-hidden="true" class="mr-1 size-3.5" />
-      Previous
-    </Button>
-    <Button variant="outline" size="sm" disabled={page >= totalPages} onclick={() => page++}>
-      Next
-      <ArrowRight aria-hidden="true" class="ml-1 size-3.5" />
-    </Button>
+    {#if rangeLabel && totalPages > 1}
+      <span class="hidden font-mono text-muted-foreground tabular-nums @lg:inline">
+        Page {page} / {totalPages}
+      </span>
+    {/if}
+    <div class="flex items-center gap-1.5">
+      <Button
+        variant="outline"
+        size="sm"
+        class="bg-card text-xs"
+        disabled={page <= 1}
+        onclick={() => page--}
+      >
+        <ArrowLeft aria-hidden="true" class="size-3.5" />
+        Previous
+      </Button>
+      <Button
+        variant="outline"
+        size="sm"
+        class="bg-card text-xs"
+        disabled={page >= totalPages}
+        onclick={() => page++}
+      >
+        Next
+        <ArrowRight aria-hidden="true" class="size-3.5" />
+      </Button>
+    </div>
   </div>
 </div>

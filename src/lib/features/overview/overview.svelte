@@ -6,7 +6,6 @@
   import TrendingDown from '@lucide/svelte/icons/trending-down';
   import TrendingUp from '@lucide/svelte/icons/trending-up';
   import Wallet from '@lucide/svelte/icons/wallet';
-  import { Button } from '$lib/components/ui/button';
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import KpiCard from '$lib/components/shared/kpi-card.svelte';
@@ -41,7 +40,7 @@
   const modKey = modKeyLabel();
   const RECENT_COUNT = 8;
   const PILL_CLASS =
-    'flex h-8 items-center gap-1.5 rounded-full border bg-card px-3 text-sm transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none';
+    'flex h-7 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 text-xs font-medium shadow-2xs transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none';
 
   let today = $derived(sharedToday.value);
   let monthStart = $derived(`${today.slice(0, 7)}-01`);
@@ -102,12 +101,6 @@
   });
 </script>
 
-{#snippet pillContent(Icon: typeof Scale, label: string)}
-  <Icon aria-hidden="true" class="size-3.5 text-muted-foreground" />
-  <span class="font-medium tabular-nums">{label}</span>
-  <ArrowRight aria-hidden="true" class="size-3.5 text-muted-foreground" />
-{/snippet}
-
 <div class="page-stack">
   <!-- Needs-attention pills sit in the header's action slot and only appear
        when there is something to do. -->
@@ -115,7 +108,9 @@
     {#if uncleared > 0}
       {@const hint = `Reconcile ${plural(uncleared, 'uncleared transaction')}`}
       <a href={resolve('/reconcile')} class={PILL_CLASS} aria-label={hint} {@attach tooltip(hint)}>
-        {@render pillContent(Scale, `${formatNumber(uncleared)} uncleared`)}
+        <span aria-hidden="true" class="size-1.5 shrink-0 rounded-full bg-warning"></span>
+        <span class="tabular-nums">{formatNumber(uncleared)} uncleared</span>
+        <ArrowRight aria-hidden="true" class="size-3 text-muted-foreground" />
       </a>
     {/if}
   </PageHeader>
@@ -180,29 +175,36 @@
       </KpiCard>
     </div>
 
-    <div class="grid grid-cols-1 items-start gap-6 @4xl:grid-cols-3">
-      <div class="min-w-0 @4xl:col-span-2">
+    <div class="grid grid-cols-1 items-stretch gap-(--page-gap) @4xl:grid-cols-12">
+      <div class="flex min-w-0 flex-col @4xl:col-span-8 [&>*]:flex-1">
         {#if netWorth.error && !netWorth.data}
           <ErrorCard message={netWorth.error} onRetry={() => netWorth.reload()} />
         {:else}
           <NetWorthChart data={netWorth.data ?? []} loading={netWorth.loading && !netWorth.data} />
         {/if}
       </div>
-      <AccountsCard />
+      <div class="min-w-0 @4xl:col-span-4">
+        <AccountsCard />
+      </div>
     </div>
 
-    <div class="grid grid-cols-1 items-start gap-6 @3xl:grid-cols-2">
+    <div class="grid grid-cols-1 items-stretch gap-(--page-gap) @3xl:grid-cols-2">
       <BudgetsAtRiskCard {year} />
       <UpcomingCard {today} />
     </div>
 
     <section class="flex flex-col gap-3" aria-labelledby="recent-heading">
       <div class="flex items-center justify-between gap-2">
-        <h2 id="recent-heading" class="text-base font-semibold">Recent transactions</h2>
-        <Button variant="ghost" size="sm" href={resolve('/transactions')}>
+        <h2 id="recent-heading" class="text-sm font-semibold tracking-tight">
+          Recent transactions
+        </h2>
+        <a
+          href={resolve('/transactions')}
+          class="inline-flex items-center gap-1 text-xs font-medium text-primary-text underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+        >
           View all
-          <ArrowRight aria-hidden="true" class="size-3.5" />
-        </Button>
+          <ArrowRight aria-hidden="true" class="size-3" />
+        </a>
       </div>
       {#if recent.loading && !recent.data}
         <TableSkeleton cols={3} rows={RECENT_COUNT} />

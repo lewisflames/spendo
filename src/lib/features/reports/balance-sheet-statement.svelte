@@ -29,7 +29,7 @@
 
 {#snippet tableHead()}
   <Table.Header>
-    <Table.Row class="bg-muted/75">
+    <Table.Row>
       <Table.Head class="text-muted-foreground">Account</Table.Head>
       <Table.Head class="text-right whitespace-nowrap text-muted-foreground">
         {formatDate(asOf)}
@@ -54,10 +54,10 @@
 )}
   {#if comparing}
     {@const change = subUnits(amount, compareAmount ?? ZERO_UNITS)}
-    <Table.Cell class="py-2.5 text-right text-muted-foreground">
+    <Table.Cell class="text-right text-muted-foreground">
       <Amount units={compareAmount ?? ZERO_UNITS} weight="normal" />
     </Table.Cell>
-    <Table.Cell class="py-2.5 text-right">
+    <Table.Cell class="text-right">
       {#if change === 0}
         <EmptyValue />
       {:else}
@@ -76,7 +76,7 @@
       description={row.description}
       code={row.code}
     />
-    <Table.Cell class="py-2.5 text-right">
+    <Table.Cell class="text-right">
       <Amount units={row.amount} />
     </Table.Cell>
     {@render compareCells(row.amount, row.compareAmount, positiveGood)}
@@ -92,7 +92,7 @@
       description={row.description}
       code={row.code}
     />
-    <Table.Cell class="py-2.5 text-right">
+    <Table.Cell class="text-right">
       <Amount units={row.amount} />
     </Table.Cell>
     {@render compareCells(row.amount, row.compareAmount, positiveGood)}
@@ -149,7 +149,7 @@
 <!-- Two stacked statements become side by side on wide screens. Parent
      subtotals count their children, matching the P&L report rows; the footer
      totals come from the backend's per-category sums so they can't drift. -->
-<div class="grid grid-cols-1 items-start gap-6 @5xl:grid-cols-2">
+<div class="grid grid-cols-1 items-start gap-(--page-gap) @5xl:grid-cols-2">
   <TableShell>
     {@render tableHead()}
     <Table.Body>

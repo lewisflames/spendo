@@ -330,7 +330,7 @@
     </IconCardHeader>
     <Card.Content class="flex flex-col gap-4">
       <div class="flex flex-col gap-1.5">
-        <label for="sched-name" class="text-sm font-medium">Name</label>
+        <label for="sched-name" class="text-xs font-medium text-muted-foreground">Name</label>
         <Input
           id="sched-name"
           bind:value={name}
@@ -345,7 +345,9 @@
       </div>
       <div class="grid grid-cols-1 gap-4 @xl:grid-cols-2">
         <div class="flex flex-col gap-1.5">
-          <label for="sched-desc" class="text-sm font-medium">Description (optional)</label>
+          <label for="sched-desc" class="text-xs font-medium text-muted-foreground"
+            >Description (optional)</label
+          >
           <Input
             id="sched-desc"
             bind:value={description}
@@ -354,12 +356,16 @@
           />
         </div>
         <div class="flex flex-col gap-1.5">
-          <label for="sched-num" class="text-sm font-medium">Number (optional)</label>
+          <label for="sched-num" class="text-xs font-medium text-muted-foreground"
+            >Number (optional)</label
+          >
           <Input id="sched-num" bind:value={num} placeholder="e.g. 2024-001" maxlength={100} />
         </div>
       </div>
       <div class="flex flex-col gap-1.5">
-        <label for="sched-payee" class="text-sm font-medium">Payee (optional)</label>
+        <label for="sched-payee" class="text-xs font-medium text-muted-foreground"
+          >Payee (optional)</label
+        >
         <DescriptionCombobox
           id="sched-payee"
           bind:value={payee}
@@ -392,7 +398,7 @@
     <Card.Content class="flex flex-col gap-4">
       <div class="grid grid-cols-1 gap-4 @xl:grid-cols-2 @3xl:grid-cols-3">
         <div class="flex flex-col gap-1.5">
-          <label for="sched-freq" class="text-sm font-medium">Repeats</label>
+          <label for="sched-freq" class="text-xs font-medium text-muted-foreground">Repeats</label>
           <Select.Root
             type="single"
             value={frequency}
@@ -412,7 +418,7 @@
           </Select.Root>
         </div>
         <div class="flex flex-col gap-1.5">
-          <label for="sched-mult" class="text-sm font-medium">Every</label>
+          <label for="sched-mult" class="text-xs font-medium text-muted-foreground">Every</label>
           <div class="flex items-center gap-2">
             <Input
               id="sched-mult"
@@ -428,7 +434,9 @@
           {/if}
         </div>
         <div class="flex flex-col gap-1.5">
-          <label for="sched-start" class="text-sm font-medium">First due date</label>
+          <label for="sched-start" class="text-xs font-medium text-muted-foreground"
+            >First due date</label
+          >
           <DatePicker
             id="sched-start"
             bind:value={startDate}
@@ -443,7 +451,9 @@
           {/if}
         </div>
         <div class="flex flex-col gap-1.5">
-          <label for="sched-end" class="text-sm font-medium">End date (optional)</label>
+          <label for="sched-end" class="text-xs font-medium text-muted-foreground"
+            >End date (optional)</label
+          >
           <DatePicker
             id="sched-end"
             bind:value={endDate}
@@ -459,7 +469,9 @@
           {/if}
         </div>
         <div class="flex flex-col gap-1.5">
-          <label for="sched-count" class="text-sm font-medium">Stop after (optional)</label>
+          <label for="sched-count" class="text-xs font-medium text-muted-foreground"
+            >Stop after (optional)</label
+          >
           <div class="flex items-center gap-2">
             <Input
               id="sched-count"

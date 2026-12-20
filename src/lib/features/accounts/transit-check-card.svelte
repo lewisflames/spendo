@@ -68,7 +68,7 @@
     </div>
   {/if}
   {#if expanded && legs.length > 0}
-    <div id={TABLE_ID} class="border-t px-4 pb-3">
+    <div id={TABLE_ID} class="border-t border-border-subtle px-4 pb-3">
       <p class="pt-3 text-xs text-muted-foreground">
         Legs with no opposite amount within 14 days, oldest first
       </p>

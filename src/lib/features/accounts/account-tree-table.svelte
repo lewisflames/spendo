@@ -38,7 +38,7 @@
 
 <TableShell>
   <Table.Header>
-    <Table.Row class="bg-muted/75">
+    <Table.Row>
       <Table.Head class="text-muted-foreground">Account</Table.Head>
       <Table.Head class="text-right text-muted-foreground">Transactions</Table.Head>
       <Table.Head class="text-right text-muted-foreground">Balance</Table.Head>
@@ -50,7 +50,10 @@
       {#each rows as row (row.node.guid)}
         <NavRow onNavigate={() => openAccount(row.node.guid)}>
           <Table.Cell class="p-0">
-            <div class="flex items-center gap-1 py-1.5" style={treeIndentStyle(row.depth * 1.25)}>
+            <div
+              class="flex items-center gap-1 py-[max(0.25rem,calc(var(--row-py)-0.25rem))]"
+              style={treeIndentStyle(row.depth * 1.25)}
+            >
               {#if row.hasChildren}
                 <Button
                   variant="ghost"
@@ -91,10 +94,10 @@
               {/if}
             </div>
           </Table.Cell>
-          <Table.Cell class="py-1.5 text-right text-sm text-muted-foreground tabular-nums">
+          <Table.Cell class="text-right text-sm text-muted-foreground tabular-nums">
             {formatNumber(row.count)}
           </Table.Cell>
-          <Table.Cell class="py-1.5 text-right">
+          <Table.Cell class="text-right">
             <Amount units={row.total} weight={row.hasChildren ? 'semibold' : 'medium'} />
           </Table.Cell>
         </NavRow>

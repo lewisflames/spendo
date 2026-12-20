@@ -27,7 +27,7 @@
 <!-- Monthly pacing breakdown (read-only) -->
 <TableShell>
   <Table.Header>
-    <Table.Row class="bg-muted/75">
+    <Table.Row>
       <Table.Head class="text-muted-foreground">Month</Table.Head>
       <Table.Head class="text-right text-muted-foreground">Spent</Table.Head>
       <Table.Head class="text-right text-muted-foreground">Cumulative</Table.Head>
@@ -40,34 +40,34 @@
     {#each entries as e (e.month)}
       {@const isFuture = elapsedMonths < 12 && e.month > elapsedMonths}
       <Table.Row>
-        <Table.Cell class="py-2.5 capitalize">
+        <Table.Cell class="capitalize">
           {monthName(e.month, appSettings.value.locale)}
         </Table.Cell>
-        <Table.Cell class="py-2.5 text-right tabular-nums">
+        <Table.Cell class="text-right tabular-nums">
           {#if isFuture}
             <EmptyValue />
           {:else}
             {fmt(e.actualAmount)}
           {/if}
         </Table.Cell>
-        <Table.Cell class="py-2.5 text-right tabular-nums">
+        <Table.Cell class="text-right tabular-nums">
           {#if isFuture}
             <EmptyValue />
           {:else}
             {fmt(e.cumulativeActual)}
           {/if}
         </Table.Cell>
-        <Table.Cell class="py-2.5 text-right tabular-nums">
+        <Table.Cell class="text-right tabular-nums">
           {fmt(e.cumulativeExpected)}
         </Table.Cell>
-        <Table.Cell class={cn('py-2.5 text-right tabular-nums', !isFuture && paceColor(e.delta))}>
+        <Table.Cell class={cn('text-right tabular-nums', !isFuture && paceColor(e.delta))}>
           {#if isFuture}
             <EmptyValue />
           {:else}
             {formatSignedCurrency(fromUnits(e.delta), currency)}
           {/if}
         </Table.Cell>
-        <Table.Cell class="py-2.5">
+        <Table.Cell>
           {#if isFuture}
             <EmptyValue />
           {:else}

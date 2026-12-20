@@ -19,9 +19,11 @@
   import { flattenAccountsForPicker } from '$lib/features/accounts/account-picker-utils';
   import { toast } from '$lib/components/ui/sonner';
   import { toastUndoable } from '$lib/features/undo/undo-actions';
+  import Activity from '@lucide/svelte/icons/activity';
   import Plus from '@lucide/svelte/icons/plus';
   import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
   import { resolve } from '$app/paths';
+  import { Button } from '$lib/components/ui/button';
   import { PaginationNav } from '$lib/components/shared/pagination-nav';
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import PageSkeleton from '$lib/components/shared/page-skeleton.svelte';
@@ -32,7 +34,10 @@
   import EmptyBookPrompt from '$lib/components/shared/empty-book-prompt.svelte';
   import FilteredEmptyState from '$lib/components/shared/filtered-empty-state.svelte';
   import { ColumnsMenu } from '$lib/components/shared/columns-menu';
+  import { tooltip } from '$lib/attachments/tooltip';
+  import { cn } from '$lib/utils';
   import { useDebouncedSearch } from '$lib/hooks/use-debounced-search.svelte';
+  import { isBoolean, usePersistedState } from '$lib/hooks/use-persisted-state.svelte';
   import {
     useUrlParams,
     pageParam,
@@ -229,6 +234,10 @@
   });
   let pickerAccounts = $derived(flattenAccountsForPicker(accountsRes.data?.trees));
 
+  // Starts collapsed so the list opens near the top of the page; expanding is
+  // remembered per viewer and skips the full-scan heatmap query while closed.
+  const heatmapCollapsed = usePersistedState('heatmap:collapsed', true, isBoolean);
+
   function handleBulkDone(kind: BulkAction['kind'], result: BulkEditResult) {
     const message = bulkResultMessage(kind, result);
     if (result.changed > 0) toastUndoable(message, result.undo);
@@ -249,9 +258,38 @@
       description={res.data
         ? `${meta.description} · ${plural(res.data.total, 'transaction')}`
         : meta.description}
-    />
-
-    <TransactionHeatmap {filters} />
+    >
+      <Button
+        variant="outline"
+        size="sm"
+        class={cn(
+          'text-xs',
+          heatmapCollapsed.value
+            ? 'bg-card'
+            : 'border-primary/25 bg-primary-soft text-primary-text hover:bg-primary-soft hover:text-primary-text dark:border-primary/30 dark:bg-primary-soft dark:hover:bg-primary-soft'
+        )}
+        aria-expanded={!heatmapCollapsed.value}
+        aria-controls="txn-activity-heatmap"
+        aria-label={heatmapCollapsed.value ? 'Show activity' : 'Hide activity'}
+        {@attach tooltip(heatmapCollapsed.value ? 'Show activity' : 'Hide activity')}
+        onclick={() => (heatmapCollapsed.value = !heatmapCollapsed.value)}
+      >
+        <Activity
+          aria-hidden="true"
+          class={cn(
+            'size-3.5',
+            heatmapCollapsed.value ? 'text-muted-foreground' : 'text-primary-text'
+          )}
+        />
+        <span>Activity</span>
+      </Button>
+      {#if dbSession.value}
+        <WriteButton size="sm" href={resolve('/transactions/new')}>
+          <Plus aria-hidden="true" class="size-3.5" />
+          New transaction
+        </WriteButton>
+      {/if}
+    </PageHeader>
 
     <TransactionFilters
       bind:search={searchInput}
@@ -270,6 +308,10 @@
         <ColumnsMenu columns={TRANSACTION_COLUMNS} {cols} onHide={handleHideColumn} />
       {/snippet}
     </TransactionFilters>
+
+    {#if !heatmapCollapsed.value}
+      <TransactionHeatmap id="txn-activity-heatmap" {filters} />
+    {/if}
 
     {#if (res.loading || dbBootstrapping.value) && !res.data}
       <!-- Pagination placeholder holds its height so nothing jumps on first load. -->

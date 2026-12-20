@@ -91,7 +91,12 @@
   {/if}
   {#if hasFilters}
     <!-- "Clear" alone saves a row when every filter is on; the name says what. -->
-    <Button variant="ghost" aria-label="Clear filters" onclick={clearAll}>
+    <Button
+      variant="ghost"
+      class="text-xs text-muted-foreground hover:text-foreground"
+      aria-label="Clear filters"
+      onclick={clearAll}
+    >
       <X aria-hidden="true" class="size-3.5" />
       Clear
     </Button>

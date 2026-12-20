@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { tooltip as attachTooltip } from '$lib/attachments/tooltip';
   import * as Card from '$lib/components/ui/card';
   import * as Chart from '$lib/components/ui/chart';
   import { Skeleton } from '$lib/components/ui/skeleton';
+  import { cn } from '$lib/utils';
   import { formatAllocPct, formatCurrency } from '$lib/utils/format.svelte';
   import { PieChart } from 'layerchart';
   import ChartTooltipRow from '$lib/components/ui/chart/chart-tooltip-row.svelte';
@@ -9,6 +11,8 @@
   export interface AllocationDatum {
     key: string;
     label: string;
+    /** Optional compact label for the legend (e.g. ticker mnemonic); tooltips keep `label`. */
+    shortLabel?: string;
     value: number;
     color: string;
     /** Share of the total as `0-100`, for the tooltip. Null hides the pct. */
@@ -46,35 +50,39 @@
     }
     return cfg;
   });
+
+  const LEGEND_LIMIT = 6;
+  let legendItems = $derived(data.slice(0, LEGEND_LIMIT));
+  let legendExtra = $derived(Math.max(0, data.length - LEGEND_LIMIT));
 </script>
 
-<Card.Root>
+<Card.Root class="flex h-full flex-col justify-between">
   <Card.Header>
-    <Card.Title>{title}</Card.Title>
+    <Card.Title class="text-sm font-semibold tracking-tight">{title}</Card.Title>
     {#if description}
-      <Card.Description>{description}</Card.Description>
+      <Card.Description class="text-xs">{description}</Card.Description>
     {/if}
   </Card.Header>
-  <Card.Content>
+  <Card.Content class="flex flex-1 flex-col justify-between gap-3">
     {#if loading}
-      <Skeleton class="h-72 w-full" />
+      <Skeleton class="h-56 w-full" />
     {:else if data.length === 0}
       <div
-        class="flex min-h-72 items-center justify-center py-6 text-center text-sm text-muted-foreground"
+        class="flex min-h-56 items-center justify-center py-6 text-center text-sm text-muted-foreground"
       >
         {emptyMessage}
       </div>
     {:else}
       <div class="relative">
-        <Chart.Container config={chartConfig} class="aspect-auto h-72 w-full">
+        <Chart.Container config={chartConfig} class="aspect-auto h-52 w-full">
           <PieChart
             {data}
             key="key"
             label="label"
             value="value"
-            innerRadius={0.6}
-            cornerRadius={4}
-            padAngle={0.035}
+            innerRadius={0.68}
+            cornerRadius={3}
+            padAngle={0.025}
             c="color"
             onArcClick={onSelect ? (_, detail) => onSelect?.(String(detail.data.key)) : undefined}
           >
@@ -101,15 +109,51 @@
           <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
             <div class="text-center">
               {#if centerLabel}
-                <div class="text-xs text-muted-foreground">{centerLabel}</div>
+                <div class="text-[11px] text-muted-foreground">{centerLabel}</div>
               {/if}
               {#if centerValue}
-                <div class="text-sm font-medium tabular-nums">{centerValue}</div>
+                <div class="font-mono text-base font-semibold tracking-tight tabular-nums">
+                  {centerValue}
+                </div>
               {/if}
             </div>
           </div>
         {/if}
       </div>
+      {#if legendItems.length > 0}
+        <ul
+          class="grid grid-cols-2 gap-x-3 gap-y-1 border-t border-border-subtle pt-2.5 text-xs text-muted-foreground"
+        >
+          {#each legendItems as item (item.key)}
+            {@const legendText = item.shortLabel ?? item.label}
+            {@const hasDistinctFullLabel = !!item.shortLabel && item.shortLabel !== item.label}
+            <li class="flex min-w-0 items-center justify-between gap-1.5">
+              <span class="flex min-w-0 items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  class="size-2 shrink-0 rounded-full"
+                  style:background-color={item.color}
+                ></span>
+                <span
+                  class={cn('truncate', item.shortLabel && 'font-mono text-[11px]')}
+                  {@attach attachTooltip(
+                    item.label,
+                    hasDistinctFullLabel ? undefined : { truncated: true }
+                  )}>{legendText}</span
+                >
+              </span>
+              {#if item.sharePct != null}
+                <span class="shrink-0 font-mono text-[11px] tabular-nums">
+                  {formatAllocPct(item.sharePct)}
+                </span>
+              {/if}
+            </li>
+          {/each}
+          {#if legendExtra > 0}
+            <li class="col-span-2 text-[11px] text-muted-foreground">+{legendExtra} more</li>
+          {/if}
+        </ul>
+      {/if}
     {/if}
   </Card.Content>
 </Card.Root>

@@ -16,7 +16,9 @@
 
 {#snippet legend()}
   {#if series.length > 1}
-    <ul class="mt-4 flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
+    <ul
+      class="mt-3 flex flex-wrap gap-x-4 gap-y-1.5 border-t border-border-subtle pt-3 text-xs text-muted-foreground"
+    >
       {#each series as s (s.key)}
         <li class="flex min-w-0 items-center gap-1.5">
           <span

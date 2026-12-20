@@ -109,7 +109,7 @@
 </script>
 
 {#snippet fileRow(file: AttachmentInfo)}
-  <li class="flex items-center gap-2 rounded-lg border px-3 py-1.5">
+  <li class="flex items-center gap-2 rounded-lg border border-border-subtle px-3 py-1.5">
     {#if file.mimeType.startsWith('image/')}
       <Image aria-hidden="true" class="size-4 shrink-0 text-muted-foreground" />
     {:else}
@@ -168,7 +168,7 @@
         </ul>
       </section>
     {/if}
-    <ul class="flex flex-col divide-y">
+    <ul class="flex flex-col divide-y divide-border-subtle">
       {#each finished as statement (statement.guid)}
         <li class="flex flex-col gap-2 py-3 first:pt-0 last:pb-0">
           <div class="flex items-center justify-between gap-3">

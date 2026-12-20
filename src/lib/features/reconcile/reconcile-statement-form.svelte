@@ -36,9 +36,9 @@
 </script>
 
 <Card.Root>
-  <Card.Header>
-    <Card.Title>Statement</Card.Title>
-    <Card.Description>
+  <Card.Header class="border-b border-border-subtle pb-3">
+    <Card.Title class="text-sm font-semibold tracking-tight">Statement</Card.Title>
+    <Card.Description class="text-xs">
       Type in the ending balance and date from your statement, then tick off what cleared the bank.
       {checkedCount} of {plural(totalCount, 'candidate')} cleared.
       {#if lastReconciledDate}
@@ -49,7 +49,9 @@
   <Card.Content class="flex flex-col gap-4">
     <div class="grid grid-cols-1 gap-4 @xl:grid-cols-2">
       <div class="flex flex-col gap-1.5">
-        <label for="reconcile-statement-date" class="text-sm font-medium">Statement date</label>
+        <label for="reconcile-statement-date" class="text-xs font-medium text-muted-foreground"
+          >Statement date</label
+        >
         <DatePicker
           id="reconcile-statement-date"
           bind:value={statementDate}
@@ -58,12 +60,15 @@
         />
       </div>
       <div class="flex flex-col gap-1.5">
-        <label for="reconcile-ending-balance" class="text-sm font-medium">Ending balance</label>
+        <label for="reconcile-ending-balance" class="text-xs font-medium text-muted-foreground"
+          >Ending balance</label
+        >
         <Input
           id="reconcile-ending-balance"
           type="text"
           inputmode="decimal"
           placeholder="0.00"
+          class="font-mono tabular-nums"
           aria-invalid={balanceIssue === 'invalid' ? true : undefined}
           aria-describedby={balanceIssue === 'invalid' ? 'reconcile-ending-hint' : undefined}
           bind:value={endingBalanceInput}
@@ -93,7 +98,7 @@
       </p>
     {/if}
     {#if statementAction}
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-2 border-t pt-4">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border-subtle pt-4">
         {@render statementAction()}
         <p class="text-xs text-muted-foreground">
           Or drop it on this page. What matches gets ticked; nothing is saved until you finish.

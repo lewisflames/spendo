@@ -498,7 +498,7 @@
     </p>
   {/if}
 
-  <div class="flex flex-col gap-1.5">
+  <div class="flex flex-wrap items-center justify-between gap-2">
     <Tabs.Root bind:value={() => draft.entryTab, draft.selectEntry}>
       <Tabs.List aria-label="Transaction type">
         {#each SIMPLE_KINDS as k (k.value)}
@@ -511,6 +511,8 @@
       <p class="text-xs text-muted-foreground">
         Expense, Income and Transfer take two splits in one currency, without share counts
       </p>
+    {:else if draft.entryMode === 'simple'}
+      <p class="text-xs text-muted-foreground">Double-entry balanced automatically</p>
     {/if}
   </div>
 
@@ -523,7 +525,7 @@
     <Card.Content class="flex flex-col gap-4">
       <div class="grid grid-cols-1 gap-4 @xl:grid-cols-[minmax(0,1fr)_11rem]">
         <div class="flex flex-col gap-1.5">
-          <label for="tx-payee" class="text-sm font-medium">Payee</label>
+          <label for="tx-payee" class="text-xs font-medium text-muted-foreground">Payee</label>
           <DescriptionCombobox
             id="tx-payee"
             bind:value={draft.payee}
@@ -540,13 +542,18 @@
               {draft.payeeError}
             </p>
           {:else if assist.payeeFill && assist.payeeFillActive}
-            <p role="status" class="text-xs text-muted-foreground">
-              {draft.entryMode === 'simple' ? 'Filled' : 'Splits filled'} from {formatDate(
-                assist.payeeFill.date
-              )} ·
+            <p
+              role="status"
+              class="flex items-center justify-between gap-2 rounded-lg bg-primary-soft px-2.5 py-1.5 text-xs text-primary-text"
+            >
+              <span>
+                {draft.entryMode === 'simple' ? 'Filled' : 'Splits filled'} from {formatDate(
+                  assist.payeeFill.date
+                )}
+              </span>
               <button
                 type="button"
-                class="font-medium text-foreground underline underline-offset-2"
+                class="shrink-0 font-medium underline underline-offset-2"
                 onclick={assist.clearPayeeFill}
               >
                 Clear
@@ -555,7 +562,7 @@
           {/if}
         </div>
         <div class="flex flex-col gap-1.5">
-          <label for="tx-date" class="text-sm font-medium">Date</label>
+          <label for="tx-date" class="text-xs font-medium text-muted-foreground">Date</label>
           <DatePicker
             id="tx-date"
             bind:value={draft.postDate}
@@ -592,7 +599,7 @@
       {/if}
       <div class="grid grid-cols-1 gap-4 @xl:grid-cols-[minmax(0,1fr)_11rem]">
         <div class="flex flex-col gap-1.5">
-          <label for="tx-desc" class="text-sm font-medium">Description</label>
+          <label for="tx-desc" class="text-xs font-medium text-muted-foreground">Description</label>
           <DescriptionCombobox
             id="tx-desc"
             bind:value={draft.description}
@@ -603,7 +610,7 @@
           />
         </div>
         <div class="flex flex-col gap-1.5">
-          <label for="tx-num" class="text-sm font-medium">Number</label>
+          <label for="tx-num" class="text-xs font-medium text-muted-foreground">Number</label>
           <Input
             id="tx-num"
             bind:value={draft.num}
@@ -614,7 +621,7 @@
         </div>
       </div>
       <div class="flex flex-col gap-1.5">
-        <label for="tx-tags" class="text-sm font-medium">Tags</label>
+        <label for="tx-tags" class="text-xs font-medium text-muted-foreground">Tags</label>
         <TagInput
           id="tx-tags"
           bind:value={draft.tags}

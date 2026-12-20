@@ -40,8 +40,8 @@
 <Popover.Root bind:open>
   <Popover.Trigger>
     {#snippet child({ props })}
-      <Button {...props} variant="outline">
-        <ListFilter aria-hidden="true" class="text-muted-foreground" />
+      <Button {...props} variant="outline" class="bg-card text-xs font-medium">
+        <ListFilter aria-hidden="true" class="size-3.5 text-muted-foreground" />
         Filter
       </Button>
     {/snippet}
@@ -56,7 +56,7 @@
     }}
   >
     {#if chosen?.picker}
-      <div class="flex items-center gap-1 border-b p-1">
+      <div class="flex items-center gap-1 border-b border-border-subtle p-1">
         <Button
           variant="ghost"
           size="icon-sm"

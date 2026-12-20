@@ -46,11 +46,26 @@
 <Popover.Root bind:open>
   <Popover.Trigger id="{idPrefix}-dates">
     {#snippet child({ props })}
-      <Button {...props} variant="outline" class="max-w-full min-w-0">
-        <CalendarIcon aria-hidden="true" class="text-muted-foreground" />
+      <Button
+        {...props}
+        variant="outline"
+        class={cn(
+          'max-w-full min-w-0 text-xs',
+          any
+            ? 'bg-card font-normal'
+            : 'border-primary/25 bg-primary-soft font-medium text-primary-text hover:bg-primary-soft hover:text-primary-text dark:border-primary/30 dark:bg-primary-soft dark:hover:bg-primary-soft'
+        )}
+      >
+        <CalendarIcon
+          aria-hidden="true"
+          class={cn('size-3.5', any ? 'text-muted-foreground' : 'text-primary-text')}
+        />
         <span class="sr-only">Dates:</span>
         <span class={cn('truncate', any && 'text-muted-foreground')}>{label}</span>
-        <ChevronDown aria-hidden="true" class="text-muted-foreground" />
+        <ChevronDown
+          aria-hidden="true"
+          class={cn('size-3.5', any ? 'text-muted-foreground' : 'text-primary-text opacity-75')}
+        />
       </Button>
     {/snippet}
   </Popover.Trigger>

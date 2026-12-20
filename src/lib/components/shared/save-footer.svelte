@@ -75,6 +75,6 @@
   </Button>
 {/snippet}
 
-<Dialog.Footer class="flex-col gap-2 sm:flex-row">
+<Dialog.Footer class="flex-col gap-2 border-border-subtle bg-background/80 px-4 py-3 sm:flex-row">
   {@render buttons()}
 </Dialog.Footer>

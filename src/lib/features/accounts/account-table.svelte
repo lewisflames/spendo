@@ -33,7 +33,7 @@
 
 <TableShell>
   <Table.Header>
-    <Table.Row class="bg-muted/75">
+    <Table.Row>
       <Table.Head class="text-muted-foreground">{nameHeader}</Table.Head>
       {#if showType}
         <Table.Head class="text-muted-foreground">Type</Table.Head>
@@ -45,7 +45,7 @@
   <Table.Body>
     {#each rows as node (node.guid)}
       <NavRow onNavigate={() => openAccount(node.guid)}>
-        <Table.Cell class="py-2.5">
+        <Table.Cell>
           <!-- Accessible link target for keyboard/middle-click; the row click
                is a convenience shortcut. Cell padding comes from TableShell
                (px-4) so all tables share the same horizontal rhythm. -->
@@ -60,14 +60,14 @@
           </a>
         </Table.Cell>
         {#if showType}
-          <Table.Cell class="py-2.5 text-sm text-muted-foreground">
+          <Table.Cell class="text-sm text-muted-foreground">
             {accountTypeLabel(node.accountType)}
           </Table.Cell>
         {/if}
-        <Table.Cell class="py-2.5 text-right text-sm text-muted-foreground tabular-nums">
+        <Table.Cell class="text-right text-sm text-muted-foreground tabular-nums">
           {formatNumber(node.txCount)}
         </Table.Cell>
-        <Table.Cell class="py-2.5 text-right">
+        <Table.Cell class="text-right">
           <Amount units={node.balance} />
         </Table.Cell>
       </NavRow>

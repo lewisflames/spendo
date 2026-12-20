@@ -119,7 +119,7 @@
   <div class="flex flex-col gap-4">
     <TableShell>
       <Table.Header>
-        <Table.Row class="bg-muted/75">
+        <Table.Row>
           <Table.Head class="text-muted-foreground">Date</Table.Head>
           {#if cols.isVisible('price')}
             <Table.Head class="text-right text-muted-foreground">Price</Table.Head>
@@ -138,17 +138,19 @@
       <Table.Body>
         {#each pageRows as row (row.guid)}
           <Table.Row>
-            <Table.Cell class="py-2.5 whitespace-nowrap text-muted-foreground tabular-nums">
+            <Table.Cell
+              class="font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+            >
               {formatDate(row.date)}
             </Table.Cell>
             {#if cols.isVisible('price')}
-              <Table.Cell class="py-2.5 text-right">
+              <Table.Cell class="text-right">
                 <Amount value={row.price} format={(n) => formatCurrency(n, priceCurrency)} />
               </Table.Cell>
             {/if}
             {#if cols.isVisible('change')}
               <Table.Cell
-                class="py-2.5 text-right tabular-nums {row.changePct === null
+                class="text-right font-mono text-xs tabular-nums {row.changePct === null
                   ? 'text-muted-foreground'
                   : resultColor(clampPctZero(row.changePct))}"
               >
@@ -161,7 +163,7 @@
             {/if}
             {#if cols.isVisible('source')}
               {@const source = priceSourceLabel(row.source)}
-              <Table.Cell class="py-2.5 whitespace-nowrap text-muted-foreground">
+              <Table.Cell class="whitespace-nowrap text-muted-foreground">
                 {#if source === null}
                   <span
                     {@attach tooltip('Not recorded for prices fetched before Spendo kept track')}

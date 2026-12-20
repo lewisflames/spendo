@@ -65,43 +65,48 @@
 {#if res.error && !res.data}
   <ErrorCard message={res.error} onRetry={() => res.reload()} />
 {:else}
-  <Card.Root>
-    <IconCardHeader title="Upcoming">
+  <Card.Root class="flex h-full flex-col gap-0 py-0">
+    <IconCardHeader title="Upcoming" class="py-3">
       {#snippet icon()}
         <CalendarClock aria-hidden="true" class="size-4 text-muted-foreground" />
       {/snippet}
       {#snippet action()}
-        <Button variant="ghost" size="sm" href={resolve('/scheduled')}>
+        <a
+          href={resolve('/scheduled')}
+          class="inline-flex items-center gap-1 text-xs font-medium text-primary-text underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+        >
           All schedules
-          <ArrowRight aria-hidden="true" class="size-3.5" />
-        </Button>
+          <ArrowRight aria-hidden="true" class="size-3" />
+        </a>
       {/snippet}
     </IconCardHeader>
-    <Card.Content class="text-sm">
+    <Card.Content class="flex-1 p-0 text-sm">
       {#if !upcoming}
-        <div class="flex flex-col gap-3" aria-hidden="true">
+        <div class="flex flex-col gap-3 p-4" aria-hidden="true">
           {#each [0, 1, 2] as row (row)}
             <Skeleton class="h-4 w-full" />
           {/each}
         </div>
       {:else if upcoming.items.length === 0}
-        <p class="text-muted-foreground">
+        <p class="p-4 text-muted-foreground">
           Nothing scheduled. Set up rent, subscriptions or paydays on Scheduled.
         </p>
       {:else}
-        <ul class="flex flex-col gap-2.5">
+        <ul class="divide-y divide-border-subtle">
           {#each upcoming.items as schedule (schedule.guid)}
             {@const status = scheduleStatus(schedule, today)}
-            <li class="flex items-center justify-between gap-3">
+            <li
+              class="flex items-center justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-muted/40"
+            >
               <div class="flex min-w-0 flex-col">
                 {#if writable}
                   <a
                     href={resolve('/scheduled/[guid]/edit', { guid: schedule.guid })}
-                    class="truncate font-medium underline-offset-2 hover:underline focus-visible:underline"
+                    class="truncate text-[13px] font-medium underline-offset-2 hover:underline focus-visible:underline"
                     >{schedule.name}</a
                   >
                 {:else}
-                  <span class="truncate font-medium">{schedule.name}</span>
+                  <span class="truncate text-[13px] font-medium">{schedule.name}</span>
                 {/if}
                 <span
                   class={cn(
@@ -110,12 +115,13 @@
                   )}>{dueLabel(schedule)}</span
                 >
               </div>
-              <div class="flex shrink-0 items-center gap-2">
+              <div class="flex shrink-0 items-center gap-2.5">
                 <Amount units={schedule.previewAmount} />
                 {#if writable && isPostable(schedule.nextDueDate, today)}
                   <Button
                     variant="outline"
-                    size="sm"
+                    size="xs"
+                    class="bg-card"
                     disabled={busyGuid !== null}
                     aria-label={`Post ${schedule.name}`}
                     onclick={() => post(schedule)}
@@ -129,7 +135,7 @@
           {/each}
         </ul>
         {#if upcoming.more > 0}
-          <p class="mt-3 text-xs text-muted-foreground">
+          <p class="border-t border-border-subtle px-4 py-2 text-xs text-muted-foreground">
             And {plural(upcoming.more, 'more schedule')}
           </p>
         {/if}

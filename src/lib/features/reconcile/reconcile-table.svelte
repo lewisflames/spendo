@@ -49,7 +49,7 @@
 
 <TableShell>
   <Table.Header>
-    <Table.Row class="bg-muted/75">
+    <Table.Row>
       <Table.Head class="w-10 text-muted-foreground">
         <Checkbox
           checked={select === 'all'}
@@ -88,6 +88,7 @@
       {@const isDuplicate = duplicates.has(row.splitGuid)}
       {@const status = statusFor(isChecked ? 'c' : 'n')}
       <NavRow
+        class={isChecked ? 'cursor-pointer bg-primary-soft/60 hover:bg-primary-soft' : undefined}
         onclickcapture={(e) => {
           // Capture before anything inside the row acts: shift-click marks a
           // contiguous range from the last selection, on any cell.
@@ -99,17 +100,17 @@
         }}
         onNavigate={() => onToggle(row.splitGuid, !isChecked)}
       >
-        <Table.Cell class="py-2.5" {@attach tooltip('Click to toggle · Shift-click for a range')}>
+        <Table.Cell {@attach tooltip('Click to toggle · Shift-click for a range')}>
           <Checkbox
             checked={isChecked}
             aria-label="Mark {row.description ?? row.postDate} cleared"
             onCheckedChange={(v) => onToggle(row.splitGuid, v === true)}
           />
         </Table.Cell>
-        <Table.Cell class="py-2.5 whitespace-nowrap text-muted-foreground tabular-nums">
+        <Table.Cell class="font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums">
           {fmtDate(row.postDate)}
         </Table.Cell>
-        <Table.Cell class="max-w-md py-2.5 font-medium">
+        <Table.Cell class="max-w-md font-medium">
           <a
             href={resolve('/transactions/[guid]', { guid: row.txGuid })}
             {@attach tooltip('Open transaction', { truncated: true })}
@@ -131,9 +132,7 @@
             </p>
           {/if}
         </Table.Cell>
-        <Table.Cell
-          class="hidden max-w-40 truncate py-2.5 text-sm text-muted-foreground @2xl:table-cell"
-        >
+        <Table.Cell class="hidden max-w-40 truncate text-sm text-muted-foreground @2xl:table-cell">
           {#if row.counterAccounts.length > 0}
             <span {@attach tooltip(row.counterAccounts.join(', '))}
               >{row.counterAccounts.join(', ')}</span
@@ -142,7 +141,7 @@
             <EmptyValue />
           {/if}
         </Table.Cell>
-        <Table.Cell class="py-2.5">
+        <Table.Cell>
           <div class="flex flex-wrap items-center gap-1">
             <Badge variant={STATUS_VARIANT[status.tone]}>{status.label}</Badge>
             {#if isDuplicate}
@@ -157,7 +156,7 @@
             {/if}
           </div>
         </Table.Cell>
-        <Table.Cell class="py-2.5 text-right">
+        <Table.Cell class="text-right">
           <Amount units={row.amount} format={(n) => formatSignedCurrency(n, currency)} tone />
         </Table.Cell>
       </NavRow>

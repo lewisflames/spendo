@@ -89,7 +89,7 @@
 
 <TableShell>
   <Table.Header>
-    <Table.Row class="bg-muted/75">
+    <Table.Row>
       <Table.Head class="hidden text-muted-foreground @2xl:table-cell">Status</Table.Head>
       <Table.Head class="w-full max-w-0 min-w-28 text-muted-foreground">Name</Table.Head>
       <Table.Head class="hidden text-muted-foreground @4xl:table-cell">Repeats</Table.Head>
@@ -109,10 +109,10 @@
         onNavigate={writable ? () => openSchedule(schedule.guid) : null}
         class={writable ? undefined : ''}
       >
-        <Table.Cell class="hidden py-2.5 whitespace-nowrap @2xl:table-cell">
+        <Table.Cell class="hidden whitespace-nowrap @2xl:table-cell">
           <Badge variant={STATUS_VARIANT[badge.tone]}>{badge.label}</Badge>
         </Table.Cell>
-        <Table.Cell class="max-w-0 py-2.5">
+        <Table.Cell class="max-w-0">
           <!-- The narrowest column drops Status: its badge moves here. -->
           <Badge variant={STATUS_VARIANT[badge.tone]} class="mb-1 @2xl:hidden">{badge.label}</Badge>
           {#if writable}
@@ -139,15 +139,15 @@
             >
           {/if}
         </Table.Cell>
-        <Table.Cell class="hidden py-2.5 whitespace-nowrap @4xl:table-cell">
+        <Table.Cell class="hidden whitespace-nowrap @4xl:table-cell">
           {frequencyLabel(schedule.frequency, schedule.intervalMult)}
           {#if schedule.autoPost}
             <span class="block text-xs text-muted-foreground">Posts automatically</span>
           {/if}
         </Table.Cell>
-        <Table.Cell class="py-2.5 whitespace-nowrap">
+        <Table.Cell class="whitespace-nowrap">
           {#if schedule.nextDueDate}
-            <span class="tabular-nums">{formatDate(schedule.nextDueDate)}</span>
+            <span class="font-mono text-xs tabular-nums">{formatDate(schedule.nextDueDate)}</span>
             {#if status === 'overdue'}
               <span class="block text-xs text-destructive tabular-nums">
                 {overdueLabel(schedule.nextDueDate)}
@@ -163,20 +163,23 @@
               : ''}
           </span>
         </Table.Cell>
-        <Table.Cell class="py-2.5 text-right font-medium whitespace-nowrap tabular-nums">
+        <Table.Cell class="text-right font-medium whitespace-nowrap tabular-nums">
           {formatCurrency(fromUnits(schedule.previewAmount), currency)}
         </Table.Cell>
-        <Table.Cell class="hidden py-2.5 whitespace-nowrap tabular-nums @4xl:table-cell">
+        <Table.Cell
+          class="hidden text-xs whitespace-nowrap text-muted-foreground tabular-nums @4xl:table-cell"
+        >
           {occurrenceLabel(schedule)}
         </Table.Cell>
         {#if writable}
           <!-- Post stays in sight when due; the rest waits in the row's menu. -->
-          <Table.Cell class="py-2 text-right">
+          <Table.Cell class="py-1.5 text-right">
             <div class="flex items-center justify-end gap-1">
               {#if schedule.nextDueDate && schedule.active && isPostable(schedule.nextDueDate, today)}
                 <Button
                   variant="outline"
-                  size="sm"
+                  size="xs"
+                  class="bg-card"
                   onclick={() => onPost(schedule)}
                   disabled={busy}
                   aria-label={`Post ${schedule.name}`}

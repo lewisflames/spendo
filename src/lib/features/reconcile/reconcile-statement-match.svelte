@@ -54,7 +54,7 @@
 </script>
 
 {#snippet descriptionCell(text: string | null)}
-  <Table.Cell class="max-w-md truncate py-2" {@attach tooltip(text ?? '', { truncated: true })}>
+  <Table.Cell class="max-w-md truncate" {@attach tooltip(text ?? '', { truncated: true })}>
     {#if text}{text}{:else}<EmptyValue />{/if}
   </Table.Cell>
 {/snippet}
@@ -95,14 +95,16 @@
           <Table.Body>
             {#each match.missing as line (line.key)}
               <Table.Row>
-                <Table.Cell class="w-28 py-2 whitespace-nowrap text-muted-foreground tabular-nums">
+                <Table.Cell
+                  class="w-28 font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+                >
                   {formatDate(line.postDate)}
                 </Table.Cell>
                 {@render descriptionCell(line.description)}
-                <Table.Cell class="py-2 text-right">
+                <Table.Cell class="text-right">
                   <Amount units={line.amount} format={fmt} />
                 </Table.Cell>
-                <Table.Cell class="w-24 py-2 text-right">
+                <Table.Cell class="w-24 text-right">
                   <Button
                     variant="outline"
                     size="sm"
@@ -131,10 +133,12 @@
           <Table.Body>
             {#each match.bookOnly as row (row.splitGuid)}
               <Table.Row>
-                <Table.Cell class="w-28 py-2 whitespace-nowrap text-muted-foreground tabular-nums">
+                <Table.Cell
+                  class="w-28 font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+                >
                   {formatDate(row.postDate)}
                 </Table.Cell>
-                <Table.Cell class="max-w-md py-2">
+                <Table.Cell class="max-w-md">
                   <a
                     href={resolve('/transactions/[guid]', { guid: row.txGuid })}
                     class="block truncate focus-visible:outline-2 focus-visible:outline-ring"
@@ -143,7 +147,7 @@
                     {#if row.description}{row.description}{:else}<EmptyValue />{/if}
                   </a>
                 </Table.Cell>
-                <Table.Cell class="py-2 text-right">
+                <Table.Cell class="text-right">
                   <Amount units={row.amount} format={fmt} />
                 </Table.Cell>
               </Table.Row>
@@ -168,7 +172,7 @@
           <div class="mt-2">
             <TableShell>
               <Table.Header>
-                <Table.Row class="bg-muted/75">
+                <Table.Row>
                   <Table.Head class="text-muted-foreground">Date</Table.Head>
                   <Table.Head class="text-muted-foreground">Statement</Table.Head>
                   <Table.Head class="text-muted-foreground">In the book</Table.Head>
@@ -179,13 +183,13 @@
                 {#each match.matched as pair (pair.candidate.splitGuid)}
                   <Table.Row>
                     <Table.Cell
-                      class="w-28 py-2 whitespace-nowrap text-muted-foreground tabular-nums"
+                      class="w-28 font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums"
                     >
                       {formatDate(pair.line.postDate)}
                     </Table.Cell>
                     {@render descriptionCell(pair.line.description)}
                     {@render descriptionCell(pair.candidate.description)}
-                    <Table.Cell class="py-2 text-right">
+                    <Table.Cell class="text-right">
                       <Amount units={pair.line.amount} format={fmt} />
                     </Table.Cell>
                   </Table.Row>

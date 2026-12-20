@@ -53,7 +53,7 @@
   {/if}
   <span class="truncate text-muted-foreground">{label}</span>
   {#if value !== undefined && value !== null}
-    <span class={cn('font-medium tabular-nums', valueClass)}>
+    <span class={cn('font-mono font-medium tabular-nums', valueClass)}>
       {value}{#if valueSuffix}<span class="ml-1 font-normal text-muted-foreground"
           >{valueSuffix}</span
         >{/if}
