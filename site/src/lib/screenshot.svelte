@@ -18,6 +18,6 @@
     height="1760"
     loading={eager ? 'eager' : 'lazy'}
     decoding="async"
-    class="h-auto w-full rounded-xl border shadow-lg {className}"
+    class="h-auto w-full rounded-xl border border-border shadow-(--shadow-shot) {className}"
   />
 </picture>
