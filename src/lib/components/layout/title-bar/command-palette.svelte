@@ -188,7 +188,7 @@
       bind:value={search}
       placeholder="Search or jump to…"
       aria-label="Search or jump to"
-      class="h-full w-full min-w-0 rounded-lg border border-input bg-transparent pr-14 pl-8 text-sm text-foreground transition-colors outline-none select-text placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
+      class="h-full w-full min-w-0 rounded-lg border border-border bg-card pr-14 pl-8 text-xs text-foreground shadow-2xs transition-colors outline-none select-text placeholder:text-muted-foreground hover:border-border/80 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/40"
       onfocus={() => (commandPalette.value = true)}
       onclick={() => (commandPalette.value = true)}
       oninput={() => (commandPalette.value = true)}
@@ -206,10 +206,12 @@
     {#if !search && !commandPalette.value}
       <span
         aria-hidden="true"
-        class="pointer-events-none absolute top-1/2 right-2 flex -translate-y-1/2 items-center gap-0.5"
+        class="pointer-events-none absolute top-1/2 right-1.5 flex -translate-y-1/2 items-center gap-0.5"
       >
-        <Kbd>{modKey}</Kbd>
-        <Kbd>K</Kbd>
+        <Kbd class="border-border-subtle bg-muted px-1.5 py-0.5 text-[10px] leading-none"
+          >{modKey}</Kbd
+        >
+        <Kbd class="border-border-subtle bg-muted px-1.5 py-0.5 text-[10px] leading-none">K</Kbd>
       </span>
     {/if}
   </div>
@@ -220,7 +222,7 @@
     <div
       bind:this={panelEl}
       data-drag-ignore
-      class="fixed z-50 grid animate-in gap-0 overflow-hidden rounded-lg bg-popover p-0 text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 fade-in-0 slide-in-from-top-2"
+      class="fixed z-50 grid animate-in gap-0 overflow-hidden rounded-xl border border-border bg-popover p-0 text-sm text-popover-foreground shadow-lg duration-100 fade-in-0 slide-in-from-top-2"
       style={panelStyle}
       onmousedown={(e) => e.preventDefault()}
     >
@@ -331,7 +333,7 @@
         {/if}
       </Command.List>
       <div
-        class="flex items-center gap-3 border-t px-3 py-2 text-xs text-muted-foreground"
+        class="flex items-center gap-3 border-t border-border-subtle bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
         aria-hidden="true"
       >
         <span class="flex items-center gap-1"><Kbd>↑</Kbd><Kbd>↓</Kbd> navigate</span>

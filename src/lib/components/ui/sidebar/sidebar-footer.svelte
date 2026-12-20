@@ -14,7 +14,10 @@
   bind:this={ref}
   data-slot="sidebar-footer"
   data-sidebar="footer"
-  class={cn('flex flex-col gap-2 p-2', className)}
+  class={cn(
+    'flex shrink-0 flex-col gap-1 border-t border-border-subtle px-2 pt-1.5 pb-2',
+    className
+  )}
   {...restProps}
 >
   {@render children?.()}

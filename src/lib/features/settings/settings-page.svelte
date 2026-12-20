@@ -68,11 +68,12 @@
     <ErrorCard message={bookSettingsError} onRetry={() => void refreshBookSettings()} />
   {/if}
 
-  <div class="flex flex-col gap-[var(--page-gap)] @3xl:flex-row @3xl:items-start">
-    <nav aria-label="Settings sections" class="shrink-0 @3xl:sticky @3xl:top-4 @3xl:w-52">
-      <ul class="flex flex-wrap gap-1 @3xl:flex-col">
+  <div class="flex flex-col gap-(--page-gap) @3xl:flex-row @3xl:items-start">
+    <nav aria-label="Settings sections" class="shrink-0 @3xl:sticky @3xl:top-16 @3xl:w-48">
+      <ul class="flex flex-wrap gap-0.5 @3xl:flex-col">
         {#each SETTINGS_SECTIONS as item (item.id)}
           {@const active = item.id === section}
+          {@const danger = item.id === 'danger-zone'}
           <li>
             <a
               href={item.id === 'appearance'
@@ -80,13 +81,20 @@
                 : resolve('/settings/[section=settingsSection]', { section: item.id })}
               aria-current={active ? 'page' : undefined}
               class={cn(
-                'flex items-center gap-2 rounded-md px-3 py-1.5 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                active
-                  ? 'bg-muted font-medium text-foreground'
-                  : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                'flex items-center gap-2 rounded-md px-2.5 py-(--nav-py,0.3125rem) text-[13px] leading-5 transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                danger
+                  ? active
+                    ? 'bg-destructive/10 font-medium text-destructive'
+                    : 'text-destructive hover:bg-destructive/10'
+                  : active
+                    ? 'bg-primary-soft font-medium text-primary-text'
+                    : 'text-muted-foreground hover:bg-accent hover:text-foreground'
               )}
             >
-              <item.icon aria-hidden="true" class="size-4 shrink-0" />
+              <item.icon
+                aria-hidden="true"
+                class={cn('size-4 shrink-0', active && !danger && 'text-primary-text')}
+              />
               {item.label}
             </a>
           </li>
@@ -94,7 +102,7 @@
       </ul>
     </nav>
 
-    <div class="flex min-w-0 flex-1 flex-col gap-[var(--page-gap)]">
+    <div class="flex min-w-0 flex-1 flex-col gap-(--page-gap)">
       {#if section === 'appearance'}
         <AppearanceCard bind:customDraft />
       {:else if section === 'display'}

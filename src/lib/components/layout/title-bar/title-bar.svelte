@@ -59,32 +59,34 @@
     <div class="w-17.5 shrink-0"></div>
   {/if}
 
-  <div class="flex h-full shrink-0 items-center gap-0.5 pl-3">
+  <div class="flex h-full shrink-0 items-center gap-1 pl-2.5">
     {#if showSidebarTrigger}
-      <SidebarTrigger class="text-muted-foreground" />
+      <SidebarTrigger class="text-muted-foreground hover:text-foreground" />
     {/if}
-    <Button
-      variant="ghost"
-      size="icon-sm"
-      class="text-muted-foreground"
-      aria-label="Go back"
-      {@attach tooltip('Go back')}
-      disabled={!canGoBack}
-      onclick={goBack}
-    >
-      <ArrowLeft class="size-4" />
-    </Button>
-    <Button
-      variant="ghost"
-      size="icon-sm"
-      class="text-muted-foreground"
-      aria-label="Go forward"
-      {@attach tooltip('Go forward')}
-      disabled={!canGoForward}
-      onclick={goForward}
-    >
-      <ArrowRight class="size-4" />
-    </Button>
+    <div class="flex items-center gap-0.5">
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        class="text-muted-foreground hover:text-foreground disabled:opacity-35"
+        aria-label="Go back"
+        {@attach tooltip('Go back')}
+        disabled={!canGoBack}
+        onclick={goBack}
+      >
+        <ArrowLeft class="size-3.5" />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        class="text-muted-foreground hover:text-foreground disabled:opacity-35"
+        aria-label="Go forward"
+        {@attach tooltip('Go forward')}
+        disabled={!canGoForward}
+        onclick={goForward}
+      >
+        <ArrowRight class="size-3.5" />
+      </Button>
+    </div>
   </div>
 
   <!-- Kept without the search so the window controls and drag region stay put. -->

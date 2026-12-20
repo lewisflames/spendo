@@ -65,7 +65,7 @@
 </script>
 
 {#if inTauri && !isMac}
-  <div class="flex h-full items-stretch">
+  <div class="flex h-full items-stretch text-muted-foreground">
     <button
       onclick={minimize}
       class="group flex h-full w-9 items-center justify-center"
@@ -73,7 +73,7 @@
       type="button"
     >
       <span
-        class="flex size-6 items-center justify-center rounded-full group-hover:bg-muted/80 group-active:bg-muted"
+        class="flex size-6 items-center justify-center rounded-full transition-colors group-hover:bg-accent group-hover:text-foreground group-active:bg-muted"
       >
         <Minus class="size-3.5" />
       </span>
@@ -85,7 +85,7 @@
       type="button"
     >
       <span
-        class="flex size-6 items-center justify-center rounded-full group-hover:bg-muted/80 group-active:bg-muted"
+        class="flex size-6 items-center justify-center rounded-full transition-colors group-hover:bg-accent group-hover:text-foreground group-active:bg-muted"
       >
         {#if maximized}
           <Copy class="size-3" />
@@ -101,7 +101,7 @@
       type="button"
     >
       <span
-        class="group-hover:text-destructive-foreground flex size-6 items-center justify-center rounded-full group-hover:bg-destructive/80 group-active:bg-destructive"
+        class="flex size-6 items-center justify-center rounded-full transition-colors group-hover:bg-destructive group-hover:text-white group-active:bg-destructive/90"
       >
         <X class="size-3.5" />
       </span>

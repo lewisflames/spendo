@@ -2,7 +2,7 @@
   import { goto, afterNavigate, onNavigate } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
-  import { untrack, type Snippet } from 'svelte';
+  import { setContext, untrack, type Snippet } from 'svelte';
   import { isTauri } from '@tauri-apps/api/core';
   import { MediaQuery } from 'svelte/reactivity';
   import * as Sidebar from '$lib/components/ui/sidebar/index.js';
@@ -34,6 +34,7 @@
   import { undoLastChange } from '$lib/features/undo/undo-actions';
   import { onBookChanged } from '$lib/tauri';
   import { TitleBar } from '$lib/components/layout/title-bar';
+  import { PAGE_HEADER_HOST_KEY } from '$lib/components/layout/page-header.svelte';
   import LayoutNotices, { type LayoutNotice } from '$lib/components/layout/layout-notices.svelte';
   import ReadOnlyBanner from '$lib/components/layout/read-only-banner.svelte';
   import BookHolderBanner from '$lib/components/layout/book-holder-banner.svelte';
@@ -64,6 +65,9 @@
   import '../app.css';
 
   let { children } = $props();
+
+  let pageHeaderHost = $state<HTMLDivElement | null>(null);
+  setContext(PAGE_HEADER_HOST_KEY, () => pageHeaderHost);
 
   initNavHistory();
 
@@ -217,6 +221,7 @@
   // explicit classes below, because Sidebar.Inset’s peer-driven styles
   // (rounded corners, gutter) need a rendered Sidebar.Root to match.
   let showSidebar = $derived(!!dbSession.value);
+  let isWelcome = $derived(!showSidebar && !dbBootstrapping.value && page.url.pathname === '/');
 
   // Keep the sidebar badges current: they refresh on navigation, when a book
   // opens, and after every swap or write.
@@ -383,17 +388,34 @@
 <div class="[--header-height:calc(--spacing(10))]">
   <Sidebar.Provider class={cn('flex flex-col', !showSidebar && 'bg-sidebar')}>
     <TitleBar showSidebarTrigger={showSidebar} showSearch={showSidebar} />
-    <div class="flex flex-1 overflow-hidden">
+    <div class="flex min-h-0 flex-1 overflow-hidden">
       {#if showSidebar}
         <AppSidebar />
       {/if}
-      <Sidebar.Inset class={cn('min-w-0', !showSidebar && 'mx-2 mb-2 rounded-xl shadow-sm')}>
-        <main id="main-content" class="flex flex-1 flex-col overflow-auto p-(--page-padding)">
+      <Sidebar.Inset
+        class={cn(
+          'min-w-0',
+          !showSidebar &&
+            'mx-2 mb-2 rounded-xl border border-border shadow-[0_1px_2px_oklch(0.18_0.02_260/0.06),0_6px_20px_oklch(0.18_0.02_260/0.04)] dark:shadow-[inset_0_1px_0_oklch(1_0_0/0.06),0_10px_28px_oklch(0_0_0/0.42)]'
+        )}
+      >
+        <main id="main-content" class="flex flex-1 flex-col overflow-auto">
+          <div
+            bind:this={pageHeaderHost}
+            class="sticky top-0 z-20 shrink-0 empty:hidden print:static"
+          ></div>
           <!-- `@container`: page grids respond to the content width, not the
                window, so the sidebar never leaves them cramped. -->
-          <div class="@container mx-auto flex w-full max-w-7xl flex-1 flex-col">
-            <LayoutNotices {notices} />
-            {@render children()}
+          <div class={cn('flex flex-1 flex-col', !isWelcome && 'p-(--page-padding)')}>
+            <div
+              class={cn(
+                '@container mx-auto flex w-full flex-1 flex-col',
+                !isWelcome && 'max-w-7xl'
+              )}
+            >
+              <LayoutNotices {notices} />
+              {@render children()}
+            </div>
           </div>
         </main>
       </Sidebar.Inset>
