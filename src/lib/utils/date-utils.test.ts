@@ -13,6 +13,7 @@ import {
   isFutureDate,
   isIsoDate,
   last12MonthsRange,
+  monthName,
   PNL_PRESETS,
   todayStr
 } from './date-utils.svelte';
@@ -238,5 +239,14 @@ describe('last12MonthsRange', () => {
     expect(end.day).toBe(daysInMonth(end.year, end.month));
     const monthDistance = (end.year - start.year) * 12 + (end.month - start.month);
     expect(monthDistance).toBe(11);
+  });
+});
+
+describe('monthName', () => {
+  it('returns cached localized month names per locale', () => {
+    expect(monthName(1, 'en-US')).toBe('January');
+    expect(monthName(12, 'en-US')).toBe('December');
+    expect(monthName(1, 'en-US')).toBe('January');
+    expect(monthName(1, 'es-ES').toLowerCase()).toBe('enero');
   });
 });

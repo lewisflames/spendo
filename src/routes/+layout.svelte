@@ -38,7 +38,7 @@
   import { onBookChanged } from '$lib/tauri';
   import { TitleBar } from '$lib/components/layout/title-bar';
   import { PAGE_HEADER_HOST_KEY } from '$lib/components/layout/page-header.svelte';
-  import { today as sharedToday } from '$lib/utils/date-utils.svelte';
+  import { today as sharedToday } from '$lib/utils/date-strings.svelte';
   import LayoutNotices, { type LayoutNotice } from '$lib/components/layout/layout-notices.svelte';
   import ReadOnlyBanner from '$lib/components/layout/read-only-banner.svelte';
   import BookHolderBanner from '$lib/components/layout/book-holder-banner.svelte';

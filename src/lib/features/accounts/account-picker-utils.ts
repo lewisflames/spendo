@@ -34,7 +34,13 @@ export interface PickerAccount {
   commodity: string | null;
   /** Precomputed lowercase search haystack (label, name, description, code, type, commodity). */
   searchText?: string;
+  /** Precomputed lowercase `display` for ranking without per-keystroke allocations. */
+  displayLower?: string;
+  /** Precomputed lowercase `label` for ranking without per-keystroke allocations. */
+  labelLower?: string;
 }
+
+const LABEL_COLLATOR = new Intl.Collator();
 
 export const PICKER_RENDER_CAP = 80;
 
@@ -105,7 +111,7 @@ export function filterPickerAccounts(
         ? haystack.includes(q)
         : tokens.every((token) => haystack.includes(token));
     if (!matched) continue;
-    const displayLower = opt.display.toLowerCase();
+    const displayLower = opt.displayLower ?? opt.display.toLowerCase();
     const score =
       displayLower === q
         ? 4
@@ -113,7 +119,7 @@ export function filterPickerAccounts(
           ? 3
           : displayLower.includes(q)
             ? 2
-            : opt.label.toLowerCase().includes(q)
+            : (opt.labelLower ?? opt.label.toLowerCase()).includes(q)
               ? 1
               : 0;
     hits.push({ opt, score });
@@ -149,16 +155,19 @@ export function flattenAccountsForPicker(
       const display = n.name;
       const path = [...ancestors, display];
       if (!excluded.has(n.guid) && !(hidePlaceholders && n.placeholder)) {
+        const label = path.join(' › ');
         const entry: PickerAccount = {
           guid: n.guid,
-          label: path.join(' › '),
+          label,
           display,
           description: n.description,
           code: n.code,
           parentPath: path.slice(0, -1).join(' › ') || null,
           accountType: n.accountType,
           placeholder: n.placeholder,
-          commodity: n.commodity
+          commodity: n.commodity,
+          displayLower: display.toLowerCase(),
+          labelLower: label.toLowerCase()
         };
         entry.searchText = buildPickerSearchText(entry);
         out.push(entry);
@@ -168,7 +177,7 @@ export function flattenAccountsForPicker(
   }
   walk(trees, []);
   keepDuplicateParentPaths(out);
-  out.sort((a, b) => a.label.localeCompare(b.label));
+  out.sort((a, b) => LABEL_COLLATOR.compare(a.label, b.label));
   return out;
 }
 

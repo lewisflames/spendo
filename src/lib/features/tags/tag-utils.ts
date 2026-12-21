@@ -75,15 +75,33 @@ export function tagSuggestions(
   query: string,
   limit = 8
 ): string[] {
-  const taken = new Set(picked.map((t) => t.toLowerCase()));
+  if (limit <= 0 || known.length === 0) return [];
+  const taken = new Set<string>();
+  for (const t of picked) taken.add(t.toLowerCase());
   const q = normalizeTagName(query).toLowerCase();
-  const open = known.filter((k) => !taken.has(k.toLowerCase()));
-  if (!q) return open.slice(0, limit);
-  const starts = open.filter((k) => k.toLowerCase().startsWith(q));
-  const contains = open.filter(
-    (k) => !k.toLowerCase().startsWith(q) && k.toLowerCase().includes(q)
-  );
-  return [...starts, ...contains].slice(0, limit);
+  if (!q) {
+    const out: string[] = [];
+    for (const k of known) {
+      if (taken.has(k.toLowerCase())) continue;
+      out.push(k);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+  const starts: string[] = [];
+  const contains: string[] = [];
+  for (const k of known) {
+    const lower = k.toLowerCase();
+    if (taken.has(lower)) continue;
+    if (lower.startsWith(q)) {
+      starts.push(k);
+      if (starts.length >= limit) return starts;
+    } else if (contains.length < limit && lower.includes(q)) {
+      contains.push(k);
+    }
+  }
+  const remaining = limit - starts.length;
+  return remaining > 0 ? [...starts, ...contains.slice(0, remaining)] : starts;
 }
 
 /** Same tags ignoring order. */

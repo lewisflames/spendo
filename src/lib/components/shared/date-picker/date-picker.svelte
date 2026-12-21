@@ -1,11 +1,40 @@
+<script lang="ts" module>
+  import type { Calendar as CalendarComponent } from '$lib/components/ui/calendar';
+  import type { parseDate as parseDateFn } from '@internationalized/date';
+
+  type LoadedCalendar = {
+    Calendar: typeof CalendarComponent;
+    parseDate: typeof parseDateFn;
+  };
+
+  let cachedCalendar: LoadedCalendar | null = null;
+  let calendarPromise: Promise<LoadedCalendar> | null = null;
+
+  function loadCalendar(): Promise<LoadedCalendar> {
+    if (cachedCalendar) return Promise.resolve(cachedCalendar);
+    calendarPromise ??= Promise.all([
+      import('$lib/components/ui/calendar'),
+      import('@internationalized/date')
+    ])
+      .then(([calMod, dateMod]) => {
+        cachedCalendar = { Calendar: calMod.Calendar, parseDate: dateMod.parseDate };
+        return cachedCalendar;
+      })
+      .catch((e) => {
+        calendarPromise = null;
+        throw e;
+      });
+    return calendarPromise;
+  }
+</script>
+
 <script lang="ts">
   import { tooltip } from '$lib/attachments/tooltip';
-  import { parseDate, type DateValue } from '@internationalized/date';
+  import type { DateValue } from '@internationalized/date';
   import CalendarIcon from '@lucide/svelte/icons/calendar';
   import X from '@lucide/svelte/icons/x';
   import * as Popover from '$lib/components/ui/popover';
   import { Button } from '$lib/components/ui/button';
-  import { Calendar } from '$lib/components/ui/calendar';
   import { formatDate } from '$lib/utils/format.svelte';
   import { appSettings } from '$lib/stores/settings.svelte';
 
@@ -34,20 +63,32 @@
   } = $props();
 
   let open = $state(false);
+  let loaded = $state.raw<LoadedCalendar | null>(cachedCalendar);
+
+  $effect(() => {
+    if (!open || loaded) return;
+    let cancelled = false;
+    void loadCalendar().then((mod) => {
+      if (!cancelled) loaded = mod;
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
 
   let calendarValue = $derived.by(() => {
-    if (!value) return undefined;
+    if (!loaded || !value) return undefined;
     try {
-      return parseDate(value);
+      return loaded.parseDate(value);
     } catch {
       return undefined;
     }
   });
 
   let maxValue = $derived.by(() => {
-    if (!max) return undefined;
+    if (!loaded || !max) return undefined;
     try {
-      return parseDate(max);
+      return loaded.parseDate(max);
     } catch {
       return undefined;
     }
@@ -82,14 +123,19 @@
       {/snippet}
     </Popover.Trigger>
     <Popover.Content class="w-auto p-0" align="start">
-      <Calendar
-        type="single"
-        value={calendarValue}
-        {onValueChange}
-        {locale}
-        {maxValue}
-        class="bg-transparent p-2 [--cell-size:--spacing(7)]"
-      />
+      {#if loaded}
+        {@const Calendar = loaded.Calendar}
+        <Calendar
+          type="single"
+          value={calendarValue}
+          {onValueChange}
+          {locale}
+          {maxValue}
+          class="bg-transparent p-2 [--cell-size:--spacing(7)]"
+        />
+      {:else}
+        <div class="h-60 w-56 p-2" aria-busy="true"></div>
+      {/if}
     </Popover.Content>
   </Popover.Root>
   {#if clearable && value && !disabled}

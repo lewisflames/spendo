@@ -111,22 +111,24 @@
     label: 'We couldn’t search right now'
   });
 
-  function matchesQuery(cmd: PaletteCommand, q: string): boolean {
-    const needle = q.trim().toLowerCase();
+  function matchesNeedle(cmd: PaletteCommand, needle: string): boolean {
     if (!needle) return true;
     if (cmd.title.toLowerCase().includes(needle)) return true;
     return cmd.keywords.some((k) => k.toLowerCase().includes(needle));
   }
 
-  // The title bar mounts the palette only with a book open.
-  let groups = $derived(
-    PALETTE_GROUPS.map((group) => ({
+  // The title bar mounts the palette only with a book open; skip filtering
+  // altogether while the palette is closed.
+  let groups = $derived.by(() => {
+    if (!commandPalette.value) return [];
+    const needle = search.trim().toLowerCase();
+    return PALETTE_GROUPS.map((group) => ({
       name: group,
       items: PALETTE_COMMANDS.filter(
-        (cmd) => cmd.group === group && matchesQuery(cmd, search) && cmd.when?.() !== false
+        (cmd) => cmd.group === group && matchesNeedle(cmd, needle) && cmd.when?.() !== false
       )
-    }))
-  );
+    }));
+  });
 
   let hasEntityHits = $derived(
     (results.data?.accounts.length ?? 0) > 0 ||

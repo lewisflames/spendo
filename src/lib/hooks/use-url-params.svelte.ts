@@ -72,12 +72,23 @@ export function yearParam(
   get: () => string,
   set: (v: string) => void,
   min = 1900,
-  max = 2200
+  max = 2200,
+  defaultValue?: string | (() => string)
 ): UrlParamSpec {
+  const resolveDefault = () => (typeof defaultValue === 'function' ? defaultValue() : defaultValue);
   return {
     key,
-    get,
+    get: () => {
+      const value = get();
+      const def = resolveDefault();
+      return def !== undefined && value === def ? null : value;
+    },
     apply: (v) => {
+      if (v === null) {
+        const def = resolveDefault();
+        if (def !== undefined) set(def);
+        return;
+      }
       const y = Number(v);
       if (Number.isInteger(y) && y >= min && y <= max) set(String(y));
     },
@@ -93,9 +104,15 @@ export function yearParam(
  * - The read effect applies URL params to state whenever the URL changes,
  *   so initial loads and back/forward navigation restore the view.
  * - The write effect pushes (or replaces) the URL when state changes,
- *   guarded against loops by comparing serialized queries.
+ *   guarded against loops by comparing serialized queries. Untouched initial
+ *   defaults absent from the mount URL are skipped until modified so default
+ *   route visits never fire an extra mount-time `goto`.
  */
 export function useUrlParams(specs: UrlParamSpec[]) {
+  let initialized = false;
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive bookkeeping across effect runs
+  const untouchedAbsent = new Map<string, string>();
+
   // Apply URL params to state (runs before data-loading effects)
   $effect(() => {
     const sp = page.url.searchParams;
@@ -112,7 +129,31 @@ export function useUrlParams(specs: UrlParamSpec[]) {
   // Push state changes to the URL
   $effect(() => {
     const sp = page.url.searchParams;
-    const changedSpecs = specs.filter((s) => (s.get() ?? '') !== (sp.get(s.key) ?? ''));
+    if (!initialized) {
+      initialized = true;
+      for (const s of specs) {
+        const current = s.get() ?? '';
+        if (sp.get(s.key) === null && current !== '') {
+          untouchedAbsent.set(s.key, current);
+        }
+      }
+    }
+
+    const changedSpecs: UrlParamSpec[] = [];
+    for (const s of specs) {
+      const urlVal = sp.get(s.key);
+      const current = s.get() ?? '';
+      if (urlVal !== null) {
+        untouchedAbsent.delete(s.key);
+        if (current !== urlVal) changedSpecs.push(s);
+        continue;
+      }
+      if (untouchedAbsent.has(s.key)) {
+        if (untouchedAbsent.get(s.key) === current) continue;
+        untouchedAbsent.delete(s.key);
+      }
+      if (current !== '') changedSpecs.push(s);
+    }
     if (changedSpecs.length === 0) return;
 
     // Rebuild the query from plain strings. Deliberately NOT a (Svelte)URLSearchParams:
@@ -125,7 +166,9 @@ export function useUrlParams(specs: UrlParamSpec[]) {
     }
     for (const s of specs) {
       const value = s.get() ?? '';
-      if (value !== '') parts.push(`${encodeURIComponent(s.key)}=${encodeURIComponent(value)}`);
+      if (value === '') continue;
+      if (sp.get(s.key) === null && untouchedAbsent.get(s.key) === value) continue;
+      parts.push(`${encodeURIComponent(s.key)}=${encodeURIComponent(value)}`);
     }
     const query = parts.join('&');
     const url = query ? `${page.url.pathname}?${query}` : page.url.pathname;

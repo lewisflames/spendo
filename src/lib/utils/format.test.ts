@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { dbSession } from '$lib/stores/db.svelte';
+import { appSettings, resetSettings } from '$lib/stores/settings.svelte';
 import {
   clampPctZero,
   clampZero,
@@ -9,10 +11,14 @@ import {
   formatCurrency,
   formatDate,
   formatDateRange,
+  formatInteger,
+  formatNumber,
   formatRelativeTime,
+  formatShares,
   parseLocalDate,
   plural,
   resultColor,
+  sessionCurrency,
   withSign,
   yearOf
 } from './format.svelte';
@@ -141,6 +147,57 @@ describe('parseLocalDate', () => {
   it('passes Date instances through the constructor', () => {
     const src = new Date(2024, 5, 10, 12);
     expect(parseLocalDate(src).getTime()).toBe(src.getTime());
+  });
+
+  it('matches invalid-date and pre-100 year behavior on the fast path', () => {
+    expect(Number.isNaN(parseLocalDate('2024-13-01').getTime())).toBe(true);
+    expect(Number.isNaN(parseLocalDate('2024-00-10').getTime())).toBe(true);
+    expect(Number.isNaN(parseLocalDate('2024-13').getTime())).toBe(true);
+    expect(parseLocalDate('0050-01-01').getFullYear()).toBe(50);
+  });
+});
+
+describe('sessionCurrency and fast-path Intl caches', () => {
+  afterEach(() => {
+    dbSession.value = null;
+    resetSettings();
+  });
+
+  it('memoizes sessionCurrency and falls back to EUR for missing or invalid codes', () => {
+    expect(sessionCurrency()).toBe('EUR');
+    const summary = {
+      currency: 'USD',
+      totalAccounts: 1,
+      totalTransactions: 0,
+      earliestDate: null,
+      latestDate: null,
+      netWorth: 0,
+      readOnly: false,
+      minWriterVersion: null
+    };
+    dbSession.value = { bookGeneration: 1, summary };
+    expect(sessionCurrency()).toBe('USD');
+    dbSession.value = { bookGeneration: 1, summary: { ...summary } };
+    expect(sessionCurrency()).toBe('USD');
+    dbSession.value = {
+      bookGeneration: 1,
+      summary: { ...summary, currency: 'Unknown' }
+    };
+    expect(sessionCurrency()).toBe('EUR');
+  });
+
+  it('respects locale switches across fast-path number, share, integer, and currency caches', () => {
+    appSettings.value = { ...appSettings.value, locale: 'en-US' };
+    expect(formatNumber(1234.5)).toBe('1,234.5');
+    expect(formatShares(12.5)).toBe('12.50');
+    expect(formatInteger(1234.8)).toBe('1,235');
+    expect(formatCurrency(12.5, 'USD')).toBe('$12.50');
+
+    appSettings.value = { ...appSettings.value, locale: 'de-DE' };
+    expect(formatNumber(1234.5)).toBe('1.234,5');
+    expect(formatShares(12.5)).toBe('12,50');
+    expect(formatInteger(1234.8)).toBe('1.235');
+    expect(formatCurrency(12.5, 'EUR')).toContain('12,50');
   });
 });
 

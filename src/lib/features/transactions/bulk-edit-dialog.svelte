@@ -1,11 +1,15 @@
 <script lang="ts">
+  import * as Command from '$lib/components/ui/command';
   import * as Dialog from '$lib/components/ui/dialog';
+  import * as Popover from '$lib/components/ui/popover';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import SaveFooter from '$lib/components/shared/save-footer.svelte';
   import { AccountPicker } from '$lib/components/shared/account-picker';
-  import * as Select from '$lib/components/ui/select';
   import * as Tabs from '$lib/components/ui/tabs';
+  import Check from '@lucide/svelte/icons/check';
+  import ChevronsUpDown from '@lucide/svelte/icons/chevrons-up-down';
+  import { cn } from '$lib/utils';
   import DescriptionCombobox from './description-combobox.svelte';
   import { normalizeTagName, tagNameError } from '$lib/features/tags/tag-utils';
   import {
@@ -67,6 +71,9 @@
     onDone: (kind: BulkAction['kind'], result: BulkEditResult) => void;
   } = $props();
 
+  const MAX_REMOVABLE_TAGS = 50;
+  const removeTagListId = $props.id();
+
   let fromGuid = $state('');
   let toGuid = $state('');
   let description = $state('');
@@ -74,6 +81,8 @@
   let tagMode = $state<'addTag' | 'removeTag'>('addTag');
   let tagName = $state('');
   let removeGuid = $state('');
+  let removeTagOpen = $state(false);
+  let removeTagSearch = $state('');
   let payeeName = $state('');
   let saving = $state(false);
   let error = $state('');
@@ -91,10 +100,33 @@
   let isTagging = $derived(kind === 'addTag' || kind === 'removeTag');
   let effectiveKind = $derived<BulkAction['kind']>(isTagging ? tagMode : kind);
   let tagOptions = $derived(
-    allTags.map((t) => ({ description: t.name, hint: plural(t.transactionCount, 'transaction') }))
+    allTags.map((t) => ({
+      description: t.name,
+      get hint() {
+        return plural(t.transactionCount, 'transaction');
+      }
+    }))
   );
+  let payeeSuggestions = $derived(payeeOptions(allPayees));
   // "All matching" reaches rows that were never loaded, so offer every tag.
   let removable = $derived<TagRef[]>(anySource ? allTags : selectionTagList);
+  let selectedRemovable = $derived(removable.find((t) => t.guid === removeGuid) ?? null);
+  let filteredRemovable = $derived.by(() => {
+    if (!removeTagOpen) return { items: [] as TagRef[], total: 0, truncated: 0 };
+    const q = removeTagSearch.trim().toLowerCase();
+    const items: TagRef[] = [];
+    let total = 0;
+    for (const t of removable) {
+      if (q && !t.name.toLowerCase().includes(q)) continue;
+      total += 1;
+      if (items.length < MAX_REMOVABLE_TAGS) items.push(t);
+    }
+    return { items, total, truncated: total - items.length };
+  });
+
+  $effect(() => {
+    if (!removeTagOpen) removeTagSearch = '';
+  });
   let payeeError = $derived(payeeNameError(normalizePayeeName(payeeName)));
   let tagError = $derived(tagName.trim() ? tagNameError(normalizeTagName(tagName)) : null);
   // Amounts move as they are, so only same-commodity accounts can take them.
@@ -118,6 +150,8 @@
       tagMode = kind === 'removeTag' ? 'removeTag' : 'addTag';
       tagName = '';
       removeGuid = removable[0]?.guid ?? '';
+      removeTagOpen = false;
+      removeTagSearch = '';
       payeeName = defaultPayee;
       saving = false;
       error = '';
@@ -263,20 +297,68 @@
         {:else}
           <div class="flex flex-col gap-1.5">
             <label for="bulk-untag" class="text-sm font-medium">Tag</label>
-            <Select.Root
-              type="single"
-              bind:value={removeGuid}
-              items={removable.map((t) => ({ value: t.guid, label: t.name }))}
-            >
-              <Select.Trigger id="bulk-untag" class="w-full">
-                <Select.Value placeholder="Pick a tag" />
-              </Select.Trigger>
-              <Select.Content>
-                {#each removable as t (t.guid)}
-                  <Select.Item value={t.guid} label={t.name}>{t.name}</Select.Item>
-                {/each}
-              </Select.Content>
-            </Select.Root>
+            <Popover.Root bind:open={removeTagOpen}>
+              <Popover.Trigger id="bulk-untag">
+                {#snippet child({ props })}
+                  <Button
+                    {...props}
+                    type="button"
+                    variant="outline"
+                    role="combobox"
+                    aria-expanded={removeTagOpen}
+                    class={cn(
+                      'w-full justify-between font-normal',
+                      !selectedRemovable && 'text-muted-foreground'
+                    )}
+                  >
+                    <span class="min-w-0 flex-1 truncate text-left">
+                      {selectedRemovable ? selectedRemovable.name : 'Pick a tag'}
+                    </span>
+                    <ChevronsUpDown aria-hidden="true" class="ml-2 size-4 shrink-0 opacity-50" />
+                  </Button>
+                {/snippet}
+              </Popover.Trigger>
+              <Popover.Content class="w-(--bits-popover-anchor-width) p-0" align="start">
+                <Command.Root label="Select a tag to remove" shouldFilter={false}>
+                  <Command.Input
+                    bind:value={removeTagSearch}
+                    placeholder="Search tags…"
+                    aria-controls={removeTagListId}
+                  />
+                  <Command.List id={removeTagListId}>
+                    <Command.Empty>No matching tags.</Command.Empty>
+                    {#if filteredRemovable.items.length > 0}
+                      <Command.Group>
+                        {#each filteredRemovable.items as t (t.guid)}
+                          <Command.Item
+                            value={t.guid}
+                            onSelect={() => {
+                              removeGuid = t.guid;
+                              removeTagOpen = false;
+                            }}
+                          >
+                            <Check
+                              aria-hidden="true"
+                              class={cn(
+                                'mr-1 size-4',
+                                removeGuid === t.guid ? 'opacity-100' : 'opacity-0'
+                              )}
+                            />
+                            <span class="min-w-0 flex-1 truncate">{t.name}</span>
+                          </Command.Item>
+                        {/each}
+                      </Command.Group>
+                    {/if}
+                  </Command.List>
+                  {#if filteredRemovable.truncated > 0}
+                    <p class="border-t px-3 py-1.5 text-center text-xs text-muted-foreground">
+                      Showing {filteredRemovable.items.length} of {filteredRemovable.total} — keep typing
+                      to narrow
+                    </p>
+                  {/if}
+                </Command.Root>
+              </Popover.Content>
+            </Popover.Root>
           </div>
         {/if}
       {:else if kind === 'setPayee'}
@@ -285,7 +367,7 @@
           <DescriptionCombobox
             id="bulk-payee"
             bind:value={payeeName}
-            options={payeeOptions(allPayees)}
+            options={payeeSuggestions}
             placeholder="Pick one or type a new payee"
             maxlength={MAX_PAYEE_LEN + 20}
             invalid={!!payeeError}

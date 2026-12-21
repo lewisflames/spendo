@@ -5,23 +5,101 @@ import type { Decimal } from '$lib/utils/units';
 /* eslint-disable svelte/prefer-svelte-reactivity -- Date instances are ephemeral, locale read at call time */
 
 /**
- * Cache for Intl formatters: constructing them is expensive and these run for
- * every table cell on every render. Keys combine everything that affects the
- * formatter; entries live for the session (locale/currency sets are tiny).
+ * Fast-path single-string-keyed Intl formatter caches eliminating
+ * `JSON.stringify(opts)` on every table cell. Entries live for the session
+ * (locale/currency sets are tiny).
  */
-const numberFormatCache = new Map<string, Intl.NumberFormat>();
+const currencyFormatCache = new Map<string, Intl.NumberFormat>();
+const numberFormatDefaultCache = new Map<string, Intl.NumberFormat>();
+const pct1FormatCache = new Map<string, Intl.NumberFormat>();
+const sharesFormatCache = new Map<string, Intl.NumberFormat>();
+const intFormatCache = new Map<string, Intl.NumberFormat>();
+const bytes1FormatCache = new Map<string, Intl.NumberFormat>();
+const defaultDateFormatCache = new Map<string, Intl.DateTimeFormat>();
+const dateTimeFormatCache = new Map<string, Intl.DateTimeFormat>();
+const relativeTimeFormatCache = new Map<string, Intl.RelativeTimeFormat>();
 
-function cachedNumberFormat(locale: string, opts: Intl.NumberFormatOptions): Intl.NumberFormat {
-  const key = `${locale}|${JSON.stringify(opts)}`;
-  let fmt = numberFormatCache.get(key);
+const DEFAULT_DATE_OPTS: Intl.DateTimeFormatOptions = {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric'
+};
+
+function cachedDefaultNumberFormat(locale: string): Intl.NumberFormat {
+  let fmt = numberFormatDefaultCache.get(locale);
   if (!fmt) {
-    fmt = new Intl.NumberFormat(locale, opts);
-    numberFormatCache.set(key, fmt);
+    fmt = new Intl.NumberFormat(locale);
+    numberFormatDefaultCache.set(locale, fmt);
   }
   return fmt;
 }
 
-const dateTimeFormatCache = new Map<string, Intl.DateTimeFormat>();
+function cachedPct1Format(locale: string): Intl.NumberFormat {
+  let fmt = pct1FormatCache.get(locale);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1
+    });
+    pct1FormatCache.set(locale, fmt);
+  }
+  return fmt;
+}
+
+function cachedSharesFormat(locale: string): Intl.NumberFormat {
+  let fmt = sharesFormatCache.get(locale);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    });
+    sharesFormatCache.set(locale, fmt);
+  }
+  return fmt;
+}
+
+function cachedIntFormat(locale: string): Intl.NumberFormat {
+  let fmt = intFormatCache.get(locale);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
+    intFormatCache.set(locale, fmt);
+  }
+  return fmt;
+}
+
+function cachedBytes1Format(locale: string): Intl.NumberFormat {
+  let fmt = bytes1FormatCache.get(locale);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+    bytes1FormatCache.set(locale, fmt);
+  }
+  return fmt;
+}
+
+function cachedCurrencyFormat(locale: string, currency: string): Intl.NumberFormat {
+  const key = `${locale}|${currency}`;
+  let fmt = currencyFormatCache.get(key);
+  if (!fmt) {
+    try {
+      fmt = new Intl.NumberFormat(locale, { style: 'currency', currency });
+    } catch {
+      // A book without a usable ISO code (e.g. the "Unknown" fallback) makes
+      // Intl throw; degrade to a plain 2-decimal number instead of crashing.
+      fmt = cachedSharesFormat(locale);
+    }
+    currencyFormatCache.set(key, fmt);
+  }
+  return fmt;
+}
+
+function cachedDefaultDateFormat(locale: string): Intl.DateTimeFormat {
+  let fmt = defaultDateFormatCache.get(locale);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(locale, DEFAULT_DATE_OPTS);
+    defaultDateFormatCache.set(locale, fmt);
+  }
+  return fmt;
+}
 
 function cachedDateTimeFormat(
   locale: string,
@@ -35,8 +113,6 @@ function cachedDateTimeFormat(
   }
   return fmt;
 }
-
-const relativeTimeFormatCache = new Map<string, Intl.RelativeTimeFormat>();
 
 function cachedRelativeTimeFormat(locale: string): Intl.RelativeTimeFormat {
   let fmt = relativeTimeFormatCache.get(locale);
@@ -75,10 +151,7 @@ export function fmtPct(n: number | null | undefined): string {
   // `changePct` is on a 0–100 scale, so render via number formatting (not
   // `style: 'percent'`) to keep one decimal with locale-aware separators
   // and percent placement (e.g. `12,3 %` in fr-FR).
-  const formatted = cachedNumberFormat(appSettings.value.locale, {
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 1
-  }).format(v);
+  const formatted = cachedPct1Format(appSettings.value.locale).format(v);
   return withSign(`${formatted}%`, v);
 }
 
@@ -99,51 +172,47 @@ export function formatSignedSessionCurrency(n: Decimal): string {
 }
 
 export function formatNumber(n: Decimal): string {
-  return cachedNumberFormat(appSettings.value.locale, {}).format(n);
+  return cachedDefaultNumberFormat(appSettings.value.locale).format(n);
 }
 
 /** Shares/quantities with exactly 2 fraction digits, locale-aware. */
 export function formatShares(n: Decimal): string {
-  return cachedNumberFormat(appSettings.value.locale, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-  }).format(n);
+  return cachedSharesFormat(appSettings.value.locale).format(n);
 }
 
 /** Allocation-style percent (1 decimal, no sign prefix). */
 export function formatAllocPct(n: number): string {
   const v = clampPctZero(n);
-  const formatted = cachedNumberFormat(appSettings.value.locale, {
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 1
-  }).format(v);
+  const formatted = cachedPct1Format(appSettings.value.locale).format(v);
   return `${formatted}%`;
 }
 
 export function formatCurrency(n: Decimal, currency: string): string {
-  try {
-    return cachedNumberFormat(appSettings.value.locale, {
-      style: 'currency',
-      currency
-    }).format(n);
-  } catch {
-    // A book without a usable ISO code (e.g. the "Unknown" fallback) makes
-    // Intl throw; degrade to a plain 2-decimal number instead of crashing.
-    return cachedNumberFormat(appSettings.value.locale, {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2
-    }).format(n);
-  }
+  return cachedCurrencyFormat(appSettings.value.locale, currency).format(n);
 }
+
+const currentSessionCurrency = $derived.by(() => {
+  const currency = dbSession.value?.summary.currency;
+  return currency && /^[A-Za-z]{3}$/.test(currency) ? currency : 'EUR';
+});
 
 /** The report currency of the imported book, or EUR before any import. */
 export function sessionCurrency(): string {
-  const currency = dbSession.value?.summary.currency;
-  return currency && /^[A-Za-z]{3}$/.test(currency) ? currency : 'EUR';
+  return currentSessionCurrency;
 }
 
 export function formatSessionCurrency(n: Decimal): string {
   return formatCurrency(n, sessionCurrency());
+}
+
+function parseDigits(s: string, start: number, len: number): number {
+  let n = 0;
+  for (let i = 0; i < len; i++) {
+    const c = s.charCodeAt(start + i) - 48;
+    if (c < 0 || c > 9) return -1;
+    n = n * 10 + c;
+  }
+  return n;
 }
 
 /**
@@ -156,18 +225,34 @@ export function formatSessionCurrency(n: Decimal): string {
  * their instant semantics.
  */
 export function parseLocalDate(date: string | Date): Date {
-  if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
-    return new Date(`${date}T00:00:00`);
-  }
-  if (typeof date === 'string' && /^\d{4}-\d{2}$/.test(date)) {
-    return new Date(`${date}-01T00:00:00`);
-  }
-  if (
-    typeof date === 'string' &&
-    /^\d{4}-\d{2}-\d{2}/.test(date) &&
-    !/^\d{4}-\d{2}-\d{2}T/.test(date)
-  ) {
-    return new Date(`${date.slice(0, 10)}T00:00:00`);
+  if (typeof date === 'string') {
+    const len = date.length;
+    if (
+      len >= 10 &&
+      date.charCodeAt(4) === 45 &&
+      date.charCodeAt(7) === 45 &&
+      (len === 10 || date.charCodeAt(10) !== 84)
+    ) {
+      const y = parseDigits(date, 0, 4);
+      const m = parseDigits(date, 5, 2);
+      const d = parseDigits(date, 8, 2);
+      if (y >= 100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        return new Date(y, m - 1, d);
+      }
+      if (y >= 0 && m >= 0 && d >= 0) {
+        return new Date(`${date.slice(0, 10)}T00:00:00`);
+      }
+    }
+    if (len === 7 && date.charCodeAt(4) === 45) {
+      const y = parseDigits(date, 0, 4);
+      const m = parseDigits(date, 5, 2);
+      if (y >= 100 && m >= 1 && m <= 12) {
+        return new Date(y, m - 1, 1);
+      }
+      if (y >= 0 && m >= 0) {
+        return new Date(`${date}-01T00:00:00`);
+      }
+    }
   }
   return new Date(date);
 }
@@ -189,8 +274,9 @@ export function formatDate(date: string | Date, opts?: Intl.DateTimeFormatOption
     // as-is rather than crashing or rendering "Invalid Date".
     return typeof date === 'string' && date !== '' ? date : EMPTY_DASH;
   }
-  const o = opts ?? { month: 'short', day: 'numeric', year: 'numeric' };
-  return cachedDateTimeFormat(appSettings.value.locale, o).format(d);
+  const locale = appSettings.value.locale;
+  const fmt = opts ? cachedDateTimeFormat(locale, opts) : cachedDefaultDateFormat(locale);
+  return fmt.format(d);
 }
 
 const RELATIVE_TIME_UNITS: readonly (readonly [Intl.RelativeTimeFormatUnit, number])[] = [
@@ -220,7 +306,7 @@ export function formatRelativeTime(epochSeconds: number, now = Date.now()): stri
 
 /** Integer axis/tick label in the app locale (thousands separators, no decimals). */
 export function formatInteger(n: number): string {
-  return cachedNumberFormat(appSettings.value.locale, { maximumFractionDigits: 0 }).format(n);
+  return cachedIntFormat(appSettings.value.locale).format(n);
 }
 
 /**
@@ -237,9 +323,7 @@ export function formatBytes(bytes: number): string {
     value /= 1024;
     unit += 1;
   } while (value >= 1024 && unit < units.length - 1);
-  const formatted = cachedNumberFormat(appSettings.value.locale, {
-    maximumFractionDigits: 1
-  }).format(value);
+  const formatted = cachedBytes1Format(appSettings.value.locale).format(value);
   return `${formatted} ${units[unit]}`;
 }
 
@@ -253,9 +337,7 @@ export function plural(n: number, word: string): string {
  * placeholders keep the layout stable when either bound is missing.
  */
 export function formatDateRange(from?: string | null, to?: string | null): string {
-  const start = from
-    ? formatDate(from, { month: 'short', day: 'numeric', year: 'numeric' })
-    : EMPTY_DASH;
-  const end = to ? formatDate(to, { month: 'short', day: 'numeric', year: 'numeric' }) : EMPTY_DASH;
+  const start = from ? formatDate(from) : EMPTY_DASH;
+  const end = to ? formatDate(to) : EMPTY_DASH;
   return `${start} – ${end}`;
 }

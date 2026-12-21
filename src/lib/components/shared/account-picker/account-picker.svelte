@@ -10,6 +10,7 @@
   import { cn } from '$lib/utils.js';
   import {
     filterPickerAccounts,
+    type FilteredPickerAccounts,
     type PickerAccount
   } from '$lib/features/accounts/account-picker-utils';
   import { accountTypeLabel } from '$lib/features/accounts/account-types';
@@ -50,21 +51,48 @@
   let searchInput = $state<HTMLInputElement | null>(null);
   let contentEl = $state<HTMLElement | null>(null);
   let picked = false;
+  let openedByType = false;
+
+  const EMPTY_FILTERED: FilteredPickerAccounts = { items: [], totalMatches: 0, truncatedCount: 0 };
 
   let selected = $derived(options.find((o) => o.guid === value) ?? null);
-  let filtered = $derived(
-    filterPickerAccounts(options, search, { selectedGuid: value || undefined })
-  );
-  let showNone = $derived(
-    noneLabel !== null &&
-      (!search.trim() || noneLabel.toLowerCase().includes(search.trim().toLowerCase()))
-  );
-
-  // Fresh query on every open so a previous search never leaks through.
-  $effect(() => {
-    if (!open) search = '';
-    else picked = false;
+  let lastFiltered: FilteredPickerAccounts = EMPTY_FILTERED;
+  let lastShowNone = false;
+  let filtered = $derived.by(() => {
+    if (!open) return lastFiltered;
+    lastFiltered = filterPickerAccounts(options, search, { selectedGuid: value || undefined });
+    return lastFiltered;
   });
+  let showNone = $derived.by(() => {
+    if (!open) return lastShowNone;
+    lastShowNone =
+      noneLabel !== null &&
+      (!search.trim() || noneLabel.toLowerCase().includes(search.trim().toLowerCase()));
+    return lastShowNone;
+  });
+
+  $effect(() => {
+    if (open) {
+      picked = false;
+      openedByType = false;
+    }
+  });
+
+  function handleOpenChange(next: boolean) {
+    if (next) {
+      if (!openedByType) search = '';
+      openedByType = false;
+      picked = false;
+    }
+  }
+
+  function handleOpenChangeComplete(isOpen: boolean) {
+    if (!isOpen && !open) {
+      search = '';
+      lastFiltered = EMPTY_FILTERED;
+      lastShowNone = false;
+    }
+  }
 
   // Typing on the trigger opens the search with that character, so a
   // keyboard user picks an account without pressing Enter first. Keys typed
@@ -72,6 +100,7 @@
   function openOnType(e: KeyboardEvent) {
     if (e.key.length !== 1 || e.key === ' ' || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();
+    if (!open) openedByType = true;
     search = open ? search + e.key : e.key;
     open = true;
   }
@@ -105,7 +134,11 @@
   }
 </script>
 
-<Popover.Root bind:open>
+<Popover.Root
+  bind:open
+  onOpenChange={handleOpenChange}
+  onOpenChangeComplete={handleOpenChangeComplete}
+>
   <Popover.Trigger {id} {disabled} aria-invalid={invalid} aria-describedby={describedBy}>
     {#snippet child({ props })}
       <Button

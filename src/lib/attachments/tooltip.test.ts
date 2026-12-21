@@ -379,4 +379,15 @@ describe('tooltip attachment (delegated controller)', () => {
     expect(doc.tooltips()).toHaveLength(0);
     expect(win.listeners).toHaveLength(0);
   });
+
+  it('short-circuits pointerout and focusout without DOM traversal when no tooltip is active', () => {
+    const el = new FakeElement('button');
+    doc.body.append(el);
+    attach(el, 'Hint');
+
+    const closestSpy = vi.spyOn(el, 'closest');
+    doc.dispatch('pointerout', { target: el, relatedTarget: doc.body });
+    doc.dispatch('focusout', { target: el, relatedTarget: doc.body });
+    expect(closestSpy).not.toHaveBeenCalled();
+  });
 });

@@ -1,5 +1,4 @@
-import { check, type Update } from '@tauri-apps/plugin-updater';
-import { relaunch } from '@tauri-apps/plugin-process';
+import type { Update } from '@tauri-apps/plugin-updater';
 import { info as writeLogInfo } from '@tauri-apps/plugin-log';
 import {
   MAX_WAIT_MS,
@@ -67,7 +66,10 @@ async function setPending(update: Update | null): Promise<void> {
 
 async function runCheck(run: { quiet: boolean }): Promise<void> {
   try {
-    const [update, kind] = await Promise.all([check(), loadInstallKind()]);
+    const [update, kind] = await Promise.all([
+      import('@tauri-apps/plugin-updater').then((m) => m.check()),
+      loadInstallKind()
+    ]);
     lastCheck = { at: Date.now(), ok: true };
     updates.value.installKind = kind;
     // A download started from an earlier result keeps its own state.
@@ -182,6 +184,7 @@ export async function installUpdate(): Promise<void> {
         updates.value.progress = 1;
       }
     });
+    const { relaunch } = await import('@tauri-apps/plugin-process');
     await relaunch();
   } catch (e) {
     updates.value.error = errMsg(e, 'We couldn’t install the update. Please try again.');

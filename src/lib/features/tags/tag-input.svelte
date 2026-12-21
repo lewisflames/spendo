@@ -36,7 +36,7 @@
   let highlight = $state(-1);
   let error = $state('');
 
-  let suggestions = $derived(tagSuggestions(known, value, draft));
+  let suggestions = $derived(open ? tagSuggestions(known, value, draft) : []);
   let visible = $derived(open && suggestions.length > 0);
 
   function commit(raw: string): boolean {

@@ -2,7 +2,7 @@
   import { tv, type VariantProps } from 'tailwind-variants';
 
   export const sidebarMenuButtonVariants = tv({
-    base: 'ring-sidebar-ring text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground active:bg-sidebar-accent active:text-sidebar-accent-foreground data-active:bg-primary-soft data-active:text-primary-text data-active:font-medium data-active:hover:bg-primary-soft data-active:hover:text-primary-text data-active:[&_svg]:text-primary-text data-open:hover:bg-sidebar-accent data-open:hover:text-sidebar-accent-foreground gap-2 rounded-md px-2 text-left transition-[width,height,padding,background-color,color] group-has-data-[sidebar=menu-action]/menu-item:pr-8 group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-0! group-data-[collapsible=icon]:justify-center focus-visible:ring-2 peer/menu-button group/menu-button flex w-full items-center overflow-hidden outline-hidden disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate',
+    base: 'ring-sidebar-ring text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground active:bg-sidebar-accent active:text-sidebar-accent-foreground data-active:bg-primary-soft data-active:text-primary-text data-active:font-medium data-active:hover:bg-primary-soft data-active:hover:text-primary-text data-active:[&_svg]:text-primary-text data-open:hover:bg-sidebar-accent data-open:hover:text-sidebar-accent-foreground gap-2 rounded-md px-2 text-left transition-[background-color,color] group-has-data-[sidebar=menu-action]/menu-item:pr-8 group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-0! group-data-[collapsible=icon]:justify-center focus-visible:ring-2 peer/menu-button group/menu-button flex w-full items-center overflow-hidden outline-hidden disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate',
     variants: {
       variant: {
         default: 'hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',
@@ -26,10 +26,10 @@
 </script>
 
 <script lang="ts">
-  import * as Tooltip from '$lib/components/ui/tooltip/index.js';
-  import { cn, type WithElementRef, type WithoutChildrenOrChild } from '$lib/utils.js';
-  import { mergeProps } from 'bits-ui';
-  import type { ComponentProps, Snippet } from 'svelte';
+  import { tooltip } from '$lib/attachments/tooltip';
+  import { cn, type WithElementRef } from '$lib/utils.js';
+  import type { Snippet } from 'svelte';
+  import { createAttachmentKey } from 'svelte/attachments';
   import type { HTMLAttributes } from 'svelte/elements';
   import { useSidebar } from './context.svelte.js';
 
@@ -42,20 +42,19 @@
     size = 'default',
     isActive = false,
     tooltipContent,
-    tooltipContentProps,
     ...restProps
   }: WithElementRef<HTMLAttributes<HTMLButtonElement>, HTMLButtonElement> & {
     isActive?: boolean;
     variant?: SidebarMenuButtonVariant;
     size?: SidebarMenuButtonSize;
-    tooltipContent?: Snippet | string;
-    tooltipContentProps?: WithoutChildrenOrChild<ComponentProps<typeof Tooltip.Content>>;
+    tooltipContent?: string;
     child?: Snippet<[{ props: Record<string, unknown> }]>;
   } = $props();
 
   const sidebar = useSidebar();
+  const tooltipKey = createAttachmentKey();
 
-  const showTooltip = $derived(sidebar.collapsed);
+  const tooltipText = $derived(sidebar.collapsed ? tooltipContent : undefined);
 
   const buttonProps = $derived({
     class: cn(sidebarMenuButtonVariants({ variant, size }), className),
@@ -63,36 +62,15 @@
     'data-sidebar': 'menu-button',
     'data-size': size,
     'data-active': isActive || undefined,
+    [tooltipKey]: tooltip(tooltipText),
     ...restProps
   });
 </script>
 
-{#snippet Button({ props }: { props?: Record<string, unknown> })}
-  {@const mergedProps = mergeProps(buttonProps, props)}
-  {#if child}
-    {@render child({ props: mergedProps })}
-  {:else}
-    <button bind:this={ref} {...mergedProps}>
-      {@render children?.()}
-    </button>
-  {/if}
-{/snippet}
-
-{#if !tooltipContent}
-  {@render Button({})}
+{#if child}
+  {@render child({ props: buttonProps })}
 {:else}
-  <Tooltip.Root>
-    <Tooltip.Trigger>
-      {#snippet child({ props })}
-        {@render Button({ props })}
-      {/snippet}
-    </Tooltip.Trigger>
-    <Tooltip.Content side="right" align="center" hidden={!showTooltip} {...tooltipContentProps}>
-      {#if typeof tooltipContent === 'string'}
-        {tooltipContent}
-      {:else if tooltipContent}
-        {@render tooltipContent()}
-      {/if}
-    </Tooltip.Content>
-  </Tooltip.Root>
+  <button bind:this={ref} {...buttonProps}>
+    {@render children?.()}
+  </button>
 {/if}

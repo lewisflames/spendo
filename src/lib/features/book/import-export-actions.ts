@@ -13,7 +13,7 @@ import {
   exportTransactionsCsv
 } from '$lib/tauri';
 import { ensureCsvExtension } from '$lib/utils/book';
-import { todayStr } from '$lib/utils/date-utils.svelte';
+import { todayStr } from '$lib/utils/date-strings.svelte';
 import { errMsg } from '$lib/utils/error';
 import { exportDatePattern, exportFilename } from './exporters';
 const CSV_FILTER = { name: 'CSV', extensions: ['csv'] };

@@ -155,6 +155,38 @@ describe('visibleAccountRows', () => {
     expect(rows.map((r) => r.node.guid)).toEqual(['Bank', 'Savings']);
   });
 
+  it('computes deep mixed placeholder and non-placeholder totals and counts in O(N) consistently', () => {
+    const leafA = { ...node('LeafA', 'BANK', [], 30), txCount: 4 };
+    const leafB = { ...node('LeafB', 'BANK', [], 70), txCount: 6 };
+    const placeholderMid = {
+      ...node('PlaceholderMid', 'ASSET', [leafA, leafB], 100),
+      placeholder: true,
+      txCount: 10
+    };
+    const sibling = { ...node('Sibling', 'BANK', [], 25), txCount: 2, code: '1100' };
+    const top = { ...node('Top', 'ASSET', [placeholderMid, sibling], 5), txCount: 1 };
+    const roots = [top];
+
+    const expandedAll = new Set(['Top', 'PlaceholderMid']);
+    // Call twice on the same root array to exercise the WeakMap cache.
+    const first = visibleAccountRows(roots, expandedAll);
+    const second = visibleAccountRows(roots, expandedAll);
+    expect(first).toEqual(second);
+    expect(first.map((r) => [r.node.guid, r.total, r.count])).toEqual([
+      ['Top', u(130), 13],
+      ['PlaceholderMid', u(100), 10],
+      ['LeafA', u(30), 4],
+      ['LeafB', u(70), 6],
+      ['Sibling', u(25), 2]
+    ]);
+
+    // Bottom-up search matches parent + only matching descendants (and matches codes).
+    const byParent = visibleAccountRows(roots, new Set(), 'top');
+    expect(byParent.map((r) => r.node.guid)).toEqual(['Top']);
+    const byCode = visibleAccountRows(roots, new Set(), '1100');
+    expect(byCode.map((r) => r.node.guid)).toEqual(['Top', 'Sibling']);
+  });
+
   it('lists parent guids for expand all', () => {
     expect(parentGuids([assetsRoot])).toEqual(['Assets', 'Bank']);
   });

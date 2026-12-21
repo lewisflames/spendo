@@ -1,7 +1,7 @@
 <script lang="ts">
   import { SvelteMap } from 'svelte/reactivity';
   import * as Dialog from '$lib/components/ui/dialog';
-  import * as Select from '$lib/components/ui/select';
+  import * as Popover from '$lib/components/ui/popover';
   import SaveFooter from '$lib/components/shared/save-footer.svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import AccountLabel from '$lib/features/accounts/account-label.svelte';
@@ -10,6 +10,9 @@
   import { loadAccountList } from '$lib/stores/catalog.svelte';
   import { fetchTaxRoles, saveTaxRoles, type TaxRole } from '$lib/tauri';
   import { errMsg } from '$lib/utils/error';
+  import { cn } from '$lib/utils';
+  import Check from '@lucide/svelte/icons/check';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import {
     inheritedRole,
     roleRows,
@@ -27,7 +30,9 @@
     onSaved?: () => void;
   } = $props();
 
-  /** Select value for "no role of its own" (bits-ui items need a non-empty value). */
+  const listboxId = $props.id();
+
+  /** Value sentinel for "no role of its own". */
   const NONE = '__none';
 
   const ACCOUNT_TYPES = ['INCOME', 'EXPENSE'] as const;
@@ -50,6 +55,72 @@
   let saving = $state(false);
   let error = $state('');
   let loadSeq = 0;
+
+  // Single shared Popover listbox anchored to whichever row trigger is open,
+  // avoiding mounting 50-200 simultaneous `bits-ui` Select roots.
+  let activeRow = $state.raw<RoleRow | null>(null);
+  let activeTrigger = $state<HTMLButtonElement | null>(null);
+  let listboxRef = $state<HTMLUListElement | null>(null);
+  let pickerOpen = $state(false);
+  let highlight = $state(0);
+
+  let activeItems = $derived(activeRow ? ROLE_ITEMS[activeRow.accountType] : []);
+
+  function closePicker() {
+    pickerOpen = false;
+  }
+
+  function openPicker(row: RoleRow, trigger: HTMLButtonElement) {
+    if (pickerOpen && activeRow?.guid === row.guid) {
+      closePicker();
+      return;
+    }
+    const items = ROLE_ITEMS[row.accountType];
+    const current = roles.get(row.guid) ?? NONE;
+    const idx = items.findIndex((i) => i.value === current);
+    activeRow = row;
+    activeTrigger = trigger;
+    highlight = idx >= 0 ? idx : 0;
+    pickerOpen = true;
+  }
+
+  function handleTriggerKeydown(row: RoleRow, e: KeyboardEvent) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      openPicker(row, e.currentTarget as HTMLButtonElement);
+    }
+  }
+
+  function handleListboxKeydown(e: KeyboardEvent) {
+    const count = activeItems.length;
+    if (count === 0) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const dir = e.key === 'ArrowDown' ? 1 : -1;
+      highlight = (highlight + dir + count) % count;
+      return;
+    }
+    if (e.key === 'Home') {
+      e.preventDefault();
+      highlight = 0;
+      return;
+    }
+    if (e.key === 'End') {
+      e.preventDefault();
+      highlight = count - 1;
+      return;
+    }
+    if ((e.key === 'Enter' || e.key === ' ') && activeRow) {
+      e.preventDefault();
+      const item = activeItems[highlight];
+      if (item) pickRole(activeRow.guid, item.value);
+    }
+  }
+
+  function pickRole(guid: string, value: string) {
+    setRole(guid, value);
+    closePicker();
+  }
 
   async function load() {
     const seq = ++loadSeq;
@@ -77,11 +148,18 @@
     roles.clear();
     loadError = '';
     loading = false;
+    closePicker();
+    activeRow = null;
+    activeTrigger = null;
   });
 
-  // Cancel any in-flight load when the dialog closes.
+  // Cancel any in-flight load and close the shared picker when the dialog closes.
   $effect(() => {
-    if (!open) loadSeq += 1;
+    if (!open) {
+      loadSeq += 1;
+      closePicker();
+      activeRow = null;
+    }
   });
 
   useDialogReset(
@@ -89,6 +167,7 @@
     () => {
       saving = false;
       error = '';
+      closePicker();
       void load();
     }
   );
@@ -131,7 +210,6 @@
     {:else}
       {#each ACCOUNT_TYPES as type (type)}
         {@const group = rows.filter((r) => r.accountType === type)}
-        {@const items = ROLE_ITEMS[type]}
         {#if group.length > 0}
           <section class="flex flex-col gap-1">
             <h3 class="text-xs font-medium text-muted-foreground">
@@ -146,47 +224,105 @@
                   : inherited
                     ? `${TAX_ROLES[inherited].label} (from parent)`
                     : 'No role'}
+                {@const isOpen = pickerOpen && activeRow?.guid === row.guid}
                 <li class="flex items-center gap-3 border-b py-1.5 last:border-b-0">
                   <span class="min-w-0 flex-1 text-sm" style:padding-left="{row.depth * 1}rem">
                     <AccountLabel name={row.name} code={row.code} />
                   </span>
-                  <Select.Root
-                    type="single"
-                    value={own ?? NONE}
-                    onValueChange={(v) => setRole(row.guid, v)}
-                    {items}
+                  <button
+                    type="button"
+                    aria-haspopup="listbox"
+                    aria-expanded={isOpen}
+                    aria-controls={isOpen ? listboxId : undefined}
+                    aria-label="Tax role for {row.name}: {roleText}"
+                    class="flex h-8 w-56 shrink-0 items-center justify-between gap-2 rounded-lg border border-input bg-transparent px-2.5 text-left text-sm whitespace-nowrap transition-colors outline-none select-none hover:bg-muted/40 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30 dark:hover:bg-input/50"
+                    onclick={(e) => openPicker(row, e.currentTarget)}
+                    onkeydown={(e) => handleTriggerKeydown(row, e)}
                   >
-                    <Select.Trigger
-                      class="w-56 shrink-0"
-                      aria-label="Tax role for {row.name}: {roleText}"
-                    >
-                      {#if own}
-                        <Select.Value />
-                      {:else}
-                        <span class="truncate text-muted-foreground">{roleText}</span>
-                      {/if}
-                    </Select.Trigger>
-                    <Select.Content>
-                      {#each items as item (item.value)}
-                        <Select.Item value={item.value} label={item.label}>
-                          <span class="flex flex-col">
-                            <span>{item.label}</span>
-                            {#if item.value !== NONE}
-                              <span class="text-xs text-muted-foreground">
-                                {TAX_ROLES[item.value as TaxRole].hint}
-                              </span>
-                            {/if}
-                          </span>
-                        </Select.Item>
-                      {/each}
-                    </Select.Content>
-                  </Select.Root>
+                    <span class={cn('truncate', !own && 'text-muted-foreground')}>{roleText}</span>
+                    <ChevronDown aria-hidden="true" class="size-4 shrink-0 text-muted-foreground" />
+                  </button>
                 </li>
               {/each}
             </ul>
           </section>
         {/if}
       {/each}
+
+      <Popover.Root
+        open={pickerOpen}
+        onOpenChange={(next) => {
+          if (!next) closePicker();
+        }}
+      >
+        <Popover.Content
+          class="w-64 p-1"
+          align="end"
+          customAnchor={activeTrigger}
+          onOpenAutoFocus={(e) => {
+            e.preventDefault();
+            listboxRef?.focus();
+          }}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            activeTrigger?.focus();
+          }}
+        >
+          {#if activeRow}
+            {@const row = activeRow}
+            {@const currentVal = roles.get(row.guid) ?? NONE}
+            <ul
+              bind:this={listboxRef}
+              id={listboxId}
+              role="listbox"
+              tabindex="-1"
+              aria-label="Tax role for {row.name}"
+              aria-activedescendant={highlight >= 0 ? `${listboxId}-${highlight}` : undefined}
+              class="flex max-h-72 flex-col overflow-y-auto outline-none"
+              onkeydown={handleListboxKeydown}
+            >
+              {#each activeItems as item, i (item.value)}
+                {@const selected = item.value === currentVal}
+                <li role="none">
+                  <button
+                    id="{listboxId}-{i}"
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    tabindex="-1"
+                    class={cn(
+                      'relative flex w-full cursor-default items-start gap-2 rounded-md py-1.5 pr-8 pl-2 text-left text-sm outline-hidden select-none',
+                      highlight === i && 'bg-accent text-accent-foreground'
+                    )}
+                    onclick={() => pickRole(row.guid, item.value)}
+                    onpointermove={() => (highlight = i)}
+                  >
+                    <span class="flex flex-col">
+                      <span>{item.label}</span>
+                      {#if item.value !== NONE}
+                        <span
+                          class="text-xs {highlight === i
+                            ? 'text-accent-foreground/80'
+                            : 'text-muted-foreground'}"
+                        >
+                          {TAX_ROLES[item.value as TaxRole].hint}
+                        </span>
+                      {/if}
+                    </span>
+                    {#if selected}
+                      <span
+                        class="pointer-events-none absolute top-2 right-2 flex size-4 items-center justify-center"
+                      >
+                        <Check aria-hidden="true" class="size-4" />
+                      </span>
+                    {/if}
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </Popover.Content>
+      </Popover.Root>
     {/if}
 
     {#if error}

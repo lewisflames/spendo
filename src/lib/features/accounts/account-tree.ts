@@ -2,13 +2,48 @@ import type { AccountNode, AccountsResult, ProfitLossReport } from '$lib/tauri';
 import { formatDateRange } from '$lib/utils/format.svelte';
 import { CATEGORY_LABEL_PLURAL, nodeCategory } from './account-types';
 import { subtreeTotal } from '$lib/features/reports/balance-sheet';
-import { sumUnits, ZERO_UNITS, type Units } from '$lib/utils/units';
+import { addUnits, sumUnits, ZERO_UNITS, type Units } from '$lib/utils/units';
 
 /** Sections of the accounts page, in chart-of-accounts order. */
 const TREE_CATEGORIES = ['ASSET', 'LIABILITY', 'EQUITY', 'INCOME', 'EXPENSE'] as const;
 
 /** Sections that show activity over a period instead of an all-time balance. */
 const PERIOD_CATEGORIES: ReadonlySet<string> = new Set(['INCOME', 'EXPENSE']);
+
+interface SubtreeStats {
+  total: Units;
+  count: number;
+}
+
+const rootStatsCache = new WeakMap<readonly AccountNode[], Map<string, SubtreeStats>>();
+
+/**
+ * Bottom-up O(N) rollup of `subtreeTotal` and `subtreeTxCount` cached per root
+ * array reference so expand/collapse/search renders never re-walk subtrees.
+ */
+function getSubtreeStats(roots: readonly AccountNode[]): Map<string, SubtreeStats> {
+  let stats = rootStatsCache.get(roots);
+  if (stats) return stats;
+  stats = new Map<string, SubtreeStats>();
+  const compute = (node: AccountNode): SubtreeStats => {
+    let childTotal = ZERO_UNITS;
+    let childCount = 0;
+    for (const child of node.children) {
+      const c = compute(child);
+      childTotal = addUnits(childTotal, c.total);
+      childCount += c.count;
+    }
+    const entry: SubtreeStats = {
+      total: node.placeholder ? node.balance : addUnits(node.balance, childTotal),
+      count: node.placeholder ? node.txCount : node.txCount + childCount
+    };
+    stats!.set(node.guid, entry);
+    return entry;
+  };
+  for (const root of roots) compute(root);
+  rootStatsCache.set(roots, stats);
+  return stats;
+}
 
 /**
  * Income and expense totals for one period, from the Cash flow report: each
@@ -83,6 +118,7 @@ export function buildAccountSections(
   data: AccountsResult,
   period?: PeriodTotals | null
 ): AccountTreeSection[] {
+  const stats = getSubtreeStats(data.trees);
   return TREE_CATEGORIES.map((category): AccountTreeSection => {
     const trees = data.trees.filter((tree) => nodeCategory(tree.accountType) === category);
     const name = CATEGORY_LABEL_PLURAL[category] ?? category;
@@ -100,13 +136,12 @@ export function buildAccountSections(
       category,
       label: PERIOD_CATEGORIES.has(category) ? `${name} · all time` : name,
       roots,
-      total: sumUnits(trees.map(subtreeTotal))
+      total: sumUnits(trees.map((tree) => stats.get(tree.guid)?.total ?? subtreeTotal(tree)))
     };
   }).filter((section) => section.roots.length > 0);
 }
 
-function matches(node: AccountNode, query: string): boolean {
-  const q = query.toLowerCase();
+function matches(node: AccountNode, q: string): boolean {
   return (
     node.name.toLowerCase().includes(q) ||
     (node.code?.toLowerCase().includes(q) ?? false) ||
@@ -114,8 +149,20 @@ function matches(node: AccountNode, query: string): boolean {
   );
 }
 
-function subtreeMatches(node: AccountNode, query: string): boolean {
-  return matches(node, query) || node.children.some((child) => subtreeMatches(child, query));
+/** Bottom-up O(N) pass collecting every node that matches `query` or has a matching descendant. */
+function buildMatchSet(roots: readonly AccountNode[], query: string): Set<string> {
+  const q = query.toLowerCase();
+  const matched = new Set<string>();
+  const visit = (node: AccountNode): boolean => {
+    let hit = matches(node, q);
+    for (const child of node.children) {
+      if (visit(child)) hit = true;
+    }
+    if (hit) matched.add(node.guid);
+    return hit;
+  };
+  for (const root of roots) visit(root);
+  return matched;
 }
 
 /**
@@ -129,19 +176,24 @@ export function visibleAccountRows(
   query = '',
   periodAmounts?: ReadonlyMap<string, Units>
 ): AccountTreeRow[] {
+  const stats = getSubtreeStats(roots);
+  const matched = query ? buildMatchSet(roots, query) : null;
   const rows: AccountTreeRow[] = [];
   const walk = (nodes: AccountNode[], depth: number) => {
     for (const node of nodes) {
-      if (query && !subtreeMatches(node, query)) continue;
+      if (matched && !matched.has(node.guid)) continue;
       const hasChildren = node.children.length > 0;
-      const isExpanded = hasChildren && (query ? true : expanded.has(node.guid));
+      const isExpanded = hasChildren && (matched ? true : expanded.has(node.guid));
+      const stat = stats.get(node.guid);
       rows.push({
         node,
         depth,
         hasChildren,
         expanded: isExpanded,
-        total: periodAmounts ? (periodAmounts.get(node.guid) ?? ZERO_UNITS) : subtreeTotal(node),
-        count: subtreeTxCount(node)
+        total: periodAmounts
+          ? (periodAmounts.get(node.guid) ?? ZERO_UNITS)
+          : (stat?.total ?? subtreeTotal(node)),
+        count: stat?.count ?? subtreeTxCount(node)
       });
       if (isExpanded) walk(node.children, depth + 1);
     }

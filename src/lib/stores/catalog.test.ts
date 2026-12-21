@@ -20,6 +20,7 @@ import {
   loadPayees,
   loadTags,
   payeesCache,
+  pickerAccountsCache,
   resetCatalog,
   tagsCache
 } from './catalog.svelte';
@@ -159,5 +160,46 @@ describe('catalog cache', () => {
     expect(mocks.fetchAccountList).toHaveBeenCalledTimes(3);
     expect(mocks.fetchTags).toHaveBeenCalledTimes(2);
     expect(mocks.fetchPayees).toHaveBeenCalledTimes(2);
+  });
+
+  it('derives and caches flattened pickerAccountsCache from accountListCache', async () => {
+    expect(pickerAccountsCache.value).toEqual([]);
+    mocks.fetchAccountList.mockResolvedValueOnce({
+      trees: [
+        {
+          guid: 'a-exp',
+          name: 'Expenses',
+          accountType: 'EXPENSE',
+          code: null,
+          description: null,
+          placeholder: true,
+          commodity: 'EUR',
+          commodityGuid: 'eur',
+          children: [
+            {
+              guid: 'a-food',
+              name: 'Food',
+              accountType: 'EXPENSE',
+              code: '5000',
+              description: null,
+              placeholder: false,
+              commodity: 'EUR',
+              commodityGuid: 'eur',
+              children: []
+            }
+          ]
+        }
+      ],
+      totalAccounts: 2
+    });
+
+    await loadAccountList();
+    expect(pickerAccountsCache.value.map((a) => a.guid)).toEqual(['a-exp', 'a-food']);
+    // Same derived reference when accountListCache has not changed.
+    const ref = pickerAccountsCache.value;
+    expect(pickerAccountsCache.value).toBe(ref);
+
+    resetCatalog();
+    expect(pickerAccountsCache.value).toEqual([]);
   });
 });

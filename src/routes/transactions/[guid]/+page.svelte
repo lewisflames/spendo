@@ -54,6 +54,7 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value && !!guid,
+    cacheKey: () => (guid ? `transaction:${guid}` : null),
     fetch: () => {
       const id = guid;
       if (!id) return Promise.reject(new Error('No transaction selected'));
@@ -67,6 +68,9 @@
   let prevGuid = $derived(res.data?.prevGuid ?? null);
   let nextGuid = $derived(res.data?.nextGuid ?? null);
   let currency = $derived(sessionCurrency());
+  let fmtSigned = $derived((n: number) => formatSignedCurrency(n, currency));
+  let fmtAbs = $derived((n: number) => formatCurrency(Math.abs(n), currency));
+  let fmtCurrency = $derived((n: number) => formatCurrency(n, currency));
 
   let reconciledCount = $derived(
     detail ? detail.splits.filter((s) => s.reconcileState === 'y').length : 0
@@ -193,7 +197,7 @@
         <div class="flex flex-col gap-0.5">
           <dt class="text-xs text-muted-foreground">Total</dt>
           <dd>
-            <Amount units={d.totalAmount} format={(n) => formatSignedCurrency(n, currency)} />
+            <Amount units={d.totalAmount} format={fmtSigned} />
           </dd>
         </div>
         <div class="flex flex-col gap-0.5">
@@ -264,12 +268,9 @@
                     {#if column === side}
                       {#if split.amount !== 0}
                         <!-- The column carries the direction, so the amount is unsigned. -->
-                        <Amount
-                          units={split.amount}
-                          format={(n) => formatCurrency(Math.abs(n), currency)}
-                        />
+                        <Amount units={split.amount} format={fmtAbs} />
                       {:else if !qline}
-                        <Amount units={split.amount} format={(n) => formatCurrency(n, currency)} />
+                        <Amount units={split.amount} format={fmtCurrency} />
                       {/if}
                       {#if qline}
                         <p class="text-xs text-muted-foreground tabular-nums">{qline}</p>

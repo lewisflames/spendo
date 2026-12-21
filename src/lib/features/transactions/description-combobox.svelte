@@ -41,8 +41,9 @@
   let open = $state(false);
   let highlight = $state(-1);
 
-  let query = $derived(value.trim().toLowerCase());
+  let query = $derived(open ? value.trim().toLowerCase() : '');
   let filtered = $derived.by(() => {
+    if (!open) return [];
     const out: { description: string; hint?: string }[] = [];
     for (const o of options) {
       if (!query || o.description.toLowerCase().includes(query)) {
@@ -170,6 +171,7 @@
   >
     <ul id={listId} class="flex max-h-64 flex-col overflow-y-auto" role="listbox">
       {#each filtered as option, i (option.description)}
+        {@const hint = option.hint}
         <li>
           <button
             id="{listId}-{i}"
@@ -186,13 +188,13 @@
             onpointermove={(e) => hoverOption(e, i)}
           >
             <span class="w-full truncate">{option.description}</span>
-            {#if option.hint}
+            {#if hint}
               <span
                 class="w-full truncate text-xs {highlight === i
                   ? 'text-accent-foreground/80'
                   : 'text-muted-foreground'}"
               >
-                {option.hint}
+                {hint}
               </span>
             {/if}
           </button>

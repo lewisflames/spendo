@@ -9,7 +9,8 @@
     sessionCurrency,
     formatSessionCurrency,
     clampZero,
-    plural
+    plural,
+    yearOf
   } from '$lib/utils/format.svelte';
   import { fetchBudgetVsActual, fetchBudgetDateRange } from '$lib/tauri';
   import type { BudgetActualRow } from '$lib/tauri';
@@ -31,7 +32,7 @@
   import PageSkeleton from '$lib/components/shared/page-skeleton.svelte';
   import BudgetYearDialog from '$lib/features/budgets/budget-year-dialog.svelte';
   import BudgetYearStepper from '$lib/features/budgets/budget-year-stepper.svelte';
-  import { accountPathMap } from '$lib/features/budgets/budget-utils';
+  import { accountPathMap, clampYear } from '$lib/features/budgets/budget-utils';
   import { useBudgetYear } from '$lib/hooks/use-budget-year.svelte';
   import DimWrapper from '$lib/components/shared/dim-wrapper.svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
@@ -52,8 +53,23 @@
   let search = useDebouncedSearch(() => searchInput);
 
   // Instantiated before the URL restore below (which reads the selection);
-  // the range getter only runs once data loads.
+  // seed the initial year from the session's date bounds so historical books
+  // don't fetch the current year and then immediately double-fetch after clamp.
   const by = useBudgetYear(() => dateRange);
+  const seededYear = (() => {
+    const currentYear = new Date().getFullYear();
+    const summary = dbSession.value?.summary;
+    if (!summary) return String(currentYear);
+    const minYear = summary.earliestDate ? yearOf(summary.earliestDate) : null;
+    // Match `fetch_budget_date_range_inner`: the upper bound never drops below
+    // the current year so a new year before its first transaction still opens
+    // on the current year instead of stranding the user in the previous year.
+    const maxYear = summary.latestDate
+      ? Math.max(yearOf(summary.latestDate), currentYear)
+      : currentYear;
+    return String(clampYear(currentYear, minYear, maxYear));
+  })();
+  by.yearSel = seededYear;
 
   // URL params are applied before the fetch is set up so the first load
   // already uses values from the URL.
@@ -61,7 +77,10 @@
     yearParam(
       'year',
       () => by.yearSel,
-      (v) => (by.yearSel = v)
+      (v) => (by.yearSel = v),
+      1900,
+      2200,
+      seededYear
     ),
     debouncedSearchParam(
       'q',
@@ -75,6 +94,7 @@
 
   const metaRes = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'budgets:meta',
     fetch: async () => {
       const [accounts, range] = await Promise.all([loadAccountList(), fetchBudgetDateRange()]);
       return { accounts, range };
@@ -87,6 +107,7 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => `budgets:${by.year}`,
     fetch: () => fetchBudgetVsActual(by.year),
     label: 'We couldn’t load your budgets'
   });

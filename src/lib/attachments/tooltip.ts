@@ -141,6 +141,7 @@ function onPointerOver(e: PointerEvent) {
 }
 
 function onPointerOut(e: PointerEvent) {
+  if (!activeNode) return;
   const leaving = findTooltipTarget(e.target);
   if (!leaving || leaving !== activeNode) return;
   if (findTooltipTarget(e.relatedTarget) === leaving) return;
@@ -154,6 +155,7 @@ function onFocusIn(e: FocusEvent) {
 }
 
 function onFocusOut(e: FocusEvent) {
+  if (!activeNode) return;
   const leaving = findTooltipTarget(e.target);
   if (!leaving || leaving !== activeNode) return;
   if (findTooltipTarget(e.relatedTarget) === leaving) return;

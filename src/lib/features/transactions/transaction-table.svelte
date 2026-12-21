@@ -116,6 +116,7 @@
     }
   };
   let payeeWidth = $derived(WIDTH[variant].payee);
+  let fmtAmount = $derived((n: number) => formatSignedCurrency(n, currency));
 </script>
 
 {#snippet multiValue(values: string[])}
@@ -362,7 +363,7 @@
           {/if}
           {#if isVisible('amount')}
             <Table.Cell class="text-right">
-              <Amount value={totalOf(txn)} format={(n) => formatSignedCurrency(n, currency)} />
+              <Amount value={totalOf(txn)} format={fmtAmount} />
             </Table.Cell>
           {/if}
         {:else if isDetail(txn)}
@@ -381,7 +382,7 @@
           {/if}
           {#if isVisible('amount')}
             <Table.Cell class="text-right">
-              <Amount units={txn.amount} format={(n) => formatSignedCurrency(n, currency)} />
+              <Amount units={txn.amount} format={fmtAmount} />
             </Table.Cell>
           {/if}
           {#if isVisible('runningBalance')}

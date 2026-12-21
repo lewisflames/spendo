@@ -69,6 +69,8 @@ describe('tagSuggestions', () => {
 
   it('honors the limit', () => {
     expect(tagSuggestions(known, [], '', 2)).toHaveLength(2);
+    expect(tagSuggestions(known, [], 'trip', 1)).toEqual(['trip-2024']);
+    expect(tagSuggestions(known, [], 'trip', 0)).toEqual([]);
   });
 });
 

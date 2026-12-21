@@ -38,14 +38,14 @@
   } = $props();
 
   let n = $derived(clampZero(units === undefined ? value : fromUnits(units)));
+  let spanClass = $derived.by(() => {
+    const color = tone ? resultColor(n, positiveGood) : '';
+    let cls = 'whitespace-nowrap tabular-nums';
+    if (weight === 'medium') cls += ' font-medium';
+    else if (weight === 'semibold') cls += ' font-semibold';
+    if (color) cls += ` ${color}`;
+    return className ? cn(cls, className) : cls;
+  });
 </script>
 
-<span
-  class={cn(
-    'whitespace-nowrap tabular-nums',
-    weight === 'medium' && 'font-medium',
-    weight === 'semibold' && 'font-semibold',
-    tone && resultColor(n, positiveGood),
-    className
-  )}>{tone ? withSign(format(n), n) : format(n)}</span
->
+<span class={spanClass}>{tone ? withSign(format(n), n) : format(n)}</span>

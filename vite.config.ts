@@ -12,8 +12,9 @@ export default defineConfig({
   build: {
     rolldownOptions: {
       output: {
-        // Coalesce shared runtime, icons and UI primitives into cohesive chunks
-        // so cold startup doesn't preload dozens of sub-kilobyte files.
+        // Coalesce shared runtime, core app logic and layout UI shell into cohesive
+        // chunks while keeping route-only icons, calendar/@internationalized,
+        // optional Tauri plugins and route-only widgets out of cold startup.
         codeSplitting: {
           groups: [
             {
@@ -23,28 +24,33 @@ export default defineConfig({
             },
             {
               name: 'tauri',
-              test: /[\\/]node_modules[\\/]@tauri-apps[\\/]/,
+              test: /[\\/]node_modules[\\/]@tauri-apps[\\/](?!plugin-updater|plugin-process)/,
               priority: 55
             },
             {
-              name: 'lucide-icons',
-              test: /[\\/]node_modules[\\/]@lucide[\\/]svelte[\\/]/,
+              name: 'app-core',
+              test: /[\\/](?:src[\\/]lib[\\/](?:(?:stores|attachments)[\\/]|hooks[\\/](?!(?:use-report-date-range|use-book-default-period)\.svelte\.ts$)|utils[\\/](?!(?:date-utils\.svelte|date-range-presets)\.[jt]s$)|(?:tauri|bindings|utils)\.ts$)|node_modules[\\/](?:clsx|tailwind-merge|tailwind-variants)[\\/])/,
               priority: 50
             },
             {
-              name: 'app-core',
-              test: /[\\/](?:src[\\/]lib[\\/](?:(?:stores|hooks|utils|attachments)[\\/]|(?:tauri|bindings)\.ts$)|node_modules[\\/](?:clsx|tailwind-merge|tailwind-variants|@internationalized)[\\/])/,
-              priority: 45
-            },
-            {
-              name: 'ui',
-              test: /[\\/](?:node_modules[\\/](?:bits-ui[\\/](?!dist[\\/]bits[\\/](?:calendar|range-calendar|date-))|runed|svelte-toolbelt|@floating-ui|svelte-sonner)|src[\\/]lib[\\/]components[\\/]ui[\\/](?!chart[\\/]|calendar[\\/]|range-calendar[\\/]))/,
+              name: 'ui-shell',
+              test: /[\\/](?:node_modules[\\/](?:bits-ui[\\/]dist[\\/](?:bits[\\/](?:dropdown-menu|menu|command|dialog|utilities)|internal[\\/](?!date-time[\\/])|shared)|runed|svelte-toolbelt|@floating-ui|svelte-sonner)|src[\\/]lib[\\/]components[\\/]ui[\\/](?:button|sidebar|sonner|dropdown-menu|command|dialog|separator|skeleton)[\\/])/,
               priority: 40
             },
             {
+              name: 'ui-widgets',
+              test: /[\\/](?:node_modules[\\/]bits-ui[\\/]dist[\\/](?!bits[\\/](?:calendar|range-calendar|date-|time-)|internal[\\/]date-time[\\/])|src[\\/]lib[\\/]components[\\/]ui[\\/](?!chart[\\/]|calendar[\\/]|range-calendar[\\/]))/,
+              priority: 35
+            },
+            {
+              name: 'date-intl',
+              test: /[\\/](?:node_modules[\\/]@internationalized[\\/]|src[\\/]lib[\\/](?:utils[\\/](?:date-utils\.svelte|date-range-presets)\.[jt]s$|hooks[\\/](?:use-report-date-range|use-book-default-period)\.svelte\.ts$))/,
+              priority: 28
+            },
+            {
               name: 'calendar',
-              test: /[\\/](?:node_modules[\\/]bits-ui[\\/]dist[\\/]bits[\\/](?:calendar|range-calendar|date-)|src[\\/]lib[\\/]components[\\/]ui[\\/](?:calendar|range-calendar)[\\/])/,
-              priority: 30
+              test: /[\\/](?:node_modules[\\/]bits-ui[\\/]dist[\\/](?:bits[\\/](?:calendar|range-calendar|date-|time-)|internal[\\/]date-time[\\/])|src[\\/]lib[\\/]components[\\/]ui[\\/](?:calendar|range-calendar)[\\/])/,
+              priority: 25
             },
             {
               name: 'charts',

@@ -1,6 +1,21 @@
+<script lang="ts" module>
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- static locale-keyed cache, never mutated reactively
+  const monthShortNamesCache = new Map<string, readonly string[]>();
+
+  function getCachedMonthShortNames(locale: string): readonly string[] {
+    let cached = monthShortNamesCache.get(locale);
+    if (!cached) {
+      const fmt = new Intl.DateTimeFormat(locale, { month: 'short' });
+      cached = Array.from({ length: 12 }, (_, i) => fmt.format(new Date(2000, i, 1)));
+      monthShortNamesCache.set(locale, cached);
+    }
+    return cached;
+  }
+</script>
+
 <script lang="ts">
-  import { tooltip } from '$lib/attachments/tooltip';
   import { dbSession } from '$lib/stores/db.svelte';
+  import { appSettings } from '$lib/stores/settings.svelte';
   import { fetchTransactionHeatmap } from '$lib/tauri';
   import type { Filters, HeatmapPoint } from '$lib/tauri';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
@@ -8,6 +23,9 @@
   import * as Card from '$lib/components/ui/card';
   import { Skeleton } from '$lib/components/ui/skeleton';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
+
+  const MAX_WEEKS = 53;
+  const MAX_DAYS = MAX_WEEKS * 7;
 
   let {
     filters,
@@ -97,18 +115,38 @@
   let counts = $derived(new Map((res.data ?? []).map((p: HeatmapPoint) => [p.date, p.count])));
 
   // Week-grid bounds: the date filters when set, else the current year
-  // (Jan 1 → Dec 31, so the grid extends past today). `end` is exclusive,
-  // so the last day keeps its cell.
+  // (Jan 1 → Dec 31, so the grid extends past today). Multi-year filters are
+  // capped to the latest 53 weeks so the grid never renders thousands of cells.
+  // `end` is exclusive, so the last day keeps its cell.
   let range = $derived.by(() => {
     const year = new Date().getFullYear();
-    const start = debouncedFilters.dateFrom
+    const rawStart = debouncedFilters.dateFrom
       ? parseLocalDate(debouncedFilters.dateFrom)
       : new Date(year, 0, 1);
     const lastDay = debouncedFilters.dateTo
       ? parseLocalDate(debouncedFilters.dateTo)
       : new Date(year, 11, 31);
     const end = new Date(lastDay.getFullYear(), lastDay.getMonth(), lastDay.getDate() + 1);
-    return { start, end, empty: start.getTime() > lastDay.getTime() };
+    if (rawStart.getTime() > lastDay.getTime()) {
+      return { start: rawStart, end, empty: true, capped: false };
+    }
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local scratch date
+    const earliestAllowed = new Date(lastDay);
+    earliestAllowed.setDate(earliestAllowed.getDate() - (MAX_DAYS - 1));
+    const capped = rawStart.getTime() < earliestAllowed.getTime();
+    if (!capped) {
+      return { start: rawStart, end, empty: false, capped: false };
+    }
+    // Align capped ranges to the Sunday of the (MAX_WEEKS - 1)th week before
+    // `lastDay`'s week so the grid renders exactly `MAX_WEEKS` columns with
+    // intact first-column month labels, while an uncapped single year (even a
+    // 54-week leap year) never silently drops its first week.
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local scratch date
+    const earliestWeekStart = new Date(lastDay);
+    earliestWeekStart.setDate(
+      earliestWeekStart.getDate() - earliestWeekStart.getDay() - (MAX_WEEKS - 1) * 7
+    );
+    return { start: earliestWeekStart, end, empty: false, capped: true };
   });
 
   // Intensity ramp from the accent chart color, tinted against the page
@@ -140,7 +178,6 @@
 
   interface DayCell {
     key: string;
-    title: string;
     background: string;
     /** Padding days outside the selected range render dimmed. */
     dimmed: boolean;
@@ -158,6 +195,7 @@
   let columns = $derived.by((): WeekColumn[] => {
     const { start, end, empty } = range;
     if (empty) return [];
+    const monthNames = getCachedMonthShortNames(appSettings.value.locale);
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local scratch cursor, not reactive state
     const gridStart = new Date(start);
     gridStart.setDate(gridStart.getDate() - gridStart.getDay());
@@ -179,19 +217,13 @@
       const count = inRange ? (counts.get(key) ?? null) : null;
       current.push({
         key,
-        title: inRange
-          ? `${formatDate(key)}: ${plural(count ?? 0, 'transaction')}`
-          : formatDate(key),
         background: colorFor(count),
         dimmed: !inRange
       });
       if (current.length === 7) {
         const firstInRange = current.find((d) => !d.dimmed);
         const month = firstInRange ? Number(firstInRange.key.slice(5, 7)) : prevMonth;
-        const label =
-          firstInRange && month !== prevMonth
-            ? formatDate(firstInRange.key, { month: 'short' })
-            : '';
+        const label = firstInRange && month !== prevMonth ? (monthNames[month - 1] ?? '') : '';
         if (firstInRange) prevMonth = month;
         weekCols.push({ key: current[0].key, label, days: current });
         current = [];
@@ -205,6 +237,51 @@
   // never grow past this and center instead. Pure column count — no DOM
   // measurement, so nothing re-renders on window resize.
   let stripMaxWidth = $derived(columns.length * 37);
+
+  // Compute day tooltip text lazily on pointer hover instead of formatting
+  // 371+ dates and attaching 371+ tooltip bindings up front.
+  let hovered = $state<{
+    key: string;
+    inRange: boolean;
+    x: number;
+    y: number;
+    below: boolean;
+  } | null>(null);
+
+  let hoverText = $derived.by(() => {
+    if (!hovered) return '';
+    if (!hovered.inRange) return formatDate(hovered.key);
+    return `${formatDate(hovered.key)}: ${plural(counts.get(hovered.key) ?? 0, 'transaction')}`;
+  });
+
+  function handleGridPointerOver(e: PointerEvent) {
+    const cell = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-day]');
+    if (!cell?.dataset.day) {
+      hovered = null;
+      return;
+    }
+    const key = cell.dataset.day;
+    if (hovered?.key === key) return;
+    const rect = cell.getBoundingClientRect();
+    const below = rect.top < 40;
+    hovered = {
+      key,
+      inRange: cell.hasAttribute('data-in-range'),
+      x: Math.min(Math.max(8, rect.left + rect.width / 2), window.innerWidth - 8),
+      y: below ? rect.bottom + 6 : rect.top - 6,
+      below
+    };
+  }
+
+  function clearHover() {
+    hovered = null;
+  }
+
+  $effect(() => {
+    if (!hovered) return;
+    window.addEventListener('scroll', clearHover, { capture: true, passive: true });
+    return () => window.removeEventListener('scroll', clearHover, { capture: true });
+  });
 </script>
 
 <Card.Root {id} class="gap-0 py-0">
@@ -212,7 +289,10 @@
     class="flex flex-wrap items-baseline justify-between gap-2 border-b border-border-subtle px-4 py-2.5"
   >
     <h2 class="text-xs font-semibold tracking-tight">Daily activity</h2>
-    <p class="text-xs text-muted-foreground">How busy each day was</p>
+    <p class="text-xs text-muted-foreground">
+      How busy each day was{#if range.capped}
+        · Latest {MAX_WEEKS} weeks{/if}
+    </p>
   </div>
   <Card.Content class="p-4">
     {#if !mounted || (res.loading && columns.length === 0 && !res.error)}
@@ -237,7 +317,13 @@
           : ''}"
         style={`max-width: ${stripMaxWidth}px;`}
       >
-        <div role="img" aria-label="Number of transactions per day" class="flex gap-0.5">
+        <div
+          role="img"
+          aria-label="Number of transactions per day"
+          class="flex gap-0.5"
+          onpointerover={handleGridPointerOver}
+          onpointerleave={clearHover}
+        >
           {#each columns as week (week.key)}
             <div class="flex min-w-0 flex-1 flex-col gap-0.5">
               <div
@@ -248,17 +334,30 @@
               </div>
               {#each week.days as day (day.key)}
                 <div
+                  data-day={day.key}
+                  data-in-range={day.dimmed ? undefined : ''}
                   class="aspect-square w-full rounded-[3px] border border-foreground/10 {day.dimmed
                     ? 'opacity-40'
                     : ''}"
                   style={`background: ${day.background};`}
-                  {@attach tooltip(day.title)}
                 ></div>
               {/each}
             </div>
           {/each}
         </div>
       </div>
+      {#if hovered}
+        <div
+          role="tooltip"
+          class="pointer-events-none fixed z-50 max-w-xs -translate-x-1/2 rounded-md bg-foreground px-3 py-1.5 text-xs whitespace-nowrap text-background shadow-sm {hovered.below
+            ? ''
+            : '-translate-y-full'}"
+          style:left="{hovered.x}px"
+          style:top="{hovered.y}px"
+        >
+          {hoverText}
+        </div>
+      {/if}
       <div
         class="mt-3 flex items-center justify-end gap-1 text-[10px] text-muted-foreground"
         aria-hidden="true"

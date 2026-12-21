@@ -92,6 +92,7 @@
   );
 
   let pageRows = $derived(rowsDesc.slice((page - 1) * pageSize, page * pageSize));
+  let fmtPrice = $derived((n: number) => formatCurrency(n, priceCurrency));
 </script>
 
 <!-- Price history -->
@@ -145,7 +146,7 @@
             </Table.Cell>
             {#if cols.isVisible('price')}
               <Table.Cell class="text-right">
-                <Amount value={row.price} format={(n) => formatCurrency(n, priceCurrency)} />
+                <Amount value={row.price} format={fmtPrice} />
               </Table.Cell>
             {/if}
             {#if cols.isVisible('change')}

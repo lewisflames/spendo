@@ -6,6 +6,10 @@ import {
   type PayeeSummary,
   type TagSummary
 } from '$lib/tauri';
+import {
+  flattenAccountsForPicker,
+  type PickerAccount
+} from '$lib/features/accounts/account-picker-utils';
 import { bookRevision, dataRevision } from './db.svelte';
 
 interface CatalogEntry<T> {
@@ -88,6 +92,21 @@ const payeesEntry = createCatalogEntry<PayeeSummary[]>(fetchPayees);
 
 /** Latest cached lightweight account list for the current `(bookRevision, dataRevision)`. */
 export const accountListCache = accountsEntry.store;
+let lastPickerTrees: AccountListResult['trees'] | undefined = undefined;
+let lastPickerList: PickerAccount[] = [];
+const flattenedPickerAccounts = $derived.by((): PickerAccount[] => {
+  const trees = accountListCache.value?.trees;
+  if (trees === lastPickerTrees) return lastPickerList;
+  lastPickerTrees = trees;
+  lastPickerList = flattenAccountsForPicker(trees);
+  return lastPickerList;
+});
+/** Cached flattened picker options derived from `accountListCache` (all accounts, placeholders included). */
+export const pickerAccountsCache: { readonly value: PickerAccount[] } = {
+  get value() {
+    return flattenedPickerAccounts;
+  }
+};
 /** Latest cached tag list for the current `(bookRevision, dataRevision)`. */
 export const tagsCache = tagsEntry.store;
 /** Latest cached payee list for the current `(bookRevision, dataRevision)`. */

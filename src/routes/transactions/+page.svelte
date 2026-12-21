@@ -3,7 +3,12 @@
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import DimWrapper from '$lib/components/shared/dim-wrapper.svelte';
   import { fetchTransactions, type BulkAction, type BulkEditResult } from '$lib/tauri';
-  import { loadAccountList, loadPayees, loadTags } from '$lib/stores/catalog.svelte';
+  import {
+    loadAccountList,
+    loadPayees,
+    loadTags,
+    pickerAccountsCache
+  } from '$lib/stores/catalog.svelte';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { appSettings, applyPageSize } from '$lib/stores/settings.svelte';
   import TransactionFilters from '$lib/features/transactions/transaction-filters.svelte';
@@ -16,7 +21,6 @@
   import BulkEditDialog from '$lib/features/transactions/bulk-edit-dialog.svelte';
   import { bulkResultMessage } from '$lib/features/transactions/bulk-edit';
   import { useBulkSelection } from '$lib/features/transactions/use-bulk-selection.svelte';
-  import { flattenAccountsForPicker } from '$lib/features/accounts/account-picker-utils';
   import { toast } from '$lib/components/ui/sonner';
   import { toastUndoable } from '$lib/features/undo/undo-actions';
   import Activity from '@lucide/svelte/icons/activity';
@@ -181,6 +185,10 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => {
+      void pageSeq;
+      return `transactions:${untrack(() => page)}:${pageSize}:${sortBy}:${sortDir}:${JSON.stringify(filters)}`;
+    },
     fetch: async () => {
       void pageSeq;
       const requested = untrack(() => page);
@@ -202,6 +210,7 @@
   // Tags for the filter and the bulk dialog; refreshed via book-mutated after writes.
   const tagsRes = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'catalog:tags',
     fetch: loadTags,
     label: 'We couldn’t load your tags'
   });
@@ -210,6 +219,7 @@
   // Payees for the filter chip and the bulk dialog; refreshed via book-mutated after writes.
   const payeesRes = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'catalog:payees',
     fetch: loadPayees,
     label: 'We couldn’t load your payees'
   });
@@ -227,12 +237,13 @@
   });
 
   // Accounts for the account and category filters and the bulk dialog.
-  const accountsRes = useAsyncData({
+  useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'catalog:accounts',
     fetch: loadAccountList,
     label: 'We couldn’t load your accounts'
   });
-  let pickerAccounts = $derived(flattenAccountsForPicker(accountsRes.data?.trees));
+  let pickerAccounts = $derived(pickerAccountsCache.value);
 
   // Starts collapsed so the list opens near the top of the page; expanding is
   // remembered per viewer and skips the full-scan heatmap query while closed.
@@ -387,18 +398,20 @@
   </div>
 </BookGate>
 
-<BulkEditDialog
-  bind:open={bulk.bulkOpen}
-  kind={bulk.bulkKind}
-  target={bulk.target}
-  count={bulk.count}
-  accounts={pickerAccounts}
-  selectionAccountGuids={bulk.selectionAccountGuids}
-  anySource={bulk.allMatching}
-  defaultDescription={bulk.sharedDescription}
-  selectionTagList={bulk.selectionTagList}
-  {allTags}
-  defaultPayee={bulk.defaultPayee}
-  {allPayees}
-  onDone={handleBulkDone}
-/>
+{#if bulk.bulkOpen}
+  <BulkEditDialog
+    bind:open={bulk.bulkOpen}
+    kind={bulk.bulkKind}
+    target={bulk.target}
+    count={bulk.count}
+    accounts={pickerAccounts}
+    selectionAccountGuids={bulk.selectionAccountGuids}
+    anySource={bulk.allMatching}
+    defaultDescription={bulk.sharedDescription}
+    selectionTagList={bulk.selectionTagList}
+    {allTags}
+    defaultPayee={bulk.defaultPayee}
+    {allPayees}
+    onDone={handleBulkDone}
+  />
+{/if}

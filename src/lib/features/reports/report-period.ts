@@ -88,10 +88,17 @@ export function formatPeriodDisplay(
   return label === null ? null : { label, detail: null };
 }
 
+const monthShortNamesCache = new Map<string, readonly string[]>();
+
 /** Short month names for the month grid, respecting the app locale. */
 export function getMonthShortNames(locale: string): string[] {
-  const fmt = new Intl.DateTimeFormat(locale, { month: 'short' });
-  return Array.from({ length: 12 }, (_, i) => fmt.format(new Date(2000, i, 1)));
+  let cached = monthShortNamesCache.get(locale);
+  if (!cached) {
+    const fmt = new Intl.DateTimeFormat(locale, { month: 'short' });
+    cached = Array.from({ length: 12 }, (_, i) => fmt.format(new Date(2000, i, 1)));
+    monthShortNamesCache.set(locale, cached);
+  }
+  return [...cached];
 }
 
 /** True when two ranges cover exactly the same days (for active-preset highlight). */

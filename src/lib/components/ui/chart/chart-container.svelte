@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { MediaQuery } from 'svelte/reactivity';
+  import { appSettings } from '$lib/stores/settings.svelte';
   import { cn, type WithElementRef } from '$lib/utils.js';
   import type { HTMLAttributes } from 'svelte/elements';
-  import ChartStyle from './chart-style.svelte';
+  import { chartColorVars } from './chart-style.svelte';
   import { setChartContext, type ChartConfig } from './chart-utils.js';
 
   const uid = $props.id();
@@ -10,6 +12,7 @@
     ref = $bindable(null),
     id = uid,
     class: className,
+    style,
     children,
     config,
     ...restProps
@@ -18,6 +21,19 @@
   } = $props();
 
   const chartId = $derived(`chart-${id || uid.replace(/:/g, '')}`);
+  const prefersDark = new MediaQuery('(prefers-color-scheme: dark)');
+  const activeTheme = $derived<'light' | 'dark'>(
+    appSettings.value.theme === 'system'
+      ? prefersDark.current
+        ? 'dark'
+        : 'light'
+      : appSettings.value.theme
+  );
+  const inlineStyle = $derived.by(() => {
+    const vars = chartColorVars(config, activeTheme);
+    if (!vars) return style || undefined;
+    return style ? `${vars}; ${style}` : vars;
+  });
 
   setChartContext({
     get config() {
@@ -30,6 +46,7 @@
   bind:this={ref}
   data-chart={chartId}
   data-slot="chart"
+  style={inlineStyle}
   class={cn(
     'flex aspect-video justify-center overflow-visible text-xs',
     // Overrides
@@ -79,6 +96,5 @@
   )}
   {...restProps}
 >
-  <ChartStyle id={chartId} {config} />
   {@render children?.()}
 </div>

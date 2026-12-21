@@ -16,13 +16,19 @@ export function payeeNameError(name: string): string | null {
   return null;
 }
 
-/** Suggestions for a payee combobox, most used first. */
+/**
+ * Suggestions for a payee combobox, most used first. The usage hint is
+ * formatted lazily via a getter so only the <=50 matched visible options pay
+ * for `plural()` / `Intl.NumberFormat` instead of every payee in the book.
+ */
 export function payeeOptions(
   payees: readonly PayeeSummary[]
 ): { description: string; hint: string }[] {
   return payees.map((p) => ({
     description: p.name,
-    hint: plural(p.transactionCount, 'transaction')
+    get hint() {
+      return plural(p.transactionCount, 'transaction');
+    }
   }));
 }
 

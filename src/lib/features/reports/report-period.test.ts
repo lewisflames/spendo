@@ -122,10 +122,13 @@ describe('isSameRange / getMonthShortNames', () => {
     expect(isSameRange(range, { start: null, end: cd(2024, 1, 31) })).toBe(false);
   });
 
-  it('returns twelve short month names', () => {
+  it('returns twelve short month names and isolates callers from cached arrays', () => {
     const names = getMonthShortNames('en-US');
     expect(names.length).toBe(12);
     expect(names[0]).toMatch(/jan/i);
+    names[0] = 'MUTATED';
+    expect(getMonthShortNames('en-US')[0]).toMatch(/jan/i);
+    expect(getMonthShortNames('es-ES').length).toBe(12);
   });
 });
 
