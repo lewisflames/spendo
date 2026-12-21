@@ -530,24 +530,52 @@ fn execute_bulk_plan(conn: &Connection, plan: BulkPlan) -> Result<BulkEditResult
     }
 }
 
+/// Pre-check a bulk edit under a read lock so invalid inputs and all-locked
+/// no-ops return without preparing a safety backup directory or acquiring the
+/// write lock.
+pub(super) fn precheck_bulk_edit(
+    conn: &Connection,
+    input: &BulkEditInput,
+) -> Result<Option<BulkEditResult>, AppError> {
+    match prepare_bulk_edit(conn, input)? {
+        BulkPlan::Noop { skipped_locked } => Ok(Some(BulkEditResult {
+            changed: 0,
+            skipped_locked,
+            undo: None,
+        })),
+        _ => Ok(None),
+    }
+}
+
 /// Full bulk-edit command core: validates inputs and verifies non-empty open
 /// targets BEFORE taking a safety backup, records undo around the write, and
-/// runs `PRAGMA optimize;` after committing actual mutations.
-pub(super) fn bulk_edit_with_backup(
+/// runs `PRAGMA optimize;` after committing actual mutations. Returns whether
+/// `prepared_safety` was written so the caller publishes it off-lock.
+pub(super) fn bulk_edit_with_prepared_safety(
     conn: &Connection,
     app_data_dir: &Path,
     stack: &UndoStack,
     input: BulkEditInput,
-) -> Result<BulkEditResult, AppError> {
+    prepared_safety: Option<&backups::PreparedSafetySnapshot>,
+) -> Result<(BulkEditResult, bool), AppError> {
     let plan = prepare_bulk_edit(conn, &input)?;
     if let BulkPlan::Noop { skipped_locked } = plan {
-        return Ok(BulkEditResult {
-            changed: 0,
-            skipped_locked,
-            undo: None,
-        });
+        return Ok((
+            BulkEditResult {
+                changed: 0,
+                skipped_locked,
+                undo: None,
+            },
+            false,
+        ));
     }
-    backups::before_change(conn, app_data_dir, BackupReason::BeforeBulkEdit)?;
+    let wrote_prepared = if let Some(safety) = prepared_safety {
+        backups::write_safety_partial(conn, safety)?;
+        true
+    } else {
+        backups::before_change(conn, app_data_dir, BackupReason::BeforeBulkEdit)?;
+        false
+    };
     let label = bulk_undo_label(&input.action);
     let (mut result, entry) = undo::record(
         conn,
@@ -564,7 +592,17 @@ pub(super) fn bulk_edit_with_backup(
             log::warn!("PRAGMA optimize failed after bulk edit: {e}");
         }
     }
-    Ok(result)
+    Ok((result, wrote_prepared))
+}
+
+#[cfg(test)]
+pub(super) fn bulk_edit_with_backup(
+    conn: &Connection,
+    app_data_dir: &Path,
+    stack: &UndoStack,
+    input: BulkEditInput,
+) -> Result<BulkEditResult, AppError> {
+    bulk_edit_with_prepared_safety(conn, app_data_dir, stack, input, None).map(|(r, _)| r)
 }
 
 #[cfg(test)]

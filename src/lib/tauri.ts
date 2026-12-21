@@ -54,6 +54,7 @@ export type CommandResults = {
 export type Command = keyof CommandResults;
 
 export const {
+  bootstrapSession,
   fetchHomeData,
   fetchNetWorthTrend,
   fetchActiveBook,
@@ -124,6 +125,7 @@ export const {
   exportTransactionsCsv,
   exportAccountsCsv,
   refreshPrices,
+  fetchAccountOverview,
   fetchAccountBalanceTrend,
   fetchPnlTrend,
   fetchSpendingReport,
@@ -150,6 +152,8 @@ export const {
   postDueSchedules,
   fetchTransitCheck,
   fetchPortfolioData,
+  fetchHoldingOverview,
+  fetchHoldingMeta,
   fetchAllocationTargets,
   saveAllocationTargets,
   setDividendLinks,
@@ -226,6 +230,27 @@ export const fetchAccountDetail = (
     sortDir ?? null
   );
 
+export const fetchAccountTransactions = (
+  guid: string,
+  page: number,
+  pageSize: number,
+  dateFrom?: string,
+  dateTo?: string,
+  search?: string,
+  sortBy?: TxSortKey,
+  sortDir?: SortDir
+) =>
+  api.fetchAccountTransactions(
+    guid,
+    page,
+    pageSize,
+    dateFrom ?? null,
+    dateTo ?? null,
+    search ?? null,
+    sortBy ?? null,
+    sortDir ?? null
+  );
+
 export const fetchPnlReport = (
   dateFrom: string,
   dateTo: string,
@@ -239,6 +264,13 @@ export const fetchHoldingDetail = (
   pageSize: number,
   search?: string
 ) => api.fetchHoldingDetail(commodityGuid, page, pageSize, search ?? null);
+
+export const fetchHoldingTransactions = (
+  commodityGuid: string,
+  page: number,
+  pageSize: number,
+  search?: string
+) => api.fetchHoldingTransactions(commodityGuid, page, pageSize, search ?? null);
 
 export const searchGlobal = (query: string, limitPerGroup?: number) =>
   api.searchGlobal(query, limitPerGroup ?? null);

@@ -185,6 +185,7 @@ const split = (
   guid,
   accountGuid,
   accountName,
+  accountType: accountGuid === 'food' ? 'EXPENSE' : 'BANK',
   amount: toUnits(amount),
   quantity: null,
   commodity: 'EUR',

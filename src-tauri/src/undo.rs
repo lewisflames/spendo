@@ -130,6 +130,15 @@ impl UndoStack {
         }
     }
 
+    /// Whether the target entry (`id`, or the newest) is a bulk edit requiring
+    /// a safety snapshot before undoing.
+    fn is_bulk(&self, id: Option<u32>) -> bool {
+        let inner = self.current();
+        Self::position(&inner, id)
+            .ok()
+            .is_some_and(|idx| inner.entries[idx].bulk)
+    }
+
     fn remove(&self, id: u32) {
         let mut inner = self.current();
         if let Some(i) = inner.entries.iter().position(|e| e.public.id == id) {
@@ -156,6 +165,9 @@ pub(crate) fn record<T>(
     f: impl FnOnce() -> Result<T, AppError>,
 ) -> Result<(T, Option<UndoEntry>), AppError> {
     let mut session = Session::new(conn)?;
+    // Exclude `tx_fts`, `tx_fts_ids` and FTS5 shadow tables (`tx_fts_*`): the
+    // SQLite triggers keep `tx_fts` in sync during both writes and `apply_strm`.
+    session.table_filter(Some(|t: &str| !t.starts_with("tx_fts")));
     session.attach::<&str>(None)?;
     let out = f()?;
     // The change is committed now; failing to record it must not report the
@@ -267,27 +279,42 @@ impl Refused {
 
 /// Undo entry `id` (the newest when `None`). A refused undo drops the entry,
 /// since it would only be refused again; other failures keep it.
+#[cfg(test)]
 pub(crate) fn undo_inner(
     conn: &Connection,
     stack: &UndoStack,
     id: Option<u32>,
     app_data_dir: Option<&std::path::Path>,
 ) -> Result<UndoEntry, AppError> {
+    undo_inner_with_safety(conn, stack, id, app_data_dir, None).map(|(entry, _)| entry)
+}
+
+fn undo_inner_with_safety(
+    conn: &Connection,
+    stack: &UndoStack,
+    id: Option<u32>,
+    app_data_dir: Option<&std::path::Path>,
+    prepared_safety: Option<&crate::backups::PreparedSafetySnapshot>,
+) -> Result<(UndoEntry, bool), AppError> {
     let (public, inverse, bulk) = {
         let inner = stack.current();
         let entry = &inner.entries[UndoStack::position(&inner, id)?];
         (entry.public.clone(), Arc::clone(&entry.inverse), entry.bulk)
     };
     db::ensure_writable(conn)?;
+    let mut used_prepared = false;
     if bulk {
-        if let Some(dir) = app_data_dir {
+        if let Some(safety) = prepared_safety {
+            crate::backups::write_safety_partial(conn, safety)?;
+            used_prepared = true;
+        } else if let Some(dir) = app_data_dir {
             crate::backups::before_change(conn, dir, crate::backups::BackupReason::BeforeBulkEdit)?;
         }
     }
     match apply_inverse(conn, &inverse)? {
         Ok(()) => {
             stack.remove(public.id);
-            Ok(public)
+            Ok((public, used_prepared))
         }
         Err(refused) => {
             stack.remove(public.id);
@@ -358,7 +385,9 @@ fn fk_tables_for_changeset(conn: &Connection, inverse: &[u8]) -> Result<Vec<Stri
     let all_tables: Vec<String> = {
         let mut stmt = conn.prepare_cached(
             "SELECT name FROM sqlite_master
-             WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+             WHERE type = 'table'
+               AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
+               AND name NOT LIKE 'tx\\_fts%' ESCAPE '\\'",
         )?;
         let rows = stmt
             .query_map([], |r| r.get::<_, String>(0))?
@@ -467,12 +496,58 @@ pub async fn undo_change(
     state: State<'_, AppState>,
     id: Option<u32>,
 ) -> Result<UndoEntry, AppError> {
+    let prepared_safety = if state.undo.is_bulk(id) {
+        let book_path = db::run_read_blocking_ro(state.db.clone(), |conn, read_only| {
+            if read_only {
+                return Ok(None);
+            }
+            Ok(crate::backups::book_path_for_conn(conn))
+        })
+        .await?;
+        match book_path {
+            Some(path) => {
+                let app_data_dir = state.app_data_dir.clone();
+                Some(
+                    db::run_io(move || {
+                        crate::backups::prepare_safety_snapshot(
+                            &app_data_dir,
+                            &path,
+                            crate::backups::BackupReason::BeforeBulkEdit,
+                        )
+                    })
+                    .await?,
+                )
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+
     let stack = state.undo.clone();
     let app_data_dir = state.app_data_dir.clone();
-    run_blocking(state.db.clone(), move |conn| {
-        undo_inner(conn, &stack, id, Some(&app_data_dir))
+    let (entry, safety_to_publish) = run_blocking(state.db.clone(), move |conn| {
+        let (entry, used_prepared) = undo_inner_with_safety(
+            conn,
+            &stack,
+            id,
+            Some(&app_data_dir),
+            prepared_safety.as_ref(),
+        )?;
+        Ok((entry, if used_prepared { prepared_safety } else { None }))
     })
-    .await
+    .await?;
+
+    if let Some(safety) = safety_to_publish {
+        let _ = db::run_io(move || {
+            if let Err(e) = crate::backups::publish_safety_snapshot(safety, None) {
+                log::warn!("couldn't publish before-bulk-undo safety backup: {e}");
+            }
+            Ok(())
+        })
+        .await;
+    }
+    Ok(entry)
 }
 
 #[cfg(test)]
@@ -811,7 +886,7 @@ mod tests {
         .unwrap();
         let writes = Arc::new(AtomicU64::new(0));
         let sink = writes.clone();
-        let db = db::Database::new(conn, generation, move |_| {
+        let db = db::Database::new(conn, generation, move |_, _| {
             sink.fetch_add(1, Ordering::SeqCst);
         });
         db::with_conn(&db, "test::undo", |conn| {
@@ -940,5 +1015,134 @@ mod tests {
         assert!(tables.iter().any(|t| t == "attachments"));
         assert!(tables.iter().any(|t| t == "transaction_tags"));
         assert!(!tables.iter().any(|t| t == "prices"));
+    }
+
+    #[test]
+    fn fts_stays_in_sync_across_create_update_delete_undo_and_vacuum() {
+        let (conn, stack, _) = setup();
+        let fts_hits = |c: &Connection, term: &str| -> Vec<String> {
+            let mut stmt = c
+                .prepare("SELECT tx_guid FROM tx_fts WHERE tx_fts MATCH ?1 ORDER BY tx_guid")
+                .unwrap();
+            stmt.query_map([crate::sql::fts5_trigram_query(term)], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+
+        // Initial seed tx 't1' has description 'Groceries' and tag 'trip'.
+        assert_eq!(fts_hits(&conn, "grocer"), vec!["t1"]);
+        assert_eq!(fts_hits(&conn, "trip"), vec!["t1"]);
+
+        // 1. Create + undo create.
+        rec(
+            &conn,
+            &stack,
+            "Add tx",
+            "INSERT INTO payees (guid, name, created_at) VALUES ('p1', 'Roastery', '2026-01-01');
+             INSERT INTO transactions (guid, post_date, description, payee_guid) VALUES ('t2', '2026-01-06', 'Morning Espresso', 'p1');
+             INSERT INTO splits (guid, tx_guid, account_guid, memo, value_units, quantity_units)
+               VALUES ('s3', 't2', 'bank', 'oatmilk', -50000, -50000000),
+                      ('s4', 't2', 'food', NULL, 50000, 50000000);
+             INSERT INTO transaction_tags (tx_guid, tag_guid) VALUES ('t2', 'g1');",
+        )
+        .unwrap();
+        assert_eq!(fts_hits(&conn, "espres"), vec!["t2"]);
+        assert_eq!(fts_hits(&conn, "roast"), vec!["t2"]);
+        assert_eq!(fts_hits(&conn, "oatm"), vec!["t2"]);
+        assert_eq!(fts_hits(&conn, "trip"), vec!["t1", "t2"]);
+
+        undo_inner(&conn, &stack, None, None).unwrap();
+        assert!(fts_hits(&conn, "espres").is_empty());
+        assert!(fts_hits(&conn, "roast").is_empty());
+        assert!(fts_hits(&conn, "oatm").is_empty());
+        assert_eq!(fts_hits(&conn, "trip"), vec!["t1"]);
+
+        // 2. Update description + split memo + undo update.
+        rec(
+            &conn,
+            &stack,
+            "Edit tx",
+            "UPDATE transactions SET description = 'Farmers Market' WHERE guid = 't1';
+             UPDATE splits SET memo = 'apples' WHERE guid = 's1';",
+        )
+        .unwrap();
+        assert!(fts_hits(&conn, "grocer").is_empty());
+        assert_eq!(fts_hits(&conn, "market"), vec!["t1"]);
+        assert_eq!(fts_hits(&conn, "appl"), vec!["t1"]);
+
+        undo_inner(&conn, &stack, None, None).unwrap();
+        assert_eq!(fts_hits(&conn, "grocer"), vec!["t1"]);
+        assert!(fts_hits(&conn, "market").is_empty());
+        assert!(fts_hits(&conn, "appl").is_empty());
+
+        // 3. Delete + undo delete restores description and tag in FTS.
+        rec(
+            &conn,
+            &stack,
+            "Delete tx",
+            "DELETE FROM transactions WHERE guid = 't1'",
+        )
+        .unwrap();
+        assert!(fts_hits(&conn, "grocer").is_empty());
+        assert!(fts_hits(&conn, "trip").is_empty());
+
+        undo_inner(&conn, &stack, None, None).unwrap();
+        assert_eq!(fts_hits(&conn, "grocer"), vec!["t1"]);
+        assert_eq!(fts_hits(&conn, "trip"), vec!["t1"]);
+
+        // 4. Payee / tag rename and FK-cascaded delete keep FTS accurate.
+        conn.execute(
+            "INSERT INTO payees (guid, name, created_at) VALUES ('p2', 'Bodega', '2026-01-01')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE transactions SET payee_guid = 'p2' WHERE guid = 't1'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(fts_hits(&conn, "bodeg"), vec!["t1"]);
+        conn.execute(
+            "UPDATE payees SET name = 'CornerShop' WHERE guid = 'p2'",
+            [],
+        )
+        .unwrap();
+        assert!(fts_hits(&conn, "bodeg").is_empty());
+        assert_eq!(fts_hits(&conn, "corner"), vec!["t1"]);
+        conn.execute("DELETE FROM payees WHERE guid = 'p2'", [])
+            .unwrap();
+        assert!(fts_hits(&conn, "corner").is_empty());
+        assert_eq!(fts_hits(&conn, "grocer"), vec!["t1"]);
+
+        conn.execute("UPDATE tags SET name = 'holiday' WHERE guid = 'g1'", [])
+            .unwrap();
+        assert!(fts_hits(&conn, "trip").is_empty());
+        assert_eq!(fts_hits(&conn, "holid"), vec!["t1"]);
+        conn.execute("DELETE FROM tags WHERE guid = 'g1'", [])
+            .unwrap();
+        assert!(fts_hits(&conn, "holid").is_empty());
+        assert_eq!(fts_hits(&conn, "grocer"), vec!["t1"]);
+
+        // 5. VACUUM INTO preserves docid/rowid alignment so later updates/deletes stay valid.
+        let dir = std::env::temp_dir().join(format!("spendo-undo-fts-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy_path = dir.join("vacuumed.spendo");
+        conn.execute("VACUUM INTO ?1", [copy_path.to_str().unwrap()])
+            .unwrap();
+        let copy = db::connect_db(&copy_path).unwrap();
+        assert_eq!(fts_hits(&copy, "grocer"), vec!["t1"]);
+        copy.execute(
+            "UPDATE transactions SET description = 'Bakery' WHERE guid = 't1'",
+            [],
+        )
+        .unwrap();
+        assert!(fts_hits(&copy, "grocer").is_empty());
+        assert_eq!(fts_hits(&copy, "baker"), vec!["t1"]);
+        copy.execute("DELETE FROM transactions WHERE guid = 't1'", [])
+            .unwrap();
+        assert!(fts_hits(&copy, "baker").is_empty());
+        drop(copy);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

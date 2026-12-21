@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tauri::State;
 
-use crate::db::{run_blocking, run_io, with_tx_err, AppError, AppState};
+use crate::db::{run_blocking, run_io, run_read_blocking, with_tx_err, AppError, AppState};
 use crate::utils;
 
 /// Files attached to a transaction. Up to `MAX_ATTACHMENTS_PER_TX` files per
@@ -580,7 +580,7 @@ pub async fn fetch_attachments(
     state: State<'_, AppState>,
     tx_guid: String,
 ) -> Result<Vec<AttachmentInfo>, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         list_attachments(conn, &tx_guid)
     })
     .await
@@ -643,7 +643,8 @@ pub async fn export_attachment(
         ));
     }
     state.ensure_not_active_book(Path::new(&dest_path))?;
-    let (_, _, data) = run_blocking(state.db.clone(), move |conn| fetch_blob(conn, &guid)).await?;
+    let (_, _, data) =
+        run_read_blocking(state.db.clone(), move |conn| fetch_blob(conn, &guid)).await?;
     run_io(move || write_export_file(Path::new(&dest_path), &data)).await
 }
 
@@ -657,7 +658,7 @@ pub async fn export_attachment(
 pub async fn open_attachment(state: State<'_, AppState>, guid: String) -> Result<(), AppError> {
     let blob_guid = guid.clone();
     let (filename, _, data) =
-        run_blocking(state.db.clone(), move |conn| fetch_blob(conn, &blob_guid)).await?;
+        run_read_blocking(state.db.clone(), move |conn| fetch_blob(conn, &blob_guid)).await?;
     let dir = state.preview_dir.clone();
     run_io(move || open_preview(&dir, &guid, &filename, &data, &ALLOWED_TYPES)).await
 }

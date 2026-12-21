@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
-use crate::db::{run_blocking, AppState};
+use crate::db::{run_blocking, run_read_blocking, AppState};
 use crate::fx;
 use crate::units::{Units, VALUE_UNITS};
 use crate::utils;
@@ -772,7 +772,7 @@ pub async fn fetch_budget_years(
     state: State<'_, AppState>,
     account_guid: String,
 ) -> Result<Vec<i32>, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         fetch_budget_years_inner(conn, &account_guid)
     })
     .await
@@ -797,7 +797,7 @@ pub async fn fetch_budget_vs_actual(
     state: State<'_, AppState>,
     year: i32,
 ) -> Result<Vec<BudgetActualRow>, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         fetch_budget_vs_actual_inner(conn, year)
     })
     .await
@@ -810,7 +810,7 @@ pub async fn fetch_budget_detail(
     account_guid: String,
     year: i32,
 ) -> Result<BudgetDetail, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         fetch_budget_detail_inner(conn, &account_guid, year)
     })
     .await
@@ -821,7 +821,7 @@ pub async fn fetch_budget_detail(
 pub async fn fetch_budget_date_range(
     state: State<'_, AppState>,
 ) -> Result<BudgetDateRange, AppError> {
-    run_blocking(state.db.clone(), fetch_budget_date_range_inner).await
+    run_read_blocking(state.db.clone(), fetch_budget_date_range_inner).await
 }
 
 #[cfg(test)]

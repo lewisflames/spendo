@@ -7,7 +7,7 @@ use tauri::State;
 
 use crate::accounts;
 use crate::accounts::{AccountNode, ChildAccountInfo, ParentAccountInfo};
-use crate::db::{run_blocking, AppError, AppState};
+use crate::db::{run_read_blocking, AppError, AppState};
 use crate::fx;
 use crate::payees::{self, PayeeRef};
 use crate::prices::get_cached_prices_map;
@@ -98,6 +98,29 @@ pub struct AccountSummary {
     /// reconciled outside Spendo; `None` when never reconciled or not
     /// reconcilable.
     pub last_reconciled_date: Option<String>,
+}
+
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountOverviewResult {
+    pub account: AccountDetailInfo,
+    pub summary: AccountSummary,
+    /// The account node with its full subtree (tree-consistent balances), for
+    /// the balance-composition chart; `None` when the account is missing.
+    pub subtree: Option<AccountNode>,
+    /// The account's parent, for the pie's parent-ratio label; `None` for
+    /// top-level accounts (the ROOT node is excluded from the tree).
+    pub parent: Option<ParentAccountInfo>,
+}
+
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountTransactionsResult {
+    pub transactions: Vec<DetailTransaction>,
+    pub total: i64,
+    pub page: i64,
+    pub page_size: i64,
+    pub total_pages: i64,
 }
 
 #[derive(Debug, Serialize, specta::Type)]
@@ -392,11 +415,99 @@ fn reconcile_status(
     Ok((Some(converted), last))
 }
 
-pub(crate) fn fetch_account_detail_inner(
+/// Count distinct visible transactions touching `sub_guids` without loading
+/// every transaction into Rust. Uses a `splits`-only covering scan when the
+/// book has no future-dated transactions.
+fn count_subtree_transactions(conn: &Connection, sub_guids: &[String]) -> Result<i64, AppError> {
+    let has_future = utils::has_future_transactions(conn)?;
+    if sub_guids.len() <= sql::MAX_IN_PARAMS {
+        let in_list = sql::in_clause(sub_guids.len());
+        let query = if has_future {
+            format!(
+                "SELECT COUNT(DISTINCT s.tx_guid)
+                 FROM splits s
+                 JOIN transactions t ON t.guid = s.tx_guid
+                 WHERE s.account_guid IN ({in_list})
+                   AND {}",
+                utils::VISIBLE_TX_FILTER
+            )
+        } else {
+            format!(
+                "SELECT COUNT(DISTINCT s.tx_guid)
+                 FROM splits s
+                 WHERE s.account_guid IN ({in_list})"
+            )
+        };
+        let mut stmt = conn.prepare(&query)?;
+        let refs = sql::string_param_refs(sub_guids);
+        let count: i64 = stmt.query_row(refs.as_slice(), |row| row.get(0))?;
+        return Ok(count);
+    }
+
+    let mut seen: HashSet<String> = HashSet::new();
+    for chunk in sub_guids.chunks(sql::MAX_IN_PARAMS) {
+        let in_list = sql::in_clause(chunk.len());
+        let query = if has_future {
+            format!(
+                "SELECT DISTINCT s.tx_guid
+                 FROM splits s
+                 JOIN transactions t ON t.guid = s.tx_guid
+                 WHERE s.account_guid IN ({in_list})
+                   AND {}",
+                utils::VISIBLE_TX_FILTER
+            )
+        } else {
+            format!(
+                "SELECT DISTINCT s.tx_guid
+                 FROM splits s
+                 WHERE s.account_guid IN ({in_list})"
+            )
+        };
+        let mut stmt = conn.prepare(&query)?;
+        let refs = sql::string_param_refs(chunk);
+        for row in stmt.query_map(refs.as_slice(), |row| row.get::<_, String>(0))? {
+            seen.insert(row?);
+        }
+    }
+    Ok(seen.len() as i64)
+}
+
+/// Whether every account in `sub_guids` uses either no commodity (`NULL`) or
+/// `report_currency`, so per-transaction effects need no historical FX lookup.
+fn subtree_is_single_currency(
+    conn: &Connection,
+    sub_guids: &[String],
+    report_currency: &str,
+) -> Result<bool, AppError> {
+    if report_currency.is_empty() {
+        return Ok(true);
+    }
+    if sub_guids.len() > sql::MAX_IN_PARAMS {
+        return Ok(false);
+    }
+    let in_list = sql::in_clause(sub_guids.len());
+    let rc_idx = sub_guids.len() + 1;
+    let query = format!(
+        "SELECT EXISTS (
+             SELECT 1 FROM accounts a
+             LEFT JOIN commodities c ON c.guid = a.commodity_guid
+             WHERE a.guid IN ({in_list})
+               AND c.mnemonic IS NOT NULL
+               AND c.mnemonic != ?{rc_idx}
+         )"
+    );
+    let mut stmt = conn.prepare(&query)?;
+    let rc_param: &dyn rusqlite::types::ToSql = &report_currency;
+    let mut refs = sql::string_param_refs(sub_guids);
+    refs.push(rc_param);
+    let has_foreign: bool = stmt.query_row(refs.as_slice(), |row| row.get(0))?;
+    Ok(!has_foreign)
+}
+
+pub(crate) fn fetch_account_overview_inner(
     conn: &Connection,
     guid: &str,
-    query: TxQuery<'_>,
-) -> Result<AccountDetailResult, AppError> {
+) -> Result<AccountOverviewResult, AppError> {
     let header = load_account_header(conn, guid)?;
     let sub_guids = accounts::get_subaccount_guids(conn, guid)?;
 
@@ -406,13 +517,23 @@ pub(crate) fn fetch_account_detail_inner(
         ));
     }
 
-    let descendants_count = (sub_guids.len() as i64) - 1;
     let mut ctx = FxCtx::load(conn)?;
+    build_account_overview(conn, &mut ctx, header, &sub_guids, None)
+}
+
+fn build_account_overview(
+    conn: &Connection,
+    ctx: &mut FxCtx,
+    header: AccountHeader,
+    sub_guids: &[String],
+    known_total_transactions: Option<i64>,
+) -> Result<AccountOverviewResult, AppError> {
+    let descendants_count = (sub_guids.len() as i64) - 1;
     let (child_accounts, subtree, parent) = accounts::fetch_children_and_subtree_scoped(
         conn,
-        guid,
+        &header.guid,
         header.parent_guid.as_deref(),
-        &sub_guids,
+        sub_guids,
         &ctx.report_currency,
         &mut ctx.fx_map,
     )?;
@@ -423,19 +544,22 @@ pub(crate) fn fetch_account_detail_inner(
     // from the tree (e.g. ROOT, which the tree excludes).
     let balance = subtree.as_ref().map(|n| n.balance).unwrap_or(Units::ZERO);
 
-    let (month_in, month_out) = compute_summary(conn, &mut ctx, &sub_guids, &month_start())?;
-    let (cleared_balance, last_reconciled_date) =
-        reconcile_status(conn, &mut ctx, &header, descendants_count)?;
-    let tx_page = load_tx_page(conn, &mut ctx, &sub_guids, &query)?;
-    let summary = AccountSummary {
-        total_transactions: tx_page.total_transactions,
-        month_in,
-        month_out,
-        cleared_balance,
-        last_reconciled_date,
+    let total_transactions = match known_total_transactions {
+        Some(n) => n,
+        // For a single leaf account in the tree, `subtree.tx_count` is already
+        // `COUNT(DISTINCT s.tx_guid)` from `load_scoped_account_rows`.
+        None if descendants_count == 0 => match subtree.as_ref() {
+            Some(node) => node.tx_count,
+            None => count_subtree_transactions(conn, sub_guids)?,
+        },
+        None => count_subtree_transactions(conn, sub_guids)?,
     };
 
-    Ok(AccountDetailResult {
+    let (month_in, month_out) = compute_summary(conn, ctx, sub_guids, &month_start())?;
+    let (cleared_balance, last_reconciled_date) =
+        reconcile_status(conn, ctx, &header, descendants_count)?;
+
+    Ok(AccountOverviewResult {
         account: AccountDetailInfo {
             guid: header.guid,
             name: header.name,
@@ -450,14 +574,75 @@ pub(crate) fn fetch_account_detail_inner(
             descendants_count,
             child_accounts,
         },
-        summary,
+        summary: AccountSummary {
+            total_transactions,
+            month_in,
+            month_out,
+            cleared_balance,
+            last_reconciled_date,
+        },
+        subtree,
+        parent,
+    })
+}
+
+pub(crate) fn fetch_account_transactions_inner(
+    conn: &Connection,
+    guid: &str,
+    query: TxQuery<'_>,
+) -> Result<AccountTransactionsResult, AppError> {
+    let sub_guids = accounts::get_subaccount_guids(conn, guid)?;
+    if sub_guids.is_empty() {
+        return Err(AppError::NotFound(format!("Account not found: {}", guid)));
+    }
+    let mut ctx = FxCtx::load(conn)?;
+    let tx_page = load_tx_page(conn, &mut ctx, &sub_guids, &query, None)?;
+    Ok(AccountTransactionsResult {
         transactions: tx_page.transactions,
         total: tx_page.total,
         page: tx_page.safe_page,
         page_size: tx_page.page_size,
         total_pages: tx_page.total_pages,
-        subtree,
-        parent,
+    })
+}
+
+pub(crate) fn fetch_account_detail_inner(
+    conn: &Connection,
+    guid: &str,
+    query: TxQuery<'_>,
+) -> Result<AccountDetailResult, AppError> {
+    let header = load_account_header(conn, guid)?;
+    let sub_guids = accounts::get_subaccount_guids(conn, guid)?;
+
+    if sub_guids.is_empty() {
+        return Err(AppError::NotFound(
+            "Account has no sub-account entries".to_string(),
+        ));
+    }
+
+    let mut ctx = FxCtx::load(conn)?;
+    let overview = build_account_overview(conn, &mut ctx, header, &sub_guids, None)?;
+    let tx_page = load_tx_page(
+        conn,
+        &mut ctx,
+        &sub_guids,
+        &query,
+        Some(overview.summary.total_transactions),
+    )?;
+
+    Ok(AccountDetailResult {
+        account: overview.account,
+        summary: AccountSummary {
+            total_transactions: tx_page.total_transactions,
+            ..overview.summary
+        },
+        transactions: tx_page.transactions,
+        total: tx_page.total,
+        page: tx_page.safe_page,
+        page_size: tx_page.page_size,
+        total_pages: tx_page.total_pages,
+        subtree: overview.subtree,
+        parent: overview.parent,
     })
 }
 
@@ -483,6 +668,350 @@ struct TxEffect {
 }
 
 fn load_tx_page(
+    conn: &Connection,
+    ctx: &mut FxCtx,
+    sub_guids: &[String],
+    query: &TxQuery<'_>,
+    known_total_transactions: Option<i64>,
+) -> Result<TxPage, AppError> {
+    let sort_key = query.sort_by.unwrap_or(TxSortKey::Date);
+    let has_search = query
+        .search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some();
+
+    // O(page_size) SQL LIMIT/OFFSET + scalar prefix-sum fast path for
+    // single-currency Date-sorted accounts without a text search (both
+    // unfiltered and date-range slices are contiguous in chronological order).
+    if sort_key == TxSortKey::Date
+        && !has_search
+        && sub_guids.len() <= sql::MAX_IN_PARAMS
+        && subtree_is_single_currency(conn, sub_guids, &ctx.report_currency)?
+    {
+        return load_tx_page_fast(conn, sub_guids, query, known_total_transactions);
+    }
+
+    load_tx_page_general(conn, ctx, sub_guids, query)
+}
+
+/// O(page_size) single-currency Date-sorted ledger loader: paginates directly
+/// in SQL and computes the page's running balances from one scalar anchor sum.
+fn load_tx_page_fast(
+    conn: &Connection,
+    sub_guids: &[String],
+    query: &TxQuery<'_>,
+    known_total_transactions: Option<i64>,
+) -> Result<TxPage, AppError> {
+    let from = utils::validate_optional_iso_date(query.date_from)?;
+    let to = utils::validate_optional_iso_date(query.date_to)?;
+    let ascending = matches!(query.sort_dir, Some(SortDir::Asc));
+    let has_future = utils::has_future_transactions(conn)?;
+    let in_list = sql::in_clause(sub_guids.len());
+    let sub_refs = sql::string_param_refs(sub_guids);
+
+    let signed = utils::signed_amount_expr(VALUE_UNITS, "a.account_type");
+    let single_credit_normal: Option<bool> = if sub_guids.len() == 1 {
+        let acct_type: String = conn.query_row(
+            "SELECT account_type FROM accounts WHERE guid = ?1",
+            [&sub_guids[0]],
+            |row| row.get(0),
+        )?;
+        Some(utils::is_credit_normal(&acct_type))
+    } else {
+        None
+    };
+
+    // Count matching rows; reuse `known_total_transactions` when unfiltered.
+    // On unfiltered DESC without future rows, fetch both the count and the
+    // full subtree sum in one `splits` pass so page 1 avoids a second scan.
+    let mut prefetched_full_balance: Option<Units> = None;
+    let (total, total_transactions) = if from.is_none() && to.is_none() {
+        let all_count = match known_total_transactions {
+            Some(n) => n,
+            None if !has_future && !ascending => {
+                let (cnt, sum) = if let Some(credit_normal) = single_credit_normal {
+                    let (c, raw): (i64, Units) = conn
+                        .prepare_cached(
+                            "SELECT COUNT(DISTINCT tx_guid), COALESCE(SUM(value_units), 0)
+                             FROM splits
+                             WHERE account_guid = ?1",
+                        )?
+                        .query_row([&sub_guids[0]], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                    (c, if credit_normal { -raw } else { raw })
+                } else {
+                    let q = format!(
+                        "SELECT COUNT(DISTINCT s.tx_guid), COALESCE(SUM({signed}), 0)
+                         FROM splits s
+                         JOIN accounts a ON a.guid = s.account_guid
+                         WHERE s.account_guid IN ({in_list})"
+                    );
+                    let mut stmt = conn.prepare(&q)?;
+                    stmt.query_row(sub_refs.as_slice(), |row| Ok((row.get(0)?, row.get(1)?)))?
+                };
+                prefetched_full_balance = Some(sum);
+                cnt
+            }
+            None => count_subtree_transactions(conn, sub_guids)?,
+        };
+        (all_count, all_count)
+    } else {
+        let mut w = sql::WhereBuilder::new(sub_guids.len());
+        w.visible();
+        sql::push_tx_date_search(&mut w, from.as_deref(), to.as_deref(), None);
+        let count_sql = format!(
+            "SELECT COUNT(DISTINCT t.guid)
+             FROM transactions t
+             JOIN splits s ON s.tx_guid = t.guid
+             WHERE s.account_guid IN ({in_list})
+               AND {}",
+            w.joined()
+        );
+        let mut stmt = conn.prepare(&count_sql)?;
+        let params: Vec<&dyn rusqlite::types::ToSql> = sub_refs
+            .iter()
+            .copied()
+            .chain(w.params.iter().map(|p| p.as_ref()))
+            .collect();
+        let filtered: i64 = stmt.query_row(params.as_slice(), |row| row.get(0))?;
+        let all_count = match known_total_transactions {
+            Some(n) => n,
+            None => count_subtree_transactions(conn, sub_guids)?,
+        };
+        (filtered, all_count)
+    };
+
+    let (page_size, total_pages, safe_page, offset) =
+        utils::paginate(total, query.page, query.page_size);
+    if total == 0 {
+        return Ok(TxPage {
+            transactions: Vec::new(),
+            total: 0,
+            total_transactions,
+            safe_page,
+            total_pages,
+            page_size,
+        });
+    }
+
+    struct FastTxRow {
+        guid: String,
+        post_date: String,
+        description: Option<String>,
+        num: Option<String>,
+        notes: Option<String>,
+    }
+
+    let dir = if ascending { "ASC" } else { "DESC" };
+    let mut w = sql::WhereBuilder::new(sub_guids.len());
+    if has_future || from.is_some() || to.is_some() {
+        w.visible();
+        sql::push_tx_date_search(&mut w, from.as_deref(), to.as_deref(), None);
+    }
+    let limit_idx = sub_guids.len() + w.params.len() + 1;
+    let offset_idx = limit_idx + 1;
+
+    // Sparse accounts (<= 500 matching txs) drive from `splits` to avoid
+    // scanning unrelated rows in `transactions`; dense accounts stream in
+    // `idx_transactions_post_date_guid` order via `EXISTS` and stop at LIMIT.
+    let where_extra = if w.is_empty() {
+        String::new()
+    } else {
+        format!(" AND {}", w.joined())
+    };
+    let page_sql = if total <= 500 {
+        format!(
+            "SELECT t.guid, t.post_date, t.description, t.num, t.notes
+             FROM transactions t
+             WHERE t.guid IN (
+                 SELECT DISTINCT s.tx_guid FROM splits s WHERE s.account_guid IN ({in_list})
+             ){where_extra}
+             ORDER BY t.post_date {dir}, t.guid {dir}
+             LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
+        )
+    } else {
+        let mut pred = format!(
+            "EXISTS (SELECT 1 FROM splits s WHERE s.tx_guid = t.guid AND s.account_guid IN ({in_list}))"
+        );
+        if !w.is_empty() {
+            pred = format!("{} AND {pred}", w.joined());
+        }
+        format!(
+            "SELECT t.guid, t.post_date, t.description, t.num, t.notes
+             FROM transactions t
+             WHERE {pred}
+             ORDER BY t.post_date {dir}, t.guid {dir}
+             LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
+        )
+    };
+
+    let limit_param: &dyn rusqlite::types::ToSql = &page_size;
+    let offset_param: &dyn rusqlite::types::ToSql = &offset;
+    let page_params: Vec<&dyn rusqlite::types::ToSql> = sub_refs
+        .iter()
+        .copied()
+        .chain(w.params.iter().map(|p| p.as_ref()))
+        .chain([limit_param, offset_param])
+        .collect();
+    let mut stmt = conn.prepare(&page_sql)?;
+    let page_rows: Vec<FastTxRow> = stmt
+        .query_map(page_params.as_slice(), |row| {
+            Ok(FastTxRow {
+                guid: row.get(0)?,
+                post_date: row.get(1)?,
+                description: row.get(2)?,
+                num: row.get(3)?,
+                notes: row.get(4)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let page_guids: Vec<String> = page_rows.iter().map(|r| r.guid.clone()).collect();
+    let mut payee_map = payees::payees_for_txns(conn, &page_guids)?;
+    let mut splits_by_guid = load_page_splits(conn, &page_guids)?;
+    let sub_set: HashSet<&str> = sub_guids.iter().map(|s| s.as_str()).collect();
+
+    // Per-row signed subtree amount comes straight from the page's loaded splits.
+    let row_amounts: Vec<Units> = page_rows
+        .iter()
+        .map(|row| {
+            splits_by_guid
+                .get(&row.guid)
+                .map(|splits| {
+                    splits
+                        .iter()
+                        .filter(|s| sub_set.contains(s.account_guid.as_str()))
+                        .map(|s| {
+                            if utils::is_credit_normal(&s.account_type) {
+                                -s.amount
+                            } else {
+                                s.amount
+                            }
+                        })
+                        .sum()
+                })
+                .unwrap_or(Units::ZERO)
+        })
+        .collect();
+
+    // Anchor running balance from one scalar prefix sum.
+    let first = &page_rows[0];
+    let mut running_cursor: Units = if ascending {
+        if safe_page == 1 && from.is_none() {
+            Units::ZERO
+        } else {
+            let p_date_idx = sub_guids.len() + 1;
+            let p_guid_idx = sub_guids.len() + 2;
+            let prefix_sql = format!(
+                "SELECT COALESCE(SUM({signed}), 0)
+                 FROM splits s
+                 JOIN accounts a ON a.guid = s.account_guid
+                 JOIN transactions t ON t.guid = s.tx_guid
+                 WHERE s.account_guid IN ({in_list})
+                   AND {vis}
+                   AND (t.post_date < ?{p_date_idx}
+                        OR (t.post_date = ?{p_date_idx} AND t.guid < ?{p_guid_idx}))",
+                vis = utils::VISIBLE_TX_FILTER,
+            );
+            let mut stmt = conn.prepare(&prefix_sql)?;
+            let d_ref: &dyn rusqlite::types::ToSql = &first.post_date;
+            let g_ref: &dyn rusqlite::types::ToSql = &first.guid;
+            let mut params = sub_refs.clone();
+            params.push(d_ref);
+            params.push(g_ref);
+            stmt.query_row(params.as_slice(), |row| row.get(0))?
+        }
+    } else if safe_page == 1 && to.is_none() && !has_future {
+        // Page 1 DESC without an upper date filter: the newest row's running
+        // balance equals the full subtree sum straight off `splits`.
+        if let Some(sum) = prefetched_full_balance {
+            sum
+        } else if let Some(credit_normal) = single_credit_normal {
+            let raw: Units = conn
+                .prepare_cached(
+                    "SELECT COALESCE(SUM(value_units), 0)
+                     FROM splits
+                     WHERE account_guid = ?1",
+                )?
+                .query_row([&sub_guids[0]], |row| row.get(0))?;
+            if credit_normal {
+                -raw
+            } else {
+                raw
+            }
+        } else {
+            let total_sql = format!(
+                "SELECT COALESCE(SUM({signed}), 0)
+                 FROM splits s
+                 JOIN accounts a ON a.guid = s.account_guid
+                 WHERE s.account_guid IN ({in_list})"
+            );
+            let mut stmt = conn.prepare(&total_sql)?;
+            stmt.query_row(sub_refs.as_slice(), |row| row.get(0))?
+        }
+    } else {
+        let p_date_idx = sub_guids.len() + 1;
+        let p_guid_idx = sub_guids.len() + 2;
+        let prefix_sql = format!(
+            "SELECT COALESCE(SUM({signed}), 0)
+             FROM splits s
+             JOIN accounts a ON a.guid = s.account_guid
+             JOIN transactions t ON t.guid = s.tx_guid
+             WHERE s.account_guid IN ({in_list})
+               AND {vis}
+               AND (t.post_date < ?{p_date_idx}
+                    OR (t.post_date = ?{p_date_idx} AND t.guid <= ?{p_guid_idx}))",
+            vis = utils::VISIBLE_TX_FILTER,
+        );
+        let mut stmt = conn.prepare(&prefix_sql)?;
+        let d_ref: &dyn rusqlite::types::ToSql = &first.post_date;
+        let g_ref: &dyn rusqlite::types::ToSql = &first.guid;
+        let mut params = sub_refs.clone();
+        params.push(d_ref);
+        params.push(g_ref);
+        stmt.query_row(params.as_slice(), |row| row.get(0))?
+    };
+
+    let mut transactions = Vec::with_capacity(page_rows.len());
+    for (row, amount) in page_rows.into_iter().zip(row_amounts) {
+        let running_balance = if ascending {
+            running_cursor += amount;
+            running_cursor
+        } else {
+            let bal = running_cursor;
+            running_cursor -= amount;
+            bal
+        };
+        let splits = splits_by_guid.remove(&row.guid).unwrap_or_default();
+        let (counter_accounts, reconcile_state) =
+            split_counter_and_reconcile_state(&splits, &sub_set);
+        let payee = payee_map.remove(&row.guid);
+        transactions.push(DetailTransaction {
+            guid: row.guid,
+            post_date: row.post_date,
+            description: row.description,
+            num: row.num,
+            notes: row.notes,
+            payee,
+            splits,
+            counter_accounts,
+            amount,
+            running_balance,
+            reconcile_state,
+        });
+    }
+
+    Ok(TxPage {
+        transactions,
+        total,
+        total_transactions,
+        safe_page,
+        total_pages,
+        page_size,
+    })
+}
+
+fn load_tx_page_general(
     conn: &Connection,
     ctx: &mut FxCtx,
     sub_guids: &[String],
@@ -909,6 +1438,53 @@ fn split_counter_and_reconcile_state(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn fetch_account_overview(
+    state: State<'_, AppState>,
+    guid: String,
+) -> Result<AccountOverviewResult, AppError> {
+    run_read_blocking(state.db.clone(), move |conn| {
+        fetch_account_overview_inner(conn, &guid)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "flat argument list is the IPC contract (individual camelCase keys)"
+)]
+pub async fn fetch_account_transactions(
+    state: State<'_, AppState>,
+    guid: String,
+    page: i64,
+    page_size: i64,
+    date_from: Option<String>,
+    date_to: Option<String>,
+    search: Option<String>,
+    sort_by: Option<TxSortKey>,
+    sort_dir: Option<SortDir>,
+) -> Result<AccountTransactionsResult, AppError> {
+    run_read_blocking(state.db.clone(), move |conn| {
+        fetch_account_transactions_inner(
+            conn,
+            &guid,
+            TxQuery {
+                page,
+                page_size,
+                date_from: date_from.as_deref(),
+                date_to: date_to.as_deref(),
+                search: search.as_deref(),
+                sort_by,
+                sort_dir,
+            },
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 #[expect(
     clippy::too_many_arguments,
     reason = "flat argument list is the IPC contract (individual camelCase keys)"
@@ -924,7 +1500,7 @@ pub async fn fetch_account_detail(
     sort_by: Option<TxSortKey>,
     sort_dir: Option<SortDir>,
 ) -> Result<AccountDetailResult, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         fetch_account_detail_inner(
             conn,
             &guid,
@@ -1013,6 +1589,53 @@ fn subtree_trend_deltas(
         }
     }
     Ok((cash_by_day, shares_by_day))
+}
+
+/// Cap daily balance trend series to ~1 year of points while preserving first,
+/// last, and per-bucket min/max extrema so multi-year accounts stay snappy to
+/// serialize and plot without flattening peaks or troughs.
+const MAX_BALANCE_TREND_POINTS: usize = 365;
+
+fn downsample_balance_trend(
+    points: Vec<AccountBalancePoint>,
+    max_points: usize,
+) -> Vec<AccountBalancePoint> {
+    if points.len() <= max_points || max_points < 4 {
+        return points;
+    }
+    let interior = &points[1..points.len() - 1];
+    let buckets = (max_points - 2) / 2;
+    let mut out = Vec::with_capacity(max_points);
+    out.push(points[0].clone());
+    for b in 0..buckets {
+        let start = b * interior.len() / buckets;
+        let end = (b + 1) * interior.len() / buckets;
+        if start >= end {
+            continue;
+        }
+        let slice = &interior[start..end];
+        let mut min_idx = 0usize;
+        let mut max_idx = 0usize;
+        for (i, p) in slice.iter().enumerate().skip(1) {
+            if p.balance < slice[min_idx].balance {
+                min_idx = i;
+            }
+            if p.balance > slice[max_idx].balance {
+                max_idx = i;
+            }
+        }
+        if min_idx == max_idx {
+            out.push(slice[min_idx].clone());
+        } else if min_idx < max_idx {
+            out.push(slice[min_idx].clone());
+            out.push(slice[max_idx].clone());
+        } else {
+            out.push(slice[max_idx].clone());
+            out.push(slice[min_idx].clone());
+        }
+    }
+    out.push(points[points.len() - 1].clone());
+    out
 }
 
 /// End-of-day balance history for an account and its sub-accounts. Mirrors
@@ -1108,7 +1731,7 @@ pub(crate) fn fetch_account_balance_trend_inner(
         });
     }
 
-    Ok(trend)
+    Ok(downsample_balance_trend(trend, MAX_BALANCE_TREND_POINTS))
 }
 
 #[tauri::command]
@@ -1117,7 +1740,7 @@ pub async fn fetch_account_balance_trend(
     state: State<'_, AppState>,
     guid: String,
 ) -> Result<Vec<AccountBalancePoint>, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         fetch_account_balance_trend_inner(conn, &guid)
     })
     .await
@@ -1457,6 +2080,7 @@ mod tests {
                 sort_by: None,
                 sort_dir: None,
             },
+            None,
         )
         .unwrap();
 
@@ -1482,6 +2106,7 @@ mod tests {
                 sort_by: None,
                 sort_dir: None,
             },
+            None,
         )
         .unwrap();
         assert_eq!(page.transactions.len(), 3);
@@ -1541,6 +2166,7 @@ mod tests {
                 sort_by: Some(TxSortKey::Amount),
                 sort_dir: Some(SortDir::Desc),
             },
+            None,
         )
         .unwrap();
 
@@ -1565,6 +2191,7 @@ mod tests {
                 sort_by: Some(TxSortKey::Amount),
                 sort_dir: Some(SortDir::Asc),
             },
+            None,
         )
         .unwrap();
         let amounts: Vec<f64> = page
@@ -1710,5 +2337,111 @@ mod tests {
                 balance: 250.0
             }]
         );
+    }
+
+    #[test]
+    fn fast_tx_page_matches_general_path_across_pages_dates_and_directions() {
+        let conn = setup();
+        // Add several more rows including same-day ties and timed timestamps.
+        add_split(&conn, "t4", "2024-02-10 09:00:00", "checking", 12_000);
+        add_split(&conn, "t5", "2024-02-10 15:30:00", "checking", -4_500);
+        add_split(&conn, "t6", "2024-02-10 15:30:00", "checking", 2_000);
+        add_split(&conn, "t7", "2024-03-01", "checking", -1_000);
+        add_split(&conn, "t8", "2024-03-15", "checking", 8_000);
+
+        for account in ["checking", "assets", "root"] {
+            let sub_guids = accounts::get_subaccount_guids(&conn, account).unwrap();
+            for (dir, date_from, date_to) in [
+                (Some(SortDir::Desc), None, None),
+                (Some(SortDir::Asc), None, None),
+                (Some(SortDir::Desc), Some("2024-02-05"), Some("2024-03-01")),
+                (Some(SortDir::Asc), Some("2024-02-05"), Some("2024-03-01")),
+                (Some(SortDir::Desc), Some("2024-02-10"), None),
+                (Some(SortDir::Asc), None, Some("2024-02-10")),
+            ] {
+                for page in 1..=4 {
+                    let q = TxQuery {
+                        page,
+                        page_size: 2,
+                        date_from,
+                        date_to,
+                        search: None,
+                        sort_by: Some(TxSortKey::Date),
+                        sort_dir: dir,
+                    };
+                    let mut ctx_fast = FxCtx::load(&conn).unwrap();
+                    let mut ctx_gen = FxCtx::load(&conn).unwrap();
+                    let fast = load_tx_page_fast(&conn, &sub_guids, &q, None).unwrap();
+                    let gen = load_tx_page_general(&conn, &mut ctx_gen, &sub_guids, &q).unwrap();
+                    let _ = &mut ctx_fast;
+                    assert_eq!(fast.total, gen.total, "{account} {dir:?} p{page}");
+                    assert_eq!(
+                        fast.total_transactions, gen.total_transactions,
+                        "{account} {dir:?} p{page}"
+                    );
+                    assert_eq!(fast.safe_page, gen.safe_page);
+                    assert_eq!(fast.total_pages, gen.total_pages);
+                    assert_eq!(
+                        serde_json::to_value(&fast.transactions).unwrap(),
+                        serde_json::to_value(&gen.transactions).unwrap(),
+                        "mismatch for {account} {dir:?} {date_from:?}..{date_to:?} page {page}"
+                    );
+                }
+            }
+
+            // Overview + transactions split agrees with monolithic fetch_account_detail.
+            let overview = fetch_account_overview_inner(&conn, account).unwrap();
+            let txs = fetch_account_transactions_inner(&conn, account, detail_query()).unwrap();
+            let detail = fetch_account_detail_inner(&conn, account, detail_query()).unwrap();
+            assert_eq!(
+                serde_json::to_value(&overview.account).unwrap(),
+                serde_json::to_value(&detail.account).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_value(&overview.summary).unwrap(),
+                serde_json::to_value(&detail.summary).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_value(&txs.transactions).unwrap(),
+                serde_json::to_value(&detail.transactions).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn downsample_balance_trend_preserves_endpoints_extrema_and_order() {
+        let short: Vec<AccountBalancePoint> = (0..100)
+            .map(|i| AccountBalancePoint {
+                date: format!("2024-01-{:02}", (i % 28) + 1),
+                balance: i as f64,
+            })
+            .collect();
+        assert_eq!(
+            downsample_balance_trend(short.clone(), MAX_BALANCE_TREND_POINTS),
+            short
+        );
+
+        let mut long: Vec<AccountBalancePoint> = (0..1200)
+            .map(|i| AccountBalancePoint {
+                date: format!("d-{i:04}"),
+                balance: (i as f64 * 0.1).sin() * 100.0,
+            })
+            .collect();
+        long[333].balance = 9999.0; // sharp spike
+        long[777].balance = -8888.0; // sharp dip
+
+        let sampled = downsample_balance_trend(long.clone(), MAX_BALANCE_TREND_POINTS);
+        assert!(sampled.len() <= MAX_BALANCE_TREND_POINTS);
+        assert_eq!(sampled.first(), long.first());
+        assert_eq!(sampled.last(), long.last());
+        assert!(sampled
+            .iter()
+            .any(|p| p.date == "d-0333" && p.balance == 9999.0));
+        assert!(sampled
+            .iter()
+            .any(|p| p.date == "d-0777" && p.balance == -8888.0));
+        for pair in sampled.windows(2) {
+            assert!(pair[0].date < pair[1].date, "strictly chronological");
+        }
     }
 }

@@ -4,12 +4,12 @@ mod trend;
 mod xirr;
 
 use chrono::Local;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use tauri::State;
 
-use crate::db::{run_blocking, AppError, AppState};
+use crate::db::{run_blocking, run_read_blocking, AppError, AppState};
 use crate::dividends;
 use crate::fx;
 use crate::lots;
@@ -117,6 +117,57 @@ pub struct OpenLot {
     /// `None` while the holding has no price.
     pub market_value: Option<f64>,
     pub unrealized_gain: Option<f64>,
+}
+
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HoldingOverview {
+    pub holding: PortfolioHolding,
+    /// Newest first, in the report currency.
+    pub dividend_history: Vec<HoldingDividend>,
+    /// Income accounts linked to this holding in `dividend_links`.
+    pub dividend_accounts: Vec<dividends::DividendAccount>,
+    /// Lots still held, oldest first.
+    pub open_lots: Vec<OpenLot>,
+    pub price_history: Vec<PriceHistoryEntry>,
+    /// Priced by hand only: a refresh skips it (`manual_price_commodities`).
+    pub manual_prices_only: bool,
+    pub value_trend: Vec<PortfolioValuePoint>,
+}
+
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HoldingTransactionsResult {
+    pub transactions: Vec<HoldingTransaction>,
+    pub total: i64,
+    pub page: i64,
+    pub page_size: i64,
+    pub total_pages: i64,
+}
+
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HoldingMetaAccount {
+    pub account_guid: String,
+    pub account_name: String,
+    pub account_description: Option<String>,
+    pub account_code: Option<String>,
+    pub shares: f64,
+}
+
+/// Lightweight holding metadata for `/transactions/new?dividend=...`: skips
+/// prices, FX, lots, XIRR, and trend computation.
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HoldingMeta {
+    pub commodity_guid: String,
+    pub mnemonic: String,
+    pub full_name: Option<String>,
+    pub namespace: String,
+    /// Investment accounts holding this commodity, largest share balance first.
+    pub accounts: Vec<HoldingMetaAccount>,
+    /// Income accounts linked to this holding in `dividend_links`.
+    pub dividend_accounts: Vec<dividends::DividendAccount>,
 }
 
 #[derive(Debug, Serialize, specta::Type)]
@@ -681,15 +732,6 @@ fn open_lot_rows(holding: &PortfolioHolding, lots: lots::LotSummary) -> Vec<Open
         .collect()
 }
 
-/// One page of a holding's buy/sell activity with pagination metadata.
-struct HoldingTxPage {
-    transactions: Vec<HoldingTransaction>,
-    total: i64,
-    safe_page: i64,
-    page_size: i64,
-    total_pages: i64,
-}
-
 /// Grouped per-transaction activity row before pagination.
 struct HoldingTxRow {
     guid: String,
@@ -704,13 +746,13 @@ struct HoldingTxRow {
     value_delta: f64,
 }
 
-fn fetch_holding_transactions(
+pub(crate) fn fetch_holding_transactions_inner(
     conn: &Connection,
     commodity_guid: &str,
     page: i64,
     page_size: i64,
     search: Option<&str>,
-) -> Result<HoldingTxPage, AppError> {
+) -> Result<HoldingTransactionsResult, AppError> {
     // Trimmed, empty searches match everything (the frontend sends None, but
     // direct callers shouldn't have to).
     let search = search.map(str::trim).filter(|s| !s.is_empty());
@@ -749,7 +791,8 @@ fn fetch_holding_transactions(
 
     let mut stmt = conn.prepare(&sql)?;
 
-    let mut rows: Vec<HoldingTxRow> = stmt
+    let mut running = 0.0;
+    let mut rows: Vec<(HoldingTxRow, f64)> = stmt
         .query_map(sql::param_refs(&params).as_slice(), |row| {
             let account_name: String = row.get(5)?;
             let account_key: String = row.get(6)?;
@@ -763,6 +806,7 @@ fn fetch_holding_transactions(
                 .next()
                 .filter(|c| !c.is_empty())
                 .map(|c| c.to_string());
+            let shares_delta: f64 = row.get(7)?;
             Ok(HoldingTxRow {
                 guid: row.get(0)?,
                 post_date: row.get(1)?,
@@ -772,70 +816,58 @@ fn fetch_holding_transactions(
                 account_name,
                 account_description,
                 account_code,
-                shares_delta: row.get(7)?,
+                shares_delta,
                 value_delta: row.get(8)?,
             })
         })?
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|res| {
+            let r = res?;
+            // Running share balance accumulates in ascending date order so
+            // every page carries a globally correct balance.
+            running += r.shares_delta;
+            Ok((r, running))
+        })
+        .collect::<Result<Vec<_>, rusqlite::Error>>()?;
 
     let total = rows.len() as i64;
     let (page_size, total_pages, safe_page, offset) = utils::paginate(total, page, page_size);
 
-    // Running share balance accumulates in ascending date order so every page
-    // carries a globally correct balance (mirrors account_detail's
-    // running_by_guid, without FX since shares are unit-less).
-    let mut running = 0.0;
-    let mut running_by_guid: HashMap<String, f64> = HashMap::with_capacity(rows.len());
-    for r in &rows {
-        running += r.shares_delta;
-        running_by_guid.insert(r.guid.clone(), running);
-    }
-
-    // Newest-first display order; running balances were fixed above.
-    rows.sort_by(|a, b| {
-        b.post_date
-            .cmp(&a.post_date)
-            .then_with(|| b.guid.cmp(&a.guid))
-    });
+    // Rows are already sorted `(post_date ASC, guid ASC)`: reversing produces
+    // newest-first display order in O(N) without an extra sort or HashMap.
+    rows.reverse();
 
     let transactions = rows
         .into_iter()
         .skip(offset as usize)
         .take(page_size as usize)
-        .map(|r| {
-            let running_shares = running_by_guid.remove(&r.guid).unwrap_or(0.0);
-            HoldingTransaction {
-                guid: r.guid,
-                post_date: r.post_date,
-                description: r.description,
-                num: r.num,
-                notes: r.notes,
-                account_name: r.account_name,
-                account_description: r.account_description,
-                account_code: r.account_code,
-                shares_delta: r.shares_delta,
-                value_delta: r.value_delta,
-                running_shares,
-            }
+        .map(|(r, running_shares)| HoldingTransaction {
+            guid: r.guid,
+            post_date: r.post_date,
+            description: r.description,
+            num: r.num,
+            notes: r.notes,
+            account_name: r.account_name,
+            account_description: r.account_description,
+            account_code: r.account_code,
+            shares_delta: r.shares_delta,
+            value_delta: r.value_delta,
+            running_shares,
         })
         .collect();
 
-    Ok(HoldingTxPage {
+    Ok(HoldingTransactionsResult {
         transactions,
         total,
-        safe_page,
+        page: safe_page,
         page_size,
         total_pages,
     })
 }
 
-pub(crate) fn fetch_holding_detail_inner(
+pub(crate) fn fetch_holding_overview_inner(
     conn: &Connection,
     commodity_guid: &str,
-    page: i64,
-    page_size: i64,
-    search: Option<&str>,
-) -> Result<HoldingDetail, AppError> {
+) -> Result<HoldingOverview, AppError> {
     let mut ctx = PortfolioContext::load(conn)?;
     // Allocation is relative to the whole portfolio, so it is derived from the
     // unfiltered holdings rather than the single-commodity aggregation.
@@ -870,9 +902,8 @@ pub(crate) fn fetch_holding_detail_inner(
     let manual_prices_only = manual_prices::is_manual_only(conn, commodity_guid)?;
     let value_trend =
         trend::build_value_trend(conn, &mut ctx, Some(commodity_guid), Some(&price_history))?;
-    let tx_page = fetch_holding_transactions(conn, commodity_guid, page, page_size, search)?;
 
-    Ok(HoldingDetail {
+    Ok(HoldingOverview {
         holding,
         dividend_history,
         dividend_accounts,
@@ -880,9 +911,102 @@ pub(crate) fn fetch_holding_detail_inner(
         price_history,
         manual_prices_only,
         value_trend,
+    })
+}
+
+pub(crate) fn fetch_holding_meta_inner(
+    conn: &Connection,
+    commodity_guid: &str,
+) -> Result<HoldingMeta, AppError> {
+    let (mnemonic, full_name, namespace): (String, Option<String>, String) = conn
+        .prepare_cached("SELECT mnemonic, fullname, namespace FROM commodities WHERE guid = ?1")?
+        .query_row([commodity_guid], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?
+        .ok_or_else(|| AppError::NotFound(format!("Holding not found: {commodity_guid}")))?;
+
+    let accounts_sql = if utils::has_future_transactions(conn)? {
+        format!(
+            "SELECT a.guid, a.name, a.description, a.code,
+                    COALESCE(SUM({qty}), 0) AS shares
+             FROM accounts a
+             JOIN splits s ON s.account_guid = a.guid
+             JOIN transactions t ON t.guid = s.tx_guid
+             WHERE a.commodity_guid = ?1
+               AND a.account_type IN ({inv})
+               AND a.placeholder = 0
+               AND {vis}
+             GROUP BY a.guid, a.name, a.description, a.code
+             ORDER BY shares DESC, a.guid ASC",
+            qty = utils::QUANTITY_AMOUNT,
+            inv = utils::investment_types_sql(),
+            vis = utils::VISIBLE_TX_FILTER,
+        )
+    } else {
+        format!(
+            "SELECT a.guid, a.name, a.description, a.code,
+                    COALESCE(SUM({qty}), 0) AS shares
+             FROM accounts a
+             JOIN splits s ON s.account_guid = a.guid
+             WHERE a.commodity_guid = ?1
+               AND a.account_type IN ({inv})
+               AND a.placeholder = 0
+             GROUP BY a.guid, a.name, a.description, a.code
+             ORDER BY shares DESC, a.guid ASC",
+            qty = utils::QUANTITY_AMOUNT,
+            inv = utils::investment_types_sql(),
+        )
+    };
+    let accounts: Vec<HoldingMetaAccount> = {
+        let mut stmt = conn.prepare_cached(&accounts_sql)?;
+        let rows = stmt
+            .query_map([commodity_guid], |row| {
+                Ok(HoldingMetaAccount {
+                    account_guid: row.get(0)?,
+                    account_name: row.get(1)?,
+                    account_description: row.get(2)?,
+                    account_code: row.get(3)?,
+                    shares: row.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+
+    let dividend_accounts = dividends::linked_accounts(conn, commodity_guid)?;
+
+    Ok(HoldingMeta {
+        commodity_guid: commodity_guid.to_string(),
+        mnemonic,
+        full_name,
+        namespace,
+        accounts,
+        dividend_accounts,
+    })
+}
+
+pub(crate) fn fetch_holding_detail_inner(
+    conn: &Connection,
+    commodity_guid: &str,
+    page: i64,
+    page_size: i64,
+    search: Option<&str>,
+) -> Result<HoldingDetail, AppError> {
+    let overview = fetch_holding_overview_inner(conn, commodity_guid)?;
+    let tx_page = fetch_holding_transactions_inner(conn, commodity_guid, page, page_size, search)?;
+
+    Ok(HoldingDetail {
+        holding: overview.holding,
+        dividend_history: overview.dividend_history,
+        dividend_accounts: overview.dividend_accounts,
+        open_lots: overview.open_lots,
+        price_history: overview.price_history,
+        manual_prices_only: overview.manual_prices_only,
+        value_trend: overview.value_trend,
         transactions: tx_page.transactions,
         total: tx_page.total,
-        page: tx_page.safe_page,
+        page: tx_page.page,
         page_size: tx_page.page_size,
         total_pages: tx_page.total_pages,
     })
@@ -891,7 +1015,7 @@ pub(crate) fn fetch_holding_detail_inner(
 #[tauri::command]
 #[specta::specta]
 pub async fn fetch_portfolio_data(state: State<'_, AppState>) -> Result<PortfolioData, AppError> {
-    run_blocking(state.db.clone(), fetch_portfolio_data_inner).await
+    run_read_blocking(state.db.clone(), fetch_portfolio_data_inner).await
 }
 
 #[tauri::command]
@@ -903,8 +1027,47 @@ pub async fn fetch_holding_detail(
     page_size: i64,
     search: Option<String>,
 ) -> Result<HoldingDetail, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         fetch_holding_detail_inner(conn, &commodity_guid, page, page_size, search.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn fetch_holding_overview(
+    state: State<'_, AppState>,
+    commodity_guid: String,
+) -> Result<HoldingOverview, AppError> {
+    run_read_blocking(state.db.clone(), move |conn| {
+        fetch_holding_overview_inner(conn, &commodity_guid)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn fetch_holding_transactions(
+    state: State<'_, AppState>,
+    commodity_guid: String,
+    page: i64,
+    page_size: i64,
+    search: Option<String>,
+) -> Result<HoldingTransactionsResult, AppError> {
+    run_read_blocking(state.db.clone(), move |conn| {
+        fetch_holding_transactions_inner(conn, &commodity_guid, page, page_size, search.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn fetch_holding_meta(
+    state: State<'_, AppState>,
+    commodity_guid: String,
+) -> Result<HoldingMeta, AppError> {
+    run_read_blocking(state.db.clone(), move |conn| {
+        fetch_holding_meta_inner(conn, &commodity_guid)
     })
     .await
 }
@@ -914,7 +1077,7 @@ pub async fn fetch_holding_detail(
 pub async fn fetch_allocation_targets(
     state: State<'_, AppState>,
 ) -> Result<Vec<AllocationTarget>, AppError> {
-    run_blocking(state.db.clone(), fetch_allocation_targets_inner).await
+    run_read_blocking(state.db.clone(), fetch_allocation_targets_inner).await
 }
 
 #[tauri::command]
@@ -935,7 +1098,7 @@ pub async fn fetch_realized_gains(
     state: State<'_, AppState>,
     year: i32,
 ) -> Result<RealizedGainsReport, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         returns::realized_gains_inner(conn, year)
     })
     .await
@@ -1019,8 +1182,8 @@ pub(super) mod tests {
     fn holding_activity_paginates_newest_first_with_running_balances() {
         let conn = setup();
 
-        let p1 = fetch_holding_transactions(&conn, "sec-aapl", 1, 2, None).unwrap();
-        assert_eq!((p1.total, p1.safe_page, p1.total_pages), (3, 1, 2));
+        let p1 = fetch_holding_transactions_inner(&conn, "sec-aapl", 1, 2, None).unwrap();
+        assert_eq!((p1.total, p1.page, p1.total_pages), (3, 1, 2));
         assert_eq!(p1.transactions.len(), 2);
         // Newest first, with globally correct running balances (10 + 5 - 8).
         assert_eq!(p1.transactions[0].guid, "t3");
@@ -1031,7 +1194,7 @@ pub(super) mod tests {
         assert_eq!(p1.transactions[1].running_shares, 15.0);
         assert_eq!(p1.transactions[1].num, None);
 
-        let p2 = fetch_holding_transactions(&conn, "sec-aapl", 2, 2, None).unwrap();
+        let p2 = fetch_holding_transactions_inner(&conn, "sec-aapl", 2, 2, None).unwrap();
         assert_eq!(p2.transactions.len(), 1);
         assert_eq!(p2.transactions[0].guid, "t1");
         assert_eq!(p2.transactions[0].running_shares, 10.0);
@@ -1042,8 +1205,8 @@ pub(super) mod tests {
         );
 
         // Out-of-range pages clamp to the last valid page.
-        let clamped = fetch_holding_transactions(&conn, "sec-aapl", 99, 2, None).unwrap();
-        assert_eq!(clamped.safe_page, 2);
+        let clamped = fetch_holding_transactions_inner(&conn, "sec-aapl", 99, 2, None).unwrap();
+        assert_eq!(clamped.page, 2);
         assert_eq!(clamped.transactions.len(), 1);
     }
 
@@ -1052,25 +1215,26 @@ pub(super) mod tests {
         let conn = setup();
 
         // Notes match.
-        let page = fetch_holding_transactions(&conn, "sec-aapl", 1, 25, Some("trim")).unwrap();
+        let page =
+            fetch_holding_transactions_inner(&conn, "sec-aapl", 1, 25, Some("trim")).unwrap();
         assert_eq!(page.total, 1);
         assert_eq!(page.transactions[0].guid, "t3");
 
         // Number match.
-        let page = fetch_holding_transactions(&conn, "sec-aapl", 1, 25, Some("B1")).unwrap();
+        let page = fetch_holding_transactions_inner(&conn, "sec-aapl", 1, 25, Some("B1")).unwrap();
         assert_eq!(page.total, 1);
         assert_eq!(page.transactions[0].guid, "t1");
 
         // Description match (LIKE is ASCII case-insensitive).
-        let page = fetch_holding_transactions(&conn, "sec-aapl", 1, 25, Some("buy")).unwrap();
+        let page = fetch_holding_transactions_inner(&conn, "sec-aapl", 1, 25, Some("buy")).unwrap();
         assert_eq!(page.total, 2);
 
         // LIKE metacharacters match literally, not as wildcards.
-        let page = fetch_holding_transactions(&conn, "sec-aapl", 1, 25, Some("%")).unwrap();
+        let page = fetch_holding_transactions_inner(&conn, "sec-aapl", 1, 25, Some("%")).unwrap();
         assert_eq!(page.total, 0);
 
         // No match yields an empty page.
-        let page = fetch_holding_transactions(&conn, "sec-aapl", 1, 25, Some("zzz")).unwrap();
+        let page = fetch_holding_transactions_inner(&conn, "sec-aapl", 1, 25, Some("zzz")).unwrap();
         assert_eq!(page.total, 0);
         assert!(page.transactions.is_empty());
     }
@@ -1078,7 +1242,7 @@ pub(super) mod tests {
     #[test]
     fn holding_without_activity_returns_empty_page() {
         let conn = setup();
-        let page = fetch_holding_transactions(&conn, "c-eur", 1, 25, None).unwrap();
+        let page = fetch_holding_transactions_inner(&conn, "c-eur", 1, 25, None).unwrap();
         assert_eq!(page.total, 0);
         assert!(page.transactions.is_empty());
     }
@@ -1214,5 +1378,30 @@ pub(super) mod tests {
         assert_eq!(xyz.open_cost_basis, 700.0);
         // Only priced holdings count toward the total.
         assert_eq!(data.total_unrealized_gain, 500.0);
+    }
+
+    #[test]
+    fn split_holding_overview_transactions_and_meta_match_detail() {
+        let conn = setup_valued_portfolio();
+        let detail = fetch_holding_detail_inner(&conn, "c-aapl", 1, 50, None).unwrap();
+        let overview = fetch_holding_overview_inner(&conn, "c-aapl").unwrap();
+        let txs = fetch_holding_transactions_inner(&conn, "c-aapl", 1, 50, None).unwrap();
+        let meta = fetch_holding_meta_inner(&conn, "c-aapl").unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&overview.holding).unwrap(),
+            serde_json::to_value(&detail.holding).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&txs.transactions).unwrap(),
+            serde_json::to_value(&detail.transactions).unwrap()
+        );
+        assert_eq!(txs.total, detail.total);
+        assert_eq!(meta.commodity_guid, "c-aapl");
+        assert_eq!(meta.mnemonic, "AAPL");
+        assert_eq!(meta.accounts.len(), 1);
+        assert_eq!(meta.accounts[0].account_guid, "broker");
+        assert_eq!(meta.accounts[0].shares, 10.0);
+        assert!(fetch_holding_meta_inner(&conn, "missing").is_err());
     }
 }

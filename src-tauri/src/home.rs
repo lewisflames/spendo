@@ -1,14 +1,18 @@
-use crate::db::AppError;
 use chrono::Local;
 use rusqlite::Connection;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
-use tauri::State;
+use tauri::{AppHandle, State};
 
-use crate::db::{run_blocking, AppState};
+use crate::db::{run_read_blocking, run_read_blocking_ro, AppError, AppState};
 use crate::fx;
+use crate::launch::PendingOpen;
+use crate::nav::{nav_badges_inner, NavBadges};
+use crate::presence::BookHolder;
 use crate::prices::{get_cached_prices_map, PriceHistory};
+use crate::settings::{get_book_settings_inner, BookSettings};
+use crate::title_bar::{title_bar_info, TitleBarInfo};
 use crate::utils;
 
 #[derive(Debug, Serialize, specta::Type)]
@@ -39,7 +43,7 @@ pub struct HomeDataResult {
 }
 
 /// A book just opened, created, saved as, reloaded or restored (or its base
-/// currency set): it always has a summary.
+/// currency set): it always has a summary, book settings, and holder status.
 #[derive(Debug, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenedBook {
@@ -47,6 +51,26 @@ pub struct OpenedBook {
     /// As in [`HomeDataResult`].
     pub book_generation: u64,
     pub summary: DataSummary,
+    pub settings: BookSettings,
+    pub book_holder: Option<BookHolder>,
+}
+
+/// Complete initial session payload returned by `bootstrap_session` in a single
+/// IPC call (eliminating the startup waterfall across home summary, active book
+/// path, book settings, nav badges, presence holder, title bar, and pending
+/// launch open).
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BootstrapSession {
+    pub has_data: bool,
+    pub book_generation: u64,
+    pub summary: Option<DataSummary>,
+    pub active_book_path: Option<String>,
+    pub book_settings: Option<BookSettings>,
+    pub nav_badges: Option<NavBadges>,
+    pub book_holder: Option<BookHolder>,
+    pub title_bar: TitleBarInfo,
+    pub pending_book_open: Option<String>,
 }
 
 struct SummaryBucket {
@@ -67,29 +91,52 @@ struct TrendRow {
 }
 
 pub fn get_summary(conn: &Connection) -> Result<DataSummary, AppError> {
+    let read_only = conn.is_readonly(rusqlite::MAIN_DB)?;
+    get_summary_with_read_only(conn, read_only)
+}
+
+/// Like [`get_summary`], taking the book's writable/read-only status explicitly
+/// so pooled `SQLITE_OPEN_READ_ONLY` reader connections report the writer's
+/// status rather than always `true`.
+pub(crate) fn get_summary_with_read_only(
+    conn: &Connection,
+    read_only: bool,
+) -> Result<DataSummary, AppError> {
     let currency = fx::get_report_currency_mnemonic(conn)?.unwrap_or_else(|| "Unknown".to_string());
 
     let total_accounts: i64 = conn
         .prepare_cached("SELECT COUNT(*) FROM accounts")?
         .query_row([], |row| row.get(0))?;
 
+    let has_future = utils::has_future_transactions(conn)?;
+
     // Same visibility window as every other page: future-dated transactions
-    // must not inflate totals, the displayed date range or net worth.
-    let (total_transactions, earliest_date, latest_date): (i64, Option<String>, Option<String>) = {
-        let mut stmt = conn.prepare_cached(&format!(
-            "SELECT COUNT(*), substr(MIN(t.post_date), 1, 10), substr(MAX(t.post_date), 1, 10)
-             FROM transactions t
-             WHERE {}",
-            utils::VISIBLE_TX_FILTER
-        ))?;
-        stmt.query_row([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-    };
+    // must not inflate totals, the displayed date range or net worth. When no
+    // future transactions exist, aggregate directly without filtering/joining
+    // `transactions`.
+    let (total_transactions, earliest_date, latest_date): (i64, Option<String>, Option<String>) =
+        if has_future {
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT COUNT(*), substr(MIN(t.post_date), 1, 10), substr(MAX(t.post_date), 1, 10)
+                 FROM transactions t
+                 WHERE {}",
+                utils::VISIBLE_TX_FILTER
+            ))?;
+            stmt.query_row([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        } else {
+            let mut stmt = conn.prepare_cached(
+                "SELECT COUNT(*), substr(MIN(post_date), 1, 10), substr(MAX(post_date), 1, 10)
+                 FROM transactions",
+            )?;
+            stmt.query_row([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        };
 
     // Net worth in report currency: cash per account currency converted at latest FX,
     // investments marked to market with report-currency-normalized prices.
     let cash_rows: Vec<SummaryBucket> = {
-        let mut stmt = conn.prepare_cached(&format!(
-            "SELECT c.guid, c.mnemonic,
+        let query = if has_future {
+            format!(
+                "SELECT c.guid, c.mnemonic,
                         COALESCE(SUM(CASE WHEN a.account_type IN ({cash})
                             THEN {raw} ELSE 0 END), 0) as cash_assets,
                         COALESCE(SUM(CASE WHEN a.account_type IN ({inv})
@@ -103,13 +150,35 @@ pub fn get_summary(conn: &Connection) -> Result<DataSummary, AppError> {
                  WHERE {visible}
                    AND a.account_type IN ({cash}, {inv}, {liab})
                  GROUP BY c.guid, c.mnemonic",
-            cash = utils::cash_like_types_sql(),
-            inv = utils::investment_types_sql(),
-            liab = utils::liability_types_sql(),
-            raw = utils::RAW_AMOUNT,
-            qty = utils::QUANTITY_AMOUNT,
-            visible = utils::VISIBLE_TX_FILTER
-        ))?;
+                cash = utils::cash_like_types_sql(),
+                inv = utils::investment_types_sql(),
+                liab = utils::liability_types_sql(),
+                raw = utils::RAW_AMOUNT,
+                qty = utils::QUANTITY_AMOUNT,
+                visible = utils::VISIBLE_TX_FILTER
+            )
+        } else {
+            format!(
+                "SELECT c.guid, c.mnemonic,
+                        COALESCE(SUM(CASE WHEN a.account_type IN ({cash})
+                            THEN {raw} ELSE 0 END), 0) as cash_assets,
+                        COALESCE(SUM(CASE WHEN a.account_type IN ({inv})
+                            THEN {qty} ELSE 0 END), 0) as shares,
+                        COALESCE(SUM(CASE WHEN a.account_type IN ({liab})
+                            THEN {raw} ELSE 0 END), 0) as liabilities
+                 FROM splits s
+                 JOIN accounts a ON a.guid = s.account_guid
+                 LEFT JOIN commodities c ON c.guid = a.commodity_guid
+                 WHERE a.account_type IN ({cash}, {inv}, {liab})
+                 GROUP BY c.guid, c.mnemonic",
+                cash = utils::cash_like_types_sql(),
+                inv = utils::investment_types_sql(),
+                liab = utils::liability_types_sql(),
+                raw = utils::RAW_AMOUNT,
+                qty = utils::QUANTITY_AMOUNT,
+            )
+        };
+        let mut stmt = conn.prepare_cached(&query)?;
         let rows = stmt.query_map([], |row| {
             Ok(SummaryBucket {
                 guid: row.get(0)?,
@@ -176,7 +245,7 @@ pub fn get_summary(conn: &Connection) -> Result<DataSummary, AppError> {
         earliest_date,
         latest_date,
         net_worth,
-        read_only: conn.is_readonly(rusqlite::MAIN_DB)?,
+        read_only,
         min_writer_version: match crate::migrations::book_access(conn)? {
             crate::migrations::BookAccess::ReadOnly { min_writer } => Some(min_writer),
             _ => None,
@@ -337,19 +406,88 @@ pub(crate) fn fetch_net_worth_trend_inner(
 pub async fn fetch_net_worth_trend(
     state: State<'_, AppState>,
 ) -> Result<Vec<NetWorthPoint>, AppError> {
-    run_blocking(state.db.clone(), fetch_net_worth_trend_inner).await
+    run_read_blocking(state.db.clone(), fetch_net_worth_trend_inner).await
+}
+
+/// DB read half of `bootstrap_session`: summary, book settings, and nav badges
+/// fetched under a single read lock.
+pub(crate) fn bootstrap_db_inner(
+    conn: &Connection,
+    read_only: bool,
+) -> Result<(DataSummary, BookSettings, NavBadges), AppError> {
+    let summary = get_summary_with_read_only(conn, read_only)?;
+    let book_settings = get_book_settings_inner(conn)?;
+    let nav_badges = nav_badges_inner(conn)?;
+    Ok((summary, book_settings, nav_badges))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bootstrap_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pending: State<'_, PendingOpen>,
+) -> Result<BootstrapSession, AppError> {
+    // Wait for background startup book open/migration so the frontend never
+    // observes a false book-less state while the remembered book is opening.
+    state.startup.wait().await;
+
+    let title_bar = title_bar_info(&app).await?;
+    let pending_book_open = pending
+        .take()
+        .map(|path| path.to_string_lossy().into_owned());
+    let active_book_path = crate::db::lock(&state.db_path)
+        .as_ref()
+        .map(|p| p.to_string_lossy().to_string());
+    let book_holder = state.presence.holder();
+
+    if active_book_path.is_none() {
+        return Ok(BootstrapSession {
+            has_data: false,
+            book_generation: state.book_generation.load(Ordering::SeqCst),
+            summary: None,
+            active_book_path: None,
+            book_settings: None,
+            nav_badges: None,
+            book_holder: None,
+            title_bar,
+            pending_book_open,
+        });
+    }
+
+    let generation = state.book_generation.clone();
+    let (book_generation, summary, book_settings, nav_badges) =
+        run_read_blocking_ro(state.db.clone(), move |conn, read_only| {
+            let book_generation = generation.load(Ordering::SeqCst);
+            let (summary, book_settings, nav_badges) = bootstrap_db_inner(conn, read_only)?;
+            Ok((book_generation, summary, book_settings, nav_badges))
+        })
+        .await?;
+
+    Ok(BootstrapSession {
+        has_data: summary.total_accounts > 0,
+        book_generation,
+        summary: Some(summary),
+        active_book_path,
+        book_settings: Some(book_settings),
+        nav_badges: Some(nav_badges),
+        book_holder,
+        title_bar,
+        pending_book_open,
+    })
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn fetch_home_data(state: State<'_, AppState>) -> Result<HomeDataResult, AppError> {
+    state.startup.wait().await;
     // A book being open is not the same as a book having data: a cleared or
     // freshly seeded book still needs its shell so pages can show their empty
     // states and the import paths stay reachable. `has_data` keeps tracking
     // whether accounts exist; only `summary` is tied to the book being open.
     let book_open = crate::db::lock(&state.db_path).is_some();
     let generation = state.book_generation.clone();
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking_ro(state.db.clone(), move |conn, read_only| {
         let book_generation = generation.load(Ordering::SeqCst);
         if !book_open {
             return Ok(HomeDataResult {
@@ -359,7 +497,7 @@ pub async fn fetch_home_data(state: State<'_, AppState>) -> Result<HomeDataResul
             });
         }
 
-        let summary = get_summary(conn)?;
+        let summary = get_summary_with_read_only(conn, read_only)?;
         Ok(HomeDataResult {
             has_data: summary.total_accounts > 0,
             book_generation,

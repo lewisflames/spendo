@@ -455,7 +455,7 @@ pub async fn review_sync_conflict(
     })
     .await?;
     let generation = state.book_generation.clone();
-    let mine = db::run_blocking(state.db.clone(), move |conn| {
+    let mine = db::run_read_blocking(state.db.clone(), move |conn| {
         db::ensure_same_book(&generation, expected_gen)?;
         read_snapshot(conn)
     })

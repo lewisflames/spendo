@@ -7,7 +7,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use tauri::State;
 
-use crate::db::{run_blocking, run_io, AppError, AppState};
+use crate::db::{run_io, run_read_blocking, AppError, AppState};
 use crate::fx;
 use crate::portfolio::{realized_gains_inner, RealizedGainRow};
 use crate::settings::{CsvDelimiter, ExportDateFormat};
@@ -755,7 +755,7 @@ where
     let delimiter = validate_delimiter(raw_delimiter)?;
     let path = validate_export_path(raw_path)?;
     ensure_not_active_book_async(state, &path).await?;
-    let data = run_blocking(state.db.clone(), fetch).await?;
+    let data = run_read_blocking(state.db.clone(), fetch).await?;
     let active = crate::db::lock(&state.db_path).clone();
     run_io(move || {
         check_not_active_book(active.as_deref(), &path)?;

@@ -5,7 +5,10 @@ mod query;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use crate::db::{run_blocking, AppError, AppState};
+use crate::db::{
+    ensure_same_book, run_blocking, run_io, run_read_blocking, run_read_blocking_ro, AppError,
+    AppState,
+};
 use crate::payees::PayeeRef;
 use crate::tags::TagRef;
 use crate::undo::{self, UndoEntry};
@@ -15,7 +18,7 @@ use crate::utils::{SortDir, TxSortKey};
 pub use bulk::{BulkEditInput, BulkEditResult};
 pub(crate) use mutate::{
     account_info_lookup, insert_split_rows, split_units, validate_tx_body_with, validate_tx_input,
-    validate_tx_input_with, SplitAccountInfo,
+    validate_tx_input_with, validate_tx_input_with_today, SplitAccountInfo,
 };
 pub(crate) use query::{
     fetch_payee_template_inner, fetch_transaction_heatmap_inner, fetch_transaction_inner,
@@ -89,6 +92,7 @@ pub struct SplitDetail {
     pub guid: String,
     pub account_guid: String,
     pub account_name: String,
+    pub account_type: String,
     pub amount: Units,
     /// `None` when the quantity equals the amount (a split in its account's
     /// currency), so only share counts and foreign-currency amounts cross IPC.
@@ -216,7 +220,7 @@ pub async fn fetch_transactions(
     sort_by: Option<TxSortKey>,
     sort_dir: Option<SortDir>,
 ) -> Result<TransactionsResult, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         fetch_transactions_inner(conn, page, page_size, filters, sort_by, sort_dir)
     })
     .await
@@ -228,7 +232,7 @@ pub async fn fetch_transaction_heatmap(
     state: State<'_, AppState>,
     filters: Option<Filters>,
 ) -> Result<Vec<HeatmapPoint>, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         fetch_transaction_heatmap_inner(conn, filters)
     })
     .await
@@ -242,7 +246,7 @@ pub async fn fetch_transaction(
     state: State<'_, AppState>,
     guid: String,
 ) -> Result<Option<TransactionDetailResult>, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         fetch_transaction_inner(conn, &guid)
     })
     .await
@@ -255,7 +259,7 @@ pub async fn fetch_payee_template(
     state: State<'_, AppState>,
     payee_guid: String,
 ) -> Result<Option<PayeeTemplate>, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         fetch_payee_template_inner(conn, &payee_guid)
     })
     .await
@@ -330,12 +334,73 @@ pub async fn bulk_edit_transactions(
     state: State<'_, AppState>,
     input: BulkEditInput,
 ) -> Result<BulkEditResult, AppError> {
+    let generation = state.book_generation.clone();
+    let (input, noop, book_path, expected_gen) =
+        run_read_blocking_ro(state.db.clone(), move |conn, read_only| {
+            let gen = generation.load(std::sync::atomic::Ordering::SeqCst);
+            let noop = bulk::precheck_bulk_edit(conn, &input)?;
+            let book_path = if read_only {
+                None
+            } else {
+                crate::backups::book_path_for_conn(conn)
+            };
+            Ok((input, noop, book_path, gen))
+        })
+        .await?;
+    if let Some(result) = noop {
+        return Ok(result);
+    }
+
+    let prepared_safety = match book_path {
+        Some(path) => {
+            let app_data_dir = state.app_data_dir.clone();
+            Some(
+                run_io(move || {
+                    crate::backups::prepare_safety_snapshot(
+                        &app_data_dir,
+                        &path,
+                        crate::backups::BackupReason::BeforeBulkEdit,
+                    )
+                })
+                .await?,
+            )
+        }
+        None => None,
+    };
+
     let app_data_dir = state.app_data_dir.clone();
     let stack = state.undo.clone();
-    run_blocking(state.db.clone(), move |conn| {
-        bulk::bulk_edit_with_backup(conn, &app_data_dir, &stack, input)
+    let generation = state.book_generation.clone();
+    let (result, safety_to_publish) = run_blocking(state.db.clone(), move |conn| {
+        ensure_same_book(&generation, expected_gen)?;
+        let (result, wrote_prepared) = bulk::bulk_edit_with_prepared_safety(
+            conn,
+            &app_data_dir,
+            &stack,
+            input,
+            prepared_safety.as_ref(),
+        )?;
+        Ok((
+            result,
+            if wrote_prepared {
+                prepared_safety
+            } else {
+                None
+            },
+        ))
     })
-    .await
+    .await?;
+
+    if let Some(safety) = safety_to_publish {
+        let _ = run_io(move || {
+            if let Err(e) = crate::backups::publish_safety_snapshot(safety, None) {
+                log::warn!("couldn't publish before-bulk-edit safety backup: {e}");
+            }
+            Ok(())
+        })
+        .await;
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

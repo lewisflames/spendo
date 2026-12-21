@@ -26,7 +26,7 @@ pub use refresh::PricesResult;
 pub async fn fetch_symbol_overrides(
     state: State<'_, AppState>,
 ) -> Result<Vec<SymbolOverride>, AppError> {
-    db::run_blocking(state.db.clone(), fetch_symbol_overrides_inner).await
+    db::run_read_blocking(state.db.clone(), fetch_symbol_overrides_inner).await
 }
 
 #[tauri::command]
@@ -59,7 +59,7 @@ pub async fn delete_symbol_override(
 #[specta::specta]
 pub async fn refresh_prices(state: State<'_, AppState>) -> Result<PricesResult, AppError> {
     let generation = state.book_generation.load(Ordering::SeqCst);
-    let pre = db::run_blocking(state.db.clone(), refresh::read_price_data).await?;
+    let pre = db::run_read_blocking(state.db.clone(), refresh::read_price_data).await?;
 
     let (result, write_data) = refresh::fetch_prices_remote(pre).await?;
 

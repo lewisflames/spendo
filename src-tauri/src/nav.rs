@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use tauri::State;
 
-use crate::db::{run_blocking, AppState};
+use crate::db::{run_read_blocking, AppState};
 use crate::utils;
 
 /// Counts rendered as badges on the app sidebar.
@@ -28,19 +28,32 @@ pub(crate) fn nav_badges_inner(conn: &Connection) -> Result<NavBadges, AppError>
         .prepare_cached(&due_sql)?
         .query_row([], |row| row.get(0))?;
 
-    let uncleared_sql = format!(
-        "SELECT COUNT(DISTINCT s.tx_guid)
-         FROM splits s
-         JOIN transactions t ON t.guid = s.tx_guid
-         JOIN accounts a ON a.guid = s.account_guid
-         WHERE COALESCE(s.reconcile_state, 'n') = 'n'
-           AND a.placeholder = 0
-           AND a.account_type IN ({}, {})
-           AND {}",
-        utils::cash_like_types_sql(),
-        utils::liability_types_sql(),
-        utils::VISIBLE_TX_FILTER
-    );
+    let uncleared_sql = if utils::has_future_transactions(conn)? {
+        format!(
+            "SELECT COUNT(DISTINCT s.tx_guid)
+             FROM splits s
+             JOIN transactions t ON t.guid = s.tx_guid
+             JOIN accounts a ON a.guid = s.account_guid
+             WHERE COALESCE(s.reconcile_state, 'n') = 'n'
+               AND a.placeholder = 0
+               AND a.account_type IN ({}, {})
+               AND {}",
+            utils::cash_like_types_sql(),
+            utils::liability_types_sql(),
+            utils::VISIBLE_TX_FILTER
+        )
+    } else {
+        format!(
+            "SELECT COUNT(DISTINCT s.tx_guid)
+             FROM splits s
+             JOIN accounts a ON a.guid = s.account_guid
+             WHERE COALESCE(s.reconcile_state, 'n') = 'n'
+               AND a.placeholder = 0
+               AND a.account_type IN ({}, {})",
+            utils::cash_like_types_sql(),
+            utils::liability_types_sql(),
+        )
+    };
     let uncleared_transactions: i64 = conn
         .prepare_cached(&uncleared_sql)?
         .query_row([], |row| row.get(0))?;
@@ -54,7 +67,7 @@ pub(crate) fn nav_badges_inner(conn: &Connection) -> Result<NavBadges, AppError>
 #[tauri::command]
 #[specta::specta]
 pub async fn fetch_nav_badges(state: State<'_, AppState>) -> Result<NavBadges, AppError> {
-    run_blocking(state.db.clone(), nav_badges_inner).await
+    run_read_blocking(state.db.clone(), nav_badges_inner).await
 }
 
 #[cfg(test)]

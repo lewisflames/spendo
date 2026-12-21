@@ -156,7 +156,13 @@ test('reloads the book on focus after another device replaced it', async ({ page
     ...OVERVIEW,
     fetch_net_worth_trend: [],
     get_book_settings: bookSettings(),
-    reload_changed_book: { hasData: true, bookGeneration: 0, summary }
+    reload_changed_book: {
+      hasData: true,
+      bookGeneration: 0,
+      summary,
+      settings: bookSettings(),
+      bookHolder: null
+    }
   });
   await page.goto('/');
   await expect(page.getByText('Your net worth story starts')).toBeVisible();

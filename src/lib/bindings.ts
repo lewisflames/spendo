@@ -7,6 +7,7 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
+	bootstrapSession: (options?: InvokeOptions) => __TAURI_INVOKE<BootstrapSession>("bootstrap_session", undefined, options),
 	fetchHomeData: (options?: InvokeOptions) => __TAURI_INVOKE<HomeDataResult>("fetch_home_data", undefined, options),
 	fetchNetWorthTrend: (options?: InvokeOptions) => __TAURI_INVOKE<NetWorthPoint[]>("fetch_net_worth_trend", undefined, options),
 	/**
@@ -167,6 +168,8 @@ export const commands = {
 	exportAccountsCsv: (input: AccountsExportInput, options?: InvokeOptions) => __TAURI_INVOKE<null>("export_accounts_csv", { input }, options),
 	refreshPrices: (options?: InvokeOptions) => __TAURI_INVOKE<PricesResult>("refresh_prices", undefined, options),
 	fetchAccountDetail: (guid: string, page: number, pageSize: number, dateFrom: string | null, dateTo: string | null, search: string | null, sortBy: TxSortKey | null, sortDir: SortDir | null, options?: InvokeOptions) => __TAURI_INVOKE<AccountDetailResult>("fetch_account_detail", { guid, page, pageSize, dateFrom, dateTo, search, sortBy, sortDir }, options),
+	fetchAccountOverview: (guid: string, options?: InvokeOptions) => __TAURI_INVOKE<AccountOverviewResult>("fetch_account_overview", { guid }, options),
+	fetchAccountTransactions: (guid: string, page: number, pageSize: number, dateFrom: string | null, dateTo: string | null, search: string | null, sortBy: TxSortKey | null, sortDir: SortDir | null, options?: InvokeOptions) => __TAURI_INVOKE<AccountTransactionsResult>("fetch_account_transactions", { guid, page, pageSize, dateFrom, dateTo, search, sortBy, sortDir }, options),
 	fetchAccountBalanceTrend: (guid: string, options?: InvokeOptions) => __TAURI_INVOKE<AccountBalancePoint[]>("fetch_account_balance_trend", { guid }, options),
 	fetchPnlReport: (dateFrom: string, dateTo: string, prevDateFrom: string | null, prevDateTo: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ProfitLossReport>("fetch_pnl_report", { dateFrom, dateTo, prevDateFrom, prevDateTo }, options),
 	fetchPnlTrend: (dateFrom: string, dateTo: string, options?: InvokeOptions) => __TAURI_INVOKE<PnlTrendPoint[]>("fetch_pnl_trend", { dateFrom, dateTo }, options),
@@ -211,6 +214,9 @@ export const commands = {
 	fetchTransitCheck: (options?: InvokeOptions) => __TAURI_INVOKE<TransitCheck>("fetch_transit_check", undefined, options),
 	fetchPortfolioData: (options?: InvokeOptions) => __TAURI_INVOKE<PortfolioData>("fetch_portfolio_data", undefined, options),
 	fetchHoldingDetail: (commodityGuid: string, page: number, pageSize: number, search: string | null, options?: InvokeOptions) => __TAURI_INVOKE<HoldingDetail>("fetch_holding_detail", { commodityGuid, page, pageSize, search }, options),
+	fetchHoldingOverview: (commodityGuid: string, options?: InvokeOptions) => __TAURI_INVOKE<HoldingOverview>("fetch_holding_overview", { commodityGuid }, options),
+	fetchHoldingTransactions: (commodityGuid: string, page: number, pageSize: number, search: string | null, options?: InvokeOptions) => __TAURI_INVOKE<HoldingTransactionsResult>("fetch_holding_transactions", { commodityGuid, page, pageSize, search }, options),
+	fetchHoldingMeta: (commodityGuid: string, options?: InvokeOptions) => __TAURI_INVOKE<HoldingMeta>("fetch_holding_meta", { commodityGuid }, options),
 	fetchAllocationTargets: (options?: InvokeOptions) => __TAURI_INVOKE<AllocationTarget[]>("fetch_allocation_targets", undefined, options),
 	saveAllocationTargets: (targets: AllocationTargetInput[], options?: InvokeOptions) => __TAURI_INVOKE<AllocationTarget[]>("save_allocation_targets", { targets }, options),
 	setDividendLinks: (input: DividendLinksInput, options?: InvokeOptions) => __TAURI_INVOKE<DividendAccount[]>("set_dividend_links", { input }, options),
@@ -334,6 +340,21 @@ export type AccountNode = {
 	children: AccountNode[],
 };
 
+export type AccountOverviewResult = {
+	account: AccountDetailInfo,
+	summary: AccountSummary,
+	/**
+	 *  The account node with its full subtree (tree-consistent balances), for
+	 *  the balance-composition chart; `None` when the account is missing.
+	 */
+	subtree: AccountNode | null,
+	/**
+	 *  The account's parent, for the pie's parent-ratio label; `None` for
+	 *  top-level accounts (the ROOT node is excluded from the tree).
+	 */
+	parent: ParentAccountInfo | null,
+};
+
 export type AccountSummary = {
 	/**
 	 *  Every visible transaction touching the subtree, whatever the ledger's
@@ -362,6 +383,14 @@ export type AccountSummary = {
 	 *  reconcilable.
 	 */
 	lastReconciledDate: string | null,
+};
+
+export type AccountTransactionsResult = {
+	transactions: DetailTransaction[],
+	total: number,
+	page: number,
+	pageSize: number,
+	totalPages: number,
 };
 
 export type AccountsExportInput = {
@@ -528,6 +557,24 @@ export type BookSettings = {
 	 *  opens it read-only (`presence`): `on` or `off`.
 	 */
 	devicePresence: DevicePresence,
+};
+
+/**
+ *  Complete initial session payload returned by `bootstrap_session` in a single
+ *  IPC call (eliminating the startup waterfall across home summary, active book
+ *  path, book settings, nav badges, presence holder, title bar, and pending
+ *  launch open).
+ */
+export type BootstrapSession = {
+	hasData: boolean,
+	bookGeneration: number,
+	summary: DataSummary | null,
+	activeBookPath: string | null,
+	bookSettings: BookSettings | null,
+	navBadges: NavBadges | null,
+	bookHolder: BookHolder | null,
+	titleBar: TitleBarInfo,
+	pendingBookOpen: string | null,
 };
 
 /**
@@ -1010,6 +1057,43 @@ export type HoldingDividend = {
 	amount: number,
 };
 
+/**
+ *  Lightweight holding metadata for `/transactions/new?dividend=...`: skips
+ *  prices, FX, lots, XIRR, and trend computation.
+ */
+export type HoldingMeta = {
+	commodityGuid: string,
+	mnemonic: string,
+	fullName: string | null,
+	namespace: string,
+	/**  Investment accounts holding this commodity, largest share balance first. */
+	accounts: HoldingMetaAccount[],
+	/**  Income accounts linked to this holding in `dividend_links`. */
+	dividendAccounts: DividendAccount[],
+};
+
+export type HoldingMetaAccount = {
+	accountGuid: string,
+	accountName: string,
+	accountDescription: string | null,
+	accountCode: string | null,
+	shares: number,
+};
+
+export type HoldingOverview = {
+	holding: PortfolioHolding,
+	/**  Newest first, in the report currency. */
+	dividendHistory: HoldingDividend[],
+	/**  Income accounts linked to this holding in `dividend_links`. */
+	dividendAccounts: DividendAccount[],
+	/**  Lots still held, oldest first. */
+	openLots: OpenLot[],
+	priceHistory: PriceHistoryEntry[],
+	/**  Priced by hand only: a refresh skips it (`manual_price_commodities`). */
+	manualPricesOnly: boolean,
+	valueTrend: PortfolioValuePoint[],
+};
+
 export type HoldingTransaction = {
 	guid: string,
 	postDate: string,
@@ -1026,6 +1110,14 @@ export type HoldingTransaction = {
 	 *  so paged newest-first rows still carry a globally correct balance.
 	 */
 	runningShares: number,
+};
+
+export type HoldingTransactionsResult = {
+	transactions: HoldingTransaction[],
+	total: number,
+	page: number,
+	pageSize: number,
+	totalPages: number,
 };
 
 export type HomeDataResult = {
@@ -1193,13 +1285,15 @@ export type OpenLot = {
 
 /**
  *  A book just opened, created, saved as, reloaded or restored (or its base
- *  currency set): it always has a summary.
+ *  currency set): it always has a summary, book settings, and holder status.
  */
 export type OpenedBook = {
 	hasData: boolean,
 	/**  As in [`HomeDataResult`]. */
 	bookGeneration: number,
 	summary: DataSummary,
+	settings: BookSettings,
+	bookHolder: BookHolder | null,
 };
 
 /**
@@ -1681,6 +1775,7 @@ export type SplitDetail = {
 	guid: string,
 	accountGuid: string,
 	accountName: string,
+	accountType: string,
 	amount: number & { readonly __brand: "Units" },
 	/**
 	 *  `None` when the quantity equals the amount (a split in its account's

@@ -10,6 +10,7 @@ const stored = (guid: string, accountGuid: string, amount: Units, state: string)
   guid,
   accountGuid,
   accountName: accountGuid,
+  accountType: accountGuid === 'bank' ? 'BANK' : 'EXPENSE',
   amount,
   // The backend sends no quantity when it equals the amount.
   quantity: null,

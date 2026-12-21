@@ -110,18 +110,23 @@ pub fn run() {
                 .app_data_dir()
                 .expect("Failed to get app data dir");
             std::fs::create_dir_all(&app_data_dir).ok();
-            // Previews left by an earlier session go now (a recent one may
-            // still be opening in its viewer, see `PREVIEW_GRACE`).
+            // Sweep previews left by an earlier session off the main thread so
+            // window creation never waits on cache directory walks.
             let preview_dir = app
                 .path()
                 .app_cache_dir()
                 .expect("Failed to get app cache dir")
                 .join(attachments::PREVIEW_DIR_NAME);
-            attachments::clear_preview_dir(&preview_dir);
+            {
+                let bg_preview_dir = preview_dir.clone();
+                std::thread::spawn(move || attachments::clear_preview_dir(&bg_preview_dir));
+            }
 
-            // Document model: reopen the last active book, else start book-less
-            // on an in-memory placeholder (welcome screen) — startup never
-            // crashes on a missing or corrupt file.
+            // Document model: start on the lightweight placeholder so the main
+            // window paints immediately, while a background thread opens and
+            // migrates any remembered book. `StartupGate` holds session/book
+            // IPC commands until that open settles so the frontend never sees a
+            // false book-less state.
             let presence = Arc::new(presence::Presence::new(presence::Device::load(
                 &app_data_dir,
             )));
@@ -133,57 +138,92 @@ pub fn run() {
                 Some(_) => None,
                 None => books::read_last_book(&app_data_dir).filter(|p| p.is_file()),
             };
-            let (conn, active_path) = match remembered {
-                Some(path) => match books::open_book_inner(
-                    &path,
-                    &app_data_dir,
-                    &presence,
-                    presence::Claim::Open,
-                ) {
-                    Ok((c, access)) => {
-                        book_file::watch(&c);
-                        books::write_last_book(&app_data_dir, &path).ok();
-                        presence.adopt(Some(&path), access);
-                        (c, Some(path))
-                    }
-                    Err(e) => {
-                        log::warn!("remembered book unreadable, starting book-less: {e}");
-                        books::clear_last_book(&app_data_dir);
-                        let c = db::open_placeholder()
-                            .expect("Failed to initialize placeholder database");
-                        (c, None)
-                    }
-                },
-                None => {
-                    log::info!("no book to reopen, starting book-less");
-                    let c =
-                        db::open_placeholder().expect("Failed to initialize placeholder database");
-                    (c, None)
-                }
-            };
 
+            let placeholder =
+                db::open_placeholder().expect("Failed to initialize placeholder database");
             let book_generation = Arc::new(AtomicU64::new(0));
             let db = Arc::new(db::Database::new(
-                conn,
+                placeholder,
                 book_generation.clone(),
                 db::emit_book_mutated(app.handle().clone()),
             ));
-            backups::start_daily_thread(db.clone(), app_data_dir.clone());
+            let db_path = Arc::new(Mutex::new(None));
+            let (startup_tx, startup) = if remembered.is_some() {
+                let (tx, gate) = db::StartupGate::pending();
+                (Some(tx), gate)
+            } else {
+                (None, db::StartupGate::ready())
+            };
+
             presence::start_heartbeat_thread(presence.clone());
             app.manage(AppState {
-                db,
+                db: db.clone(),
                 undo: Arc::new(undo::UndoStack::new(book_generation.clone())),
                 book_generation,
-                db_path: Mutex::new(active_path),
-                app_data_dir,
-                presence,
+                db_path: db_path.clone(),
+                app_data_dir: app_data_dir.clone(),
+                presence: presence.clone(),
                 preview_dir,
+                startup,
             });
             if cfg!(target_os = "linux") {
                 create_main_window(app)?;
             }
             if let Some(path) = launch_book {
                 launch::request_open(app.handle(), path);
+            }
+
+            if let Some(path) = remembered {
+                std::thread::spawn(move || {
+                    struct ReadyGuard(Option<tokio::sync::watch::Sender<bool>>);
+                    impl Drop for ReadyGuard {
+                        fn drop(&mut self) {
+                            if let Some(tx) = self.0.take() {
+                                let _ = tx.send(true);
+                            }
+                        }
+                    }
+                    let _ready = ReadyGuard(startup_tx);
+                    match books::open_book_checked(
+                        &path,
+                        &app_data_dir,
+                        &presence,
+                        presence::Claim::Open,
+                    ) {
+                        Ok((conn, access, identity)) => {
+                            let swapped = db::with_swap_conn(
+                                &db,
+                                "startup::open_remembered_book",
+                                |live| {
+                                    book_file::stage_verified_watch(&conn, identity.as_ref())?;
+                                    *live = conn;
+                                    Ok(())
+                                },
+                            );
+                            match swapped {
+                                Ok(()) => {
+                                    *db::lock(&db_path) = Some(path.clone());
+                                    books::write_last_book(&app_data_dir, &path).ok();
+                                    presence.adopt(Some(&path), access);
+                                }
+                                Err(e) => {
+                                    log::warn!(
+                                        "remembered book changed while opening, starting book-less: {e}"
+                                    );
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            log::warn!("remembered book unreadable, starting book-less: {e}");
+                            books::clear_last_book(&app_data_dir);
+                        }
+                    }
+                    drop(_ready);
+                    backups::start_daily_thread(db, app_data_dir);
+                });
+            } else {
+                log::info!("no book to reopen, starting book-less");
+                backups::start_daily_thread(db, app_data_dir);
             }
             Ok(())
         })
@@ -256,6 +296,7 @@ fn window_state_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
+            home::bootstrap_session,
             home::fetch_home_data,
             home::fetch_net_worth_trend,
             books::fetch_active_book,
@@ -335,6 +376,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             export::export_accounts_csv,
             prices::refresh_prices,
             account_detail::fetch_account_detail,
+            account_detail::fetch_account_overview,
+            account_detail::fetch_account_transactions,
             account_detail::fetch_account_balance_trend,
             reports::fetch_pnl_report,
             reports::fetch_pnl_trend,
@@ -363,6 +406,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             transit::fetch_transit_check,
             portfolio::fetch_portfolio_data,
             portfolio::fetch_holding_detail,
+            portfolio::fetch_holding_overview,
+            portfolio::fetch_holding_transactions,
+            portfolio::fetch_holding_meta,
             portfolio::fetch_allocation_targets,
             portfolio::save_allocation_targets,
             dividends::set_dividend_links,

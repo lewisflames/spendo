@@ -130,6 +130,19 @@ pub enum Access {
     Elsewhere(Marker),
 }
 
+impl Access {
+    /// The other device holding the book when [`Access::Elsewhere`].
+    pub fn holder(&self) -> Option<BookHolder> {
+        match self {
+            Access::Elsewhere(marker) => Some(BookHolder {
+                device_name: marker.device_name.clone(),
+                since: marker.since.to_rfc3339(),
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// How an open treats other devices' markers.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Claim {
@@ -253,13 +266,9 @@ impl Presence {
     /// because of one. Touches only the in-memory `state` mutex (never `io`
     /// or disk), so it is safe to call from an async command.
     pub fn holder(&self) -> Option<BookHolder> {
-        match &*db::lock(&self.state) {
-            Some((_, Access::Elsewhere(marker))) => Some(BookHolder {
-                device_name: marker.device_name.clone(),
-                since: marker.since.to_rfc3339(),
-            }),
-            _ => None,
-        }
+        db::lock(&self.state)
+            .as_ref()
+            .and_then(|(_, access)| access.holder())
     }
 
     /// Focus check: refresh our heartbeat (throttled to

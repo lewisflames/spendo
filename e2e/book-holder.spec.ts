@@ -26,7 +26,13 @@ test('a book open on another device is read-only until taken over', async ({ pag
     ...BOOK,
     fetch_home_data: { hasData: true, bookGeneration: 0, summary: summary(true) },
     fetch_book_holder: { deviceName: 'Laptop', since: '2026-11-29T09:42:00Z' },
-    take_over_book: { hasData: true, bookGeneration: 0, summary: summary(false) },
+    take_over_book: {
+      hasData: true,
+      bookGeneration: 0,
+      summary: summary(false),
+      settings: bookSettings(),
+      bookHolder: null
+    },
     get_book_settings: bookSettings()
   });
   await page.goto('/');

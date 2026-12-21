@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use tauri::State;
 
-use crate::db::{run_blocking, AppError, AppState};
+use crate::db::{run_read_blocking, AppError, AppState};
 use crate::fx;
 use crate::reports::{self, ConvertedBucket};
 use crate::tree;
@@ -353,7 +353,7 @@ pub async fn fetch_spending_report(
     state: State<'_, AppState>,
     input: SpendingInput,
 ) -> Result<SpendingReport, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         fetch_spending_report_inner(conn, &input)
     })
     .await

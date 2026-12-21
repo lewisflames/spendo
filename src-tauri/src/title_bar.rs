@@ -107,16 +107,22 @@ fn info(app: &AppHandle, style: TitleBarStyle) -> TitleBarInfo {
     }
 }
 
+/// The saved title bar and the one this window has (shared by
+/// `fetch_title_bar` and `home::bootstrap_session`).
+pub(crate) async fn title_bar_info(app: &AppHandle) -> Result<TitleBarInfo, AppError> {
+    if !cfg!(target_os = "linux") {
+        return Ok(info(app, TitleBarStyle::Custom));
+    }
+    let dir = config_dir(app)?;
+    let style = run_io(move || Ok(load(&dir))).await?;
+    Ok(info(app, style))
+}
+
 /// The saved title bar and the one this window has.
 #[tauri::command]
 #[specta::specta]
 pub async fn fetch_title_bar(app: AppHandle) -> Result<TitleBarInfo, AppError> {
-    if !cfg!(target_os = "linux") {
-        return Ok(info(&app, TitleBarStyle::Custom));
-    }
-    let dir = config_dir(&app)?;
-    let style = run_io(move || Ok(load(&dir))).await?;
-    Ok(info(&app, style))
+    title_bar_info(&app).await
 }
 
 /// Save the title bar for the next launch (Linux only).

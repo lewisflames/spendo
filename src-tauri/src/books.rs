@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use tauri::State;
 
 use crate::db::{self, AppState};
-use crate::home::{get_summary, HomeDataResult, OpenedBook};
+use crate::home::{get_summary, get_summary_with_read_only, HomeDataResult, OpenedBook};
 use crate::migrations::{self, BookAccess};
 use crate::presence::{Access, BookHolder, Claim, Presence};
 
@@ -69,6 +69,7 @@ fn validate_spendo_db_inner(path: &Path) -> Result<(), AppError> {
 
 /// Validate + [`connect_book_with_probe`]. File I/O happens here, before the
 /// shared lock is touched.
+#[cfg(test)]
 pub(crate) fn open_book_inner(
     path: &Path,
     app_data_dir: &Path,
@@ -78,7 +79,7 @@ pub(crate) fn open_book_inner(
     open_book_checked(path, app_data_dir, presence, claim).map(|(conn, access, _)| (conn, access))
 }
 
-fn open_book_checked(
+pub(crate) fn open_book_checked(
     path: &Path,
     app_data_dir: &Path,
     presence: &Presence,
@@ -316,17 +317,21 @@ fn swap_in_book_checked(
     opened_identity: Option<&FileIdentity>,
     expected_generation: Option<u64>,
     generation: &std::sync::atomic::AtomicU64,
+    book_holder: Option<BookHolder>,
 ) -> Result<OpenedBook, AppError> {
     if let Some(expected) = expected_generation {
         db::ensure_same_book(generation, expected)?;
     }
     let summary = get_summary(&new_conn)?;
+    let settings = crate::settings::get_book_settings_inner(&new_conn)?;
     book_file::stage_verified_watch(&new_conn, opened_identity)?;
     *conn = new_conn;
     Ok(OpenedBook {
         has_data: true,
         book_generation: generation.fetch_add(1, Ordering::SeqCst) + 1,
         summary,
+        settings,
+        book_holder,
     })
 }
 
@@ -336,7 +341,7 @@ fn swap_in_book(
     new_conn: rusqlite::Connection,
     generation: &std::sync::atomic::AtomicU64,
 ) -> Result<OpenedBook, AppError> {
-    swap_in_book_checked(conn, new_conn, None, None, generation)
+    swap_in_book_checked(conn, new_conn, None, None, generation, None)
 }
 
 /// Path of the sidecar remembering the last active book across restarts.
@@ -407,6 +412,7 @@ async fn activate_book(
     expected_generation: Option<u64>,
 ) -> Result<OpenedBook, AppError> {
     let generation = state.book_generation.clone();
+    let book_holder = access.holder();
     let opened = db::run_swap_blocking(state.db.clone(), move |conn| {
         if let Some(expected) = expected_generation {
             db::ensure_same_book(&generation, expected)?;
@@ -418,6 +424,7 @@ async fn activate_book(
             opened_identity.as_ref(),
             expected_generation,
             &generation,
+            book_holder,
         )
     })
     .await?;
@@ -455,6 +462,7 @@ async fn adopt_presence(
 #[tauri::command]
 #[specta::specta]
 pub async fn close_book(state: State<'_, AppState>) -> Result<HomeDataResult, AppError> {
+    state.startup.wait().await;
     let _transition = lock_transition().await;
     let generation = state.book_generation.clone();
     let book_generation = db::run_swap_blocking(state.db.clone(), move |conn| {
@@ -482,6 +490,7 @@ pub async fn close_book(state: State<'_, AppState>) -> Result<HomeDataResult, Ap
 #[tauri::command]
 #[specta::specta]
 pub async fn fetch_active_book(state: State<'_, AppState>) -> Result<ActiveBook, AppError> {
+    state.startup.wait().await;
     let guard = db::lock(&state.db_path);
     Ok(ActiveBook {
         path: guard.as_ref().map(|p| p.to_string_lossy().to_string()),
@@ -503,6 +512,7 @@ fn book_files_exist_inner(paths: &[String]) -> Vec<bool> {
 #[tauri::command]
 #[specta::specta]
 pub async fn open_book(state: State<'_, AppState>, path: String) -> Result<OpenedBook, AppError> {
+    state.startup.wait().await;
     let _transition = lock_transition().await;
     let new_path = PathBuf::from(&path);
     // Validate + connect on a blocking thread before touching shared state.
@@ -530,6 +540,7 @@ pub async fn open_book(state: State<'_, AppState>, path: String) -> Result<Opene
 pub async fn reload_changed_book(
     state: State<'_, AppState>,
 ) -> Result<Option<OpenedBook>, AppError> {
+    state.startup.wait().await;
     let _transition = lock_transition().await;
     let expected_gen = state.book_generation.load(Ordering::SeqCst);
     let Some(path) = db::lock(&state.db_path).clone() else {
@@ -557,6 +568,7 @@ pub async fn reload_changed_book(
 #[tauri::command]
 #[specta::specta]
 pub async fn take_over_book(state: State<'_, AppState>) -> Result<OpenedBook, AppError> {
+    state.startup.wait().await;
     let _transition = lock_transition().await;
     let expected_gen = state.book_generation.load(Ordering::SeqCst);
     let Some(path) = db::lock(&state.db_path).clone() else {
@@ -584,6 +596,7 @@ async fn reopen_active_book(
 #[tauri::command]
 #[specta::specta]
 pub async fn fetch_book_holder(state: State<'_, AppState>) -> Result<Option<BookHolder>, AppError> {
+    state.startup.wait().await;
     // `Presence::holder` locks only the in-memory state mutex (never disk I/O).
     Ok(state.presence.holder())
 }
@@ -595,6 +608,7 @@ pub async fn create_book_at(
     path: String,
     currency: String,
 ) -> Result<OpenedBook, AppError> {
+    state.startup.wait().await;
     let _transition = lock_transition().await;
     let new_path = PathBuf::from(&path);
     let create_path = new_path.clone();
@@ -613,6 +627,7 @@ pub async fn save_book_as(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<OpenedBook, AppError> {
+    state.startup.wait().await;
     let _transition = lock_transition().await;
     let new_path = PathBuf::from(&path);
     // Saving onto the open file is a no-op: just re-report its summary. Compare
@@ -628,11 +643,14 @@ pub async fn save_book_as(
     };
     if is_same {
         let generation = state.book_generation.clone();
-        return db::run_blocking(state.db.clone(), move |conn| {
+        let book_holder = state.presence.holder();
+        return db::run_read_blocking_ro(state.db.clone(), move |conn, read_only| {
             Ok(OpenedBook {
                 has_data: true,
                 book_generation: generation.load(Ordering::SeqCst),
-                summary: get_summary(conn)?,
+                summary: get_summary_with_read_only(conn, read_only)?,
+                settings: crate::settings::get_book_settings_inner(conn)?,
+                book_holder,
             })
         })
         .await;
@@ -663,7 +681,9 @@ pub async fn save_book_as(
         book_file::ensure_unchanged(conn)?;
         let (fresh, access, identity) = save_book_as_checked(conn, &fresh_path, &presence)?;
         db::checkpoint(conn);
-        let opened = swap_in_book_checked(conn, fresh, identity.as_ref(), None, &generation)?;
+        let holder = access.holder();
+        let opened =
+            swap_in_book_checked(conn, fresh, identity.as_ref(), None, &generation, holder)?;
         Ok((opened, access))
     })
     .await?;
@@ -1218,6 +1238,7 @@ mod tests {
             identity_a.as_ref(),
             Some(expected_gen),
             &generation,
+            None,
         )
         .unwrap_err();
         assert_eq!(err.kind(), "validation");

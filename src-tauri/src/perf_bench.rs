@@ -634,6 +634,25 @@ fn stress_benchmark() {
         }),
     ));
     results.push((
+        "fetch_holding_overview",
+        measure(iters, || {
+            portfolio::fetch_holding_overview_inner(c, &book.sample_holding).unwrap()
+        }),
+    ));
+    results.push((
+        "fetch_holding_transactions",
+        measure(iters, || {
+            portfolio::fetch_holding_transactions_inner(c, &book.sample_holding, 1, 50, None)
+                .unwrap()
+        }),
+    ));
+    results.push((
+        "fetch_holding_meta",
+        measure(iters, || {
+            portfolio::fetch_holding_meta_inner(c, &book.sample_holding).unwrap()
+        }),
+    ));
+    results.push((
         "fetch_realized_gains",
         measure(iters, || {
             portfolio::realized_gains_inner(c, book.prior_year).unwrap()
@@ -643,6 +662,31 @@ fn stress_benchmark() {
         "fetch_account_detail",
         measure(iters, || {
             account_detail::fetch_account_detail_inner(
+                c,
+                &book.sample_account,
+                TxQuery {
+                    page: 1,
+                    page_size: 50,
+                    date_from: None,
+                    date_to: None,
+                    search: None,
+                    sort_by: None,
+                    sort_dir: None,
+                },
+            )
+            .unwrap()
+        }),
+    ));
+    results.push((
+        "fetch_account_overview",
+        measure(iters, || {
+            account_detail::fetch_account_overview_inner(c, &book.sample_account).unwrap()
+        }),
+    ));
+    results.push((
+        "fetch_account_transactions",
+        measure(iters, || {
+            account_detail::fetch_account_transactions_inner(
                 c,
                 &book.sample_account,
                 TxQuery {

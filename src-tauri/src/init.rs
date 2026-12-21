@@ -154,11 +154,16 @@ pub async fn set_base_currency(
     currency: String,
 ) -> Result<OpenedBook, AppError> {
     let generation = state.book_generation.clone();
+    let book_holder = state.presence.holder();
     run_blocking(state.db.clone(), move |conn| {
+        let summary = set_base_currency_inner(conn, &currency)?;
+        let settings = crate::settings::get_book_settings_inner(conn)?;
         Ok(OpenedBook {
             has_data: true,
-            summary: set_base_currency_inner(conn, &currency)?,
+            summary,
             book_generation: generation.load(Ordering::SeqCst),
+            settings,
+            book_holder,
         })
     })
     .await

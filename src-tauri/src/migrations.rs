@@ -32,7 +32,7 @@ use crate::backups::{self, BackupReason};
 use crate::db::AppError;
 
 /// Schema version `db::SCHEMA` creates and every opened book is migrated to.
-pub const CURRENT_VERSION: i32 = 9;
+pub const CURRENT_VERSION: i32 = 10;
 
 /// What a migration breaks for Spendo versions older than it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +89,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         run: query_indexes,
         breaks: Breaks::Nothing,
+    },
+    Migration {
+        run: fts_search_and_desc_index,
+        breaks: Breaks::Writers,
     },
 ];
 
@@ -669,6 +673,275 @@ fn query_indexes(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch(V9_INDEXES)
 }
 
+/// v10 search & sort objects, frozen as `db::SCHEMA` creates them: the DDL text
+/// must match `db::SCHEMA` exactly (`migrated_books_match_a_fresh_one`).
+const V10_SEARCH_DDL: &str = "
+CREATE INDEX IF NOT EXISTS idx_transactions_desc_lower_guid ON transactions(COALESCE(LOWER(description), ''), guid);
+
+CREATE TABLE IF NOT EXISTS tx_fts_ids (
+	docid INTEGER PRIMARY KEY,
+	tx_guid TEXT NOT NULL UNIQUE
+) STRICT;
+
+CREATE VIRTUAL TABLE IF NOT EXISTS tx_fts USING fts5(
+	tx_guid UNINDEXED,
+	text,
+	tokenize='trigram'
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_tx_ai AFTER INSERT ON transactions
+BEGIN
+	INSERT OR IGNORE INTO tx_fts_ids (tx_guid) VALUES (NEW.guid);
+	DELETE FROM tx_fts WHERE rowid = (SELECT docid FROM tx_fts_ids WHERE tx_guid = NEW.guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE id.tx_guid = NEW.guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_tx_au AFTER UPDATE OF description, num, notes, payee_guid ON transactions
+WHEN COALESCE(OLD.description, '') != COALESCE(NEW.description, '')
+  OR COALESCE(OLD.num, '') != COALESCE(NEW.num, '')
+  OR COALESCE(OLD.notes, '') != COALESCE(NEW.notes, '')
+  OR COALESCE(OLD.payee_guid, '') != COALESCE(NEW.payee_guid, '')
+BEGIN
+	DELETE FROM tx_fts WHERE rowid = (SELECT docid FROM tx_fts_ids WHERE tx_guid = NEW.guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE id.tx_guid = NEW.guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_tx_ad AFTER DELETE ON transactions
+BEGIN
+	DELETE FROM tx_fts WHERE rowid = (SELECT docid FROM tx_fts_ids WHERE tx_guid = OLD.guid);
+	DELETE FROM tx_fts_ids WHERE tx_guid = OLD.guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_splits_ai AFTER INSERT ON splits
+WHEN NEW.memo IS NOT NULL
+BEGIN
+	DELETE FROM tx_fts WHERE rowid = (SELECT docid FROM tx_fts_ids WHERE tx_guid = NEW.tx_guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE id.tx_guid = NEW.tx_guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_splits_au AFTER UPDATE OF memo, tx_guid ON splits
+WHEN COALESCE(OLD.memo, '') != COALESCE(NEW.memo, '')
+  OR OLD.tx_guid != NEW.tx_guid
+BEGIN
+	DELETE FROM tx_fts WHERE rowid IN (SELECT docid FROM tx_fts_ids WHERE tx_guid IN (OLD.tx_guid, NEW.tx_guid));
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE id.tx_guid IN (OLD.tx_guid, NEW.tx_guid);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_splits_ad AFTER DELETE ON splits
+WHEN OLD.memo IS NOT NULL
+BEGIN
+	DELETE FROM tx_fts WHERE rowid = (SELECT docid FROM tx_fts_ids WHERE tx_guid = OLD.tx_guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE id.tx_guid = OLD.tx_guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_tt_ai AFTER INSERT ON transaction_tags
+BEGIN
+	DELETE FROM tx_fts WHERE rowid = (SELECT docid FROM tx_fts_ids WHERE tx_guid = NEW.tx_guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE id.tx_guid = NEW.tx_guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_tt_ad AFTER DELETE ON transaction_tags
+BEGIN
+	DELETE FROM tx_fts WHERE rowid = (SELECT docid FROM tx_fts_ids WHERE tx_guid = OLD.tx_guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE id.tx_guid = OLD.tx_guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_payees_ai AFTER INSERT ON payees
+BEGIN
+	DELETE FROM tx_fts WHERE rowid IN (SELECT id.docid FROM tx_fts_ids id JOIN transactions t ON t.guid = id.tx_guid WHERE t.payee_guid = NEW.guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE t.payee_guid = NEW.guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_payees_au AFTER UPDATE OF name ON payees
+WHEN OLD.name != NEW.name
+BEGIN
+	DELETE FROM tx_fts WHERE rowid IN (SELECT id.docid FROM tx_fts_ids id JOIN transactions t ON t.guid = id.tx_guid WHERE t.payee_guid = NEW.guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE t.payee_guid = NEW.guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_payees_bd BEFORE DELETE ON payees
+BEGIN
+	DELETE FROM tx_fts WHERE rowid IN (SELECT id.docid FROM tx_fts_ids id JOIN transactions t ON t.guid = id.tx_guid WHERE t.payee_guid = OLD.guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		'' || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE t.payee_guid = OLD.guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_tags_ai AFTER INSERT ON tags
+BEGIN
+	DELETE FROM tx_fts WHERE rowid IN (SELECT id.docid FROM tx_fts_ids id JOIN transaction_tags tt ON tt.tx_guid = id.tx_guid WHERE tt.tag_guid = NEW.guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE t.guid IN (SELECT tt.tx_guid FROM transaction_tags tt WHERE tt.tag_guid = NEW.guid);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_tags_au AFTER UPDATE OF name ON tags
+WHEN OLD.name != NEW.name
+BEGIN
+	DELETE FROM tx_fts WHERE rowid IN (SELECT id.docid FROM tx_fts_ids id JOIN transaction_tags tt ON tt.tx_guid = id.tx_guid WHERE tt.tag_guid = NEW.guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE t.guid IN (SELECT tt.tx_guid FROM transaction_tags tt WHERE tt.tag_guid = NEW.guid);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_tags_bd BEFORE DELETE ON tags
+BEGIN
+	DELETE FROM tx_fts WHERE rowid IN (SELECT id.docid FROM tx_fts_ids id JOIN transaction_tags tt ON tt.tx_guid = id.tx_guid WHERE tt.tag_guid = OLD.guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid AND tt.tag_guid != OLD.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE t.guid IN (SELECT tt.tx_guid FROM transaction_tags tt WHERE tt.tag_guid = OLD.guid);
+END;
+";
+
+/// v9 → v10: add FTS5 trigram search (`tx_fts`, `tx_fts_ids` and sync triggers)
+/// and the `idx_transactions_desc_lower_guid` description sort index, then
+/// populate `tx_fts` for every existing transaction.
+///
+/// Breaks writers: older Spendo versions attach SQLite's session extension to
+/// every table in `undo.rs` without excluding `tx_fts*` shadow tables, so an
+/// older writer firing these triggers could record shadow rows and fail undo.
+/// Older readers (`>= 4`) keep reading the book safely read-only.
+fn fts_search_and_desc_index(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(V10_SEARCH_DDL)?;
+    tx.execute_batch(
+        "INSERT OR IGNORE INTO tx_fts_ids (tx_guid)
+         SELECT guid FROM transactions;
+
+         INSERT INTO tx_fts (rowid, tx_guid, text)
+         SELECT id.docid, t.guid,
+                COALESCE(t.description, '') || char(31) ||
+                COALESCE(t.num, '') || char(31) ||
+                COALESCE(t.notes, '') || char(31) ||
+                COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+                COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+                COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+         FROM tx_fts_ids id
+         JOIN transactions t ON t.guid = id.tx_guid;",
+    )
+}
+
 /// Schema version stored in the book (`0` for books saved before versioning).
 pub fn schema_version(conn: &Connection) -> rusqlite::Result<i32> {
     conn.query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -910,6 +1183,8 @@ mod tests {
     /// The same household at version 8, with a statement file kept on its
     /// finished reconciliation batch.
     const FIXTURE_V8: &str = include_str!("migrations/fixtures/v8.sql");
+    /// The same household at version 9, with query performance indexes.
+    const FIXTURE_V9: &str = include_str!("migrations/fixtures/v9.sql");
 
     /// Tables a version 3 book no longer has.
     const GONE_IN_V3: &[&str] = &[
@@ -1018,6 +1293,7 @@ mod tests {
             (6, FIXTURE_V6, 20, 46, ("t-rent1", "Landlord")),
             (7, FIXTURE_V7, 20, 46, ("t-rent1", "Landlord")),
             (8, FIXTURE_V8, 20, 46, ("t-rent1", "Landlord")),
+            (9, FIXTURE_V9, 20, 46, ("t-rent1", "Landlord")),
         ] {
             let dir = tmp_dir(&format!("v{version}"));
             let app = dir.join("app");
@@ -1395,6 +1671,7 @@ mod tests {
             (FIXTURE_V6, 6),
             (FIXTURE_V7, 7),
             (FIXTURE_V8, 8),
+            (FIXTURE_V9, 9),
         ] {
             let conn = memory_book(sql, version);
             migrate(&conn, None).unwrap();
@@ -1511,12 +1788,13 @@ mod tests {
 
     #[test]
     fn migrations_declare_the_minimums_every_book_is_stamped_with() {
-        // v3 and v4 rebuilt tables older versions read; v2, v5 and v6 only
-        // dropped unused tables or added a table or a nullable column; v7's
-        // manual prices would be deleted by a v5 refresh.
-        assert_eq!((MIN_READER_VERSION, MIN_WRITER_VERSION), (4, 7));
+        // v3 and v4 rebuilt tables older versions read; v2, v5, v6, v8 and v9
+        // only dropped unused tables or added additive schema; v7's manual
+        // prices would be deleted by a v5 refresh; v10's FTS5 triggers break
+        // older undo sessions that attach all tables.
+        assert_eq!((MIN_READER_VERSION, MIN_WRITER_VERSION), (4, 10));
         let fresh = db::open_placeholder().unwrap();
-        assert_eq!(stored_minimums(&fresh).unwrap(), Some((4, 7)));
+        assert_eq!(stored_minimums(&fresh).unwrap(), Some((4, 10)));
 
         let step = |breaks| Migration {
             run: drop_legacy_tables,
@@ -1643,7 +1921,7 @@ mod tests {
         let conn = memory_book(FIXTURE_V6, 6);
         let before = price_rows(&conn);
         assert_eq!(before.len(), 9);
-        migrate(&conn, None).unwrap();
+        run_migrations(&conn, &MIGRATIONS[..6], None).unwrap();
         assert_healthy(&conn);
         assert_eq!(price_rows(&conn), before);
         assert_eq!(count(&conn, "manual_price_commodities"), 0);
@@ -1674,7 +1952,7 @@ mod tests {
     #[test]
     fn v8_keeps_statement_files_waiting_when_an_older_writer_reopens_a_batch() {
         let conn = memory_book(FIXTURE_V7, 7);
-        migrate(&conn, None).unwrap();
+        run_migrations(&conn, &MIGRATIONS[..7], None).unwrap();
         assert_healthy(&conn);
         // Additive: a version 7 Spendo still writes the book.
         assert_eq!(access_at(&conn, 7).unwrap(), BookAccess::ReadWrite);
@@ -1711,9 +1989,9 @@ mod tests {
     #[test]
     fn v9_updates_indexes_and_stays_compatible_with_v7_and_v8_writers() {
         let conn = memory_book(FIXTURE_V8, 8);
-        migrate(&conn, None).unwrap();
+        run_migrations(&conn, &MIGRATIONS[..8], None).unwrap();
         assert_healthy(&conn);
-        assert_eq!(schema_version(&conn).unwrap(), CURRENT_VERSION);
+        assert_eq!(schema_version(&conn).unwrap(), 9);
         assert_eq!(stored_minimums(&conn).unwrap(), Some((4, 7)));
         assert_eq!(access_at(&conn, 8).unwrap(), BookAccess::ReadWrite);
         assert_eq!(access_at(&conn, 7).unwrap(), BookAccess::ReadWrite);
@@ -1746,6 +2024,79 @@ mod tests {
         ] {
             assert!(!has_index(dropped), "dropped index {dropped} survived");
         }
+    }
+
+    #[test]
+    fn v10_builds_fts_search_and_desc_index_and_keeps_older_writers_out() {
+        let conn = memory_book(FIXTURE_V9, 9);
+        migrate(&conn, None).unwrap();
+        assert_healthy(&conn);
+        assert_eq!(schema_version(&conn).unwrap(), CURRENT_VERSION);
+        assert_eq!(stored_minimums(&conn).unwrap(), Some((4, 10)));
+        assert_eq!(
+            access_at(&conn, 9).unwrap(),
+            BookAccess::ReadOnly { min_writer: 10 }
+        );
+        assert_eq!(
+            access_at(&conn, 4).unwrap(),
+            BookAccess::ReadOnly { min_writer: 10 }
+        );
+        assert_eq!(
+            access_at(&conn, 3).unwrap(),
+            BookAccess::Refused { min_reader: 4 }
+        );
+        assert_eq!(access_at(&conn, 10).unwrap(), BookAccess::ReadWrite);
+
+        let has_desc_idx: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_transactions_desc_lower_guid')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(has_desc_idx);
+
+        // Existing rows from v9.sql are populated in tx_fts across every field.
+        let search_guids = |term: &str| -> Vec<String> {
+            let mut stmt = conn
+                .prepare("SELECT tx_guid FROM tx_fts WHERE tx_fts MATCH ?1 ORDER BY tx_guid")
+                .unwrap();
+            stmt.query_map([format!("\"{}\"", term.replace('"', "\"\""))], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(
+            search_guids("Weekly shop"),
+            ["t-groc1", "t-groc2", "t-groc3"]
+        );
+        assert_eq!(search_guids("101"), ["t-rent1"]);
+        assert_eq!(search_guids("paid by card"), ["t-groc1"]);
+        assert_eq!(search_guids("fruit"), ["t-groc1"]);
+        assert_eq!(search_guids("Landlord"), ["t-rent1"]);
+        assert_eq!(search_guids("home"), ["t-groc1", "t-rent1"]);
+
+        // Renaming and deleting payees/tags updates tx_fts via triggers.
+        conn.execute(
+            "UPDATE payees SET name = 'Property Owner' WHERE guid = 'p-landlord'",
+            [],
+        )
+        .unwrap();
+        assert!(search_guids("Landlord").is_empty());
+        assert_eq!(search_guids("Property"), ["t-rent1"]);
+
+        conn.execute("DELETE FROM payees WHERE guid = 'p-landlord'", [])
+            .unwrap();
+        assert!(search_guids("Property").is_empty());
+
+        conn.execute("UPDATE tags SET name = 'housing' WHERE guid = 'g-home'", [])
+            .unwrap();
+        assert!(search_guids("home").is_empty());
+        assert_eq!(search_guids("housing"), ["t-groc1", "t-rent1"]);
+
+        conn.execute("DELETE FROM tags WHERE guid = 'g-home'", [])
+            .unwrap();
+        assert!(search_guids("housing").is_empty());
     }
 
     #[test]

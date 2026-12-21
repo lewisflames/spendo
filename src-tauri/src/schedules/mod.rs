@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use tauri::State;
 
-use crate::db::{run_blocking, with_tx_err, AppError, AppState};
+use crate::db::{run_blocking, run_read_blocking, with_tx_err, AppError, AppState};
 use crate::sql;
 use crate::transactions::{self, SplitInput, TxInput};
 use crate::units::{json_decimal, Quantity, Units};
@@ -993,7 +993,7 @@ pub async fn set_schedule_active(
 #[tauri::command]
 #[specta::specta]
 pub async fn fetch_schedules(state: State<'_, AppState>) -> Result<Vec<Schedule>, AppError> {
-    run_blocking(state.db.clone(), fetch_schedules_inner).await
+    run_read_blocking(state.db.clone(), fetch_schedules_inner).await
 }
 
 #[tauri::command]
@@ -1002,7 +1002,7 @@ pub async fn fetch_schedule(
     state: State<'_, AppState>,
     guid: String,
 ) -> Result<Schedule, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         fetch_schedule_inner(conn, &guid)
     })
     .await

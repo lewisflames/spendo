@@ -35,7 +35,7 @@ impl PendingOpen {
         *db::lock(&self.0) = Some(path);
     }
 
-    fn take(&self) -> Option<PathBuf> {
+    pub(crate) fn take(&self) -> Option<PathBuf> {
         db::lock(&self.0).take()
     }
 }

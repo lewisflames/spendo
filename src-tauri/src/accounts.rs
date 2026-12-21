@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use tauri::State;
 
-use crate::db::{run_blocking, AppState};
+use crate::db::{run_read_blocking, AppState};
 use crate::fx;
 use crate::prices::get_security_prices_as_of;
 use crate::sql;
@@ -118,6 +118,35 @@ fn read_account_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountRow> {
 /// capped by the shared visibility window so a future date never reveals
 /// future-dated transactions.
 fn load_account_rows(conn: &Connection, as_of: Option<&str>) -> Result<Vec<AccountRow>, AppError> {
+    if as_of.is_none() && !utils::has_future_transactions(conn)? {
+        let sql = format!(
+            "SELECT a.guid, a.name, a.account_type, a.parent_guid, a.code, a.description, a.placeholder,
+                    c.mnemonic as commodity_mnemonic, c.guid as commodity_guid,
+                    COALESCE(b.balance, 0) as balance,
+                    COALESCE(b.quantity, 0) as quantity,
+                    COALESCE(b.tx_count, 0) as tx_count
+             FROM accounts a
+             LEFT JOIN commodities c ON c.guid = a.commodity_guid
+             LEFT JOIN (
+               SELECT s.account_guid,
+                      SUM({}) as balance,
+                      SUM({}) as quantity,
+                      COUNT(DISTINCT s.tx_guid) as tx_count
+               FROM splits s
+               GROUP BY s.account_guid
+             ) b ON b.account_guid = a.guid
+             WHERE a.account_type != 'ROOT'
+             ORDER BY a.account_type, a.name",
+            VALUE_UNITS,
+            utils::QUANTITY_AMOUNT,
+        );
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let rows: Vec<AccountRow> = stmt
+            .query_map([], read_account_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(rows);
+    }
+
     let sql = format!(
         "SELECT a.guid, a.name, a.account_type, a.parent_guid, a.code, a.description, a.placeholder,
                 c.mnemonic as commodity_mnemonic, c.guid as commodity_guid,
@@ -245,35 +274,62 @@ fn load_scoped_account_rows(
     conn: &Connection,
     scope_guids: &[String],
 ) -> Result<Vec<AccountRow>, AppError> {
+    let has_future = utils::has_future_transactions(conn)?;
     let mut rows = Vec::with_capacity(scope_guids.len());
     for chunk in scope_guids.chunks(sql::MAX_IN_PARAMS) {
         let in_list = sql::in_clause(chunk.len());
-        let query = format!(
-            "SELECT a.guid, a.name, a.account_type, a.parent_guid, a.code, a.description, a.placeholder,
-                    c.mnemonic as commodity_mnemonic, c.guid as commodity_guid,
-                    COALESCE(b.balance, 0) as balance,
-                    COALESCE(b.quantity, 0) as quantity,
-                    COALESCE(b.tx_count, 0) as tx_count
-             FROM accounts a
-             LEFT JOIN commodities c ON c.guid = a.commodity_guid
-             LEFT JOIN (
-               SELECT s.account_guid,
-                      SUM({val}) as balance,
-                      SUM({qty}) as quantity,
-                      COUNT(DISTINCT s.tx_guid) as tx_count
-               FROM splits s
-               JOIN transactions t ON t.guid = s.tx_guid
-               WHERE s.account_guid IN ({in_list})
-                 AND {vis}
-               GROUP BY s.account_guid
-             ) b ON b.account_guid = a.guid
-             WHERE a.guid IN ({in_list}) AND a.account_type != 'ROOT'
-             ORDER BY a.account_type, a.name",
-            val = VALUE_UNITS,
-            qty = utils::QUANTITY_AMOUNT,
-            in_list = in_list,
-            vis = utils::VISIBLE_TX_FILTER,
-        );
+        let query = if has_future {
+            format!(
+                "SELECT a.guid, a.name, a.account_type, a.parent_guid, a.code, a.description, a.placeholder,
+                        c.mnemonic as commodity_mnemonic, c.guid as commodity_guid,
+                        COALESCE(b.balance, 0) as balance,
+                        COALESCE(b.quantity, 0) as quantity,
+                        COALESCE(b.tx_count, 0) as tx_count
+                 FROM accounts a
+                 LEFT JOIN commodities c ON c.guid = a.commodity_guid
+                 LEFT JOIN (
+                   SELECT s.account_guid,
+                          SUM({val}) as balance,
+                          SUM({qty}) as quantity,
+                          COUNT(DISTINCT s.tx_guid) as tx_count
+                   FROM splits s
+                   JOIN transactions t ON t.guid = s.tx_guid
+                   WHERE s.account_guid IN ({in_list})
+                     AND {vis}
+                   GROUP BY s.account_guid
+                 ) b ON b.account_guid = a.guid
+                 WHERE a.guid IN ({in_list}) AND a.account_type != 'ROOT'
+                 ORDER BY a.account_type, a.name",
+                val = VALUE_UNITS,
+                qty = utils::QUANTITY_AMOUNT,
+                in_list = in_list,
+                vis = utils::VISIBLE_TX_FILTER,
+            )
+        } else {
+            format!(
+                "SELECT a.guid, a.name, a.account_type, a.parent_guid, a.code, a.description, a.placeholder,
+                        c.mnemonic as commodity_mnemonic, c.guid as commodity_guid,
+                        COALESCE(b.balance, 0) as balance,
+                        COALESCE(b.quantity, 0) as quantity,
+                        COALESCE(b.tx_count, 0) as tx_count
+                 FROM accounts a
+                 LEFT JOIN commodities c ON c.guid = a.commodity_guid
+                 LEFT JOIN (
+                   SELECT s.account_guid,
+                          SUM({val}) as balance,
+                          SUM({qty}) as quantity,
+                          COUNT(DISTINCT s.tx_guid) as tx_count
+                   FROM splits s
+                   WHERE s.account_guid IN ({in_list})
+                   GROUP BY s.account_guid
+                 ) b ON b.account_guid = a.guid
+                 WHERE a.guid IN ({in_list}) AND a.account_type != 'ROOT'
+                 ORDER BY a.account_type, a.name",
+                val = VALUE_UNITS,
+                qty = utils::QUANTITY_AMOUNT,
+                in_list = in_list,
+            )
+        };
         let mut stmt = conn.prepare(&query)?;
         let refs = sql::string_param_refs(chunk);
         let chunk_rows = stmt
@@ -634,7 +690,7 @@ pub(crate) fn fetch_account_list_inner(conn: &Connection) -> Result<AccountListR
 #[tauri::command]
 #[specta::specta]
 pub async fn fetch_account_list(state: State<'_, AppState>) -> Result<AccountListResult, AppError> {
-    run_blocking(state.db.clone(), fetch_account_list_inner).await
+    run_read_blocking(state.db.clone(), fetch_account_list_inner).await
 }
 
 pub(crate) fn fetch_accounts_inner(conn: &Connection) -> Result<AccountsResult, AppError> {
@@ -877,7 +933,7 @@ pub(crate) fn fetch_children_and_subtree_scoped(
 #[tauri::command]
 #[specta::specta]
 pub async fn fetch_accounts(state: State<'_, AppState>) -> Result<AccountsResult, AppError> {
-    run_blocking(state.db.clone(), fetch_accounts_inner).await
+    run_read_blocking(state.db.clone(), fetch_accounts_inner).await
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -951,7 +1007,7 @@ pub async fn fetch_balance_sheet(
     state: State<'_, AppState>,
     input: BalanceSheetInput,
 ) -> Result<BalanceSheetResult, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         fetch_balance_sheet_inner(conn, input)
     })
     .await
@@ -1027,7 +1083,7 @@ pub(crate) fn nav_roots_inner(conn: &Connection) -> Result<Vec<NavRoot>, AppErro
 #[tauri::command]
 #[specta::specta]
 pub async fn fetch_nav_roots(state: State<'_, AppState>) -> Result<Vec<NavRoot>, AppError> {
-    run_blocking(state.db.clone(), nav_roots_inner).await
+    run_read_blocking(state.db.clone(), nav_roots_inner).await
 }
 
 /// Book currencies for the account commodity picker. Thin wrapper over the
@@ -1053,7 +1109,7 @@ pub(crate) fn fetch_book_currencies_inner(
 pub async fn fetch_book_currencies(
     state: State<'_, AppState>,
 ) -> Result<Vec<BookCurrency>, AppError> {
-    run_blocking(state.db.clone(), fetch_book_currencies_inner).await
+    run_read_blocking(state.db.clone(), fetch_book_currencies_inner).await
 }
 
 #[cfg(test)]

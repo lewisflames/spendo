@@ -10,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use crate::db::{run_blocking, with_tx_err, AppError, AppState};
+use crate::db::{run_blocking, run_read_blocking, with_tx_err, AppError, AppState};
 use crate::sql;
 use crate::utils;
 
@@ -250,7 +250,7 @@ fn delete_tag_inner(conn: &Connection, guid: &str) -> Result<(), AppError> {
 #[tauri::command]
 #[specta::specta]
 pub async fn fetch_tags(state: State<'_, AppState>) -> Result<Vec<TagSummary>, AppError> {
-    run_blocking(state.db.clone(), fetch_tags_inner).await
+    run_read_blocking(state.db.clone(), fetch_tags_inner).await
 }
 
 /// Returns the surviving tag's GUID (the merge target when names collide).

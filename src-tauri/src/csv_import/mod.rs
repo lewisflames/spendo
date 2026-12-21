@@ -5,7 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use tauri::State;
 
-use crate::db::{ensure_same_book, run_blocking, run_io, with_tx_err, AppError, AppState};
+use crate::db::{
+    ensure_same_book, run_blocking, run_io, run_read_blocking, run_read_blocking_ro, with_tx_err,
+    AppError, AppState,
+};
 use crate::import_rules;
 use crate::transactions;
 use crate::units::Units;
@@ -371,17 +374,54 @@ fn parse_amount_cell(
     }
 }
 
+/// Book-side account facts and import rules pre-fetched under a brief read
+/// lock so all CSV row parsing and per-row validation runs completely off the
+/// DB lock in `run_io`.
+struct CsvBookContext {
+    accounts: HashMap<String, transactions::SplitAccountInfo>,
+    account_names: HashMap<String, String>,
+    rules: import_rules::RuleMatcher,
+}
+
+impl CsvBookContext {
+    fn load(conn: &Connection, target_guid: &str, offset_guid: &str) -> Result<Self, AppError> {
+        validate_accounts(conn, target_guid, offset_guid)?;
+        let accounts: HashMap<String, transactions::SplitAccountInfo> = {
+            let mut stmt = conn.prepare_cached(
+                "SELECT guid, COALESCE(placeholder, 0), account_type FROM accounts",
+            )?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        transactions::SplitAccountInfo {
+                            placeholder: row.get(1)?,
+                            account_type: row.get(2)?,
+                        },
+                    ))
+                })?
+                .collect::<Result<HashMap<_, _>, _>>()?;
+            rows
+        };
+        let account_names = load_account_names(conn)?;
+        let rules = import_rules::RuleMatcher::load(conn)?;
+        Ok(Self {
+            accounts,
+            account_names,
+            rules,
+        })
+    }
+}
+
 fn parse_file_rows(
-    conn: &Connection,
+    ctx: &CsvBookContext,
     prepared: &PreparedCsv,
     mapping: &CsvMapping,
     target_guid: &str,
     offset_guid: &str,
     date_preference: &str,
     keep_raw: bool,
-) -> Result<ParsedFile, AppError> {
-    validate_accounts(conn, target_guid, offset_guid)?;
-
+) -> ParsedFile {
     let data = prepared.data();
     let use_pair = prepared.use_pair;
     let dot_is_thousands = prepared.dot_is_thousands;
@@ -392,23 +432,11 @@ fn parse_file_rows(
             Vec::new()
         }
     };
-    // Import rules, loaded once: the first match picks the category per row,
-    // the mapping step's offset account stays the fallback.
-    let rules = import_rules::RuleMatcher::load(conn)?;
-
-    // Account facts are shared by every row (target, offset, and any
-    // rule-matched category); memoize lookups instead of querying per row.
-    let account_cache: std::cell::RefCell<HashMap<String, Option<transactions::SplitAccountInfo>>> =
-        std::cell::RefCell::new(HashMap::new());
+    // Hoist local "today" once outside the row loop instead of calling
+    // `chrono::Local::now()` up to 20,000 times.
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let account_lookup = |guid: &str| -> Result<Option<transactions::SplitAccountInfo>, AppError> {
-        if let Some(cached) = account_cache.borrow().get(guid).cloned() {
-            return Ok(cached);
-        }
-        let info = transactions::account_info_lookup(conn, guid)?;
-        account_cache
-            .borrow_mut()
-            .insert(guid.to_string(), info.clone());
-        Ok(info)
+        Ok(ctx.accounts.get(guid).cloned())
     };
 
     let mut rows = Vec::with_capacity(data.len());
@@ -460,7 +488,7 @@ fn parse_file_rows(
                 Some(t)
             }
         };
-        let rule_match = rules.resolve(&description);
+        let rule_match = ctx.rules.resolve(&description);
         let rule_matched = rule_match.is_some();
         let offset = rule_match.unwrap_or(offset_guid).to_string();
         // Reuse the manual-editor gate (future-date block, placeholder and
@@ -494,7 +522,7 @@ fn parse_file_rows(
                 },
             ],
         };
-        if let Err(e) = transactions::validate_tx_input_with(&tx, &account_lookup) {
+        if let Err(e) = transactions::validate_tx_input_with_today(&tx, &today, &account_lookup) {
             rows.push(
                 ParsedRow::invalid(
                     key,
@@ -521,7 +549,7 @@ fn parse_file_rows(
             error: None,
         });
     }
-    Ok(ParsedFile { rows })
+    ParsedFile { rows }
 }
 
 /// One validated CSV row staged for insert: date, description, optional
@@ -602,7 +630,7 @@ pub async fn csv_detect(
     // Saved mapping lookup is a book-scoped DB read, separate from file I/O.
     if let Some(signature) = detect.signature.clone() {
         detect.preset =
-            run_blocking(state.db.clone(), move |conn| load_preset(conn, &signature)).await?;
+            run_read_blocking(state.db.clone(), move |conn| load_preset(conn, &signature)).await?;
     }
     Ok(detect)
 }
@@ -652,26 +680,14 @@ fn csv_detect_inner(path: &str) -> Result<CsvDetectResult, AppError> {
     })
 }
 
-fn preview_prepared(
-    conn: &Connection,
-    input: CsvPreviewInput,
-    prepared: &PreparedCsv,
-) -> Result<CsvPreviewResult, AppError> {
-    let date_preference = input.date_preference.as_deref().unwrap_or("dmy");
-    let parsed = parse_file_rows(
-        conn,
-        prepared,
-        &input.mapping,
-        &input.target_account_guid,
-        &input.offset_account_guid,
-        date_preference,
-        true,
-    )?;
-
-    let dup_flags = duplicate_flags_for_rows(conn, &input.target_account_guid, &parsed.rows)?;
-    let account_names = load_account_names(conn)?;
+fn build_preview_result(
+    parsed: ParsedFile,
+    dup_flags: &HashMap<i64, bool>,
+    account_names: &HashMap<String, String>,
+    offset_account_guid: &str,
+) -> CsvPreviewResult {
     let fallback_name = account_names
-        .get(&input.offset_account_guid)
+        .get(offset_account_guid)
         .cloned()
         .unwrap_or_default();
 
@@ -719,7 +735,7 @@ fn preview_prepared(
         .filter_map(|r| r.post_date.clone())
         .max();
     let total_rows = out_rows.len() as i64;
-    Ok(CsvPreviewResult {
+    CsvPreviewResult {
         rows: out_rows,
         total_rows,
         valid_count,
@@ -727,7 +743,7 @@ fn preview_prepared(
         error_count,
         min_date,
         max_date,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -744,7 +760,24 @@ fn preview_inner(
         input.has_header,
         &input.mapping,
     )?;
-    preview_prepared(conn, input, &prepared)
+    let ctx = CsvBookContext::load(conn, &input.target_account_guid, &input.offset_account_guid)?;
+    let date_preference = input.date_preference.as_deref().unwrap_or("dmy");
+    let parsed = parse_file_rows(
+        &ctx,
+        &prepared,
+        &input.mapping,
+        &input.target_account_guid,
+        &input.offset_account_guid,
+        date_preference,
+        true,
+    );
+    let dup_flags = duplicate_flags_for_rows(conn, &input.target_account_guid, &parsed.rows)?;
+    Ok(build_preview_result(
+        parsed,
+        &dup_flags,
+        &ctx.account_names,
+        &input.offset_account_guid,
+    ))
 }
 
 #[tauri::command]
@@ -753,9 +786,19 @@ pub async fn csv_preview(
     state: State<'_, AppState>,
     input: CsvPreviewInput,
 ) -> Result<CsvPreviewResult, AppError> {
-    // Read, verify hash, decode, parse and detect conventions off the runtime
-    // and before acquiring the DB lock.
-    let (input, prepared) = run_io(move || {
+    // 1. Pre-fetch accounts and import rules under a brief read lock.
+    let target_guid = input.target_account_guid.clone();
+    let offset_guid = input.offset_account_guid.clone();
+    let generation = state.book_generation.clone();
+    let (ctx, expected_gen) = run_read_blocking(state.db.clone(), move |conn| {
+        let gen = generation.load(std::sync::atomic::Ordering::SeqCst);
+        let ctx = CsvBookContext::load(conn, &target_guid, &offset_guid)?;
+        Ok((ctx, gen))
+    })
+    .await?;
+
+    // 2. Read, verify hash, decode, parse, and validate every row off-lock.
+    let (input, ctx, parsed) = run_io(move || {
         let bytes = read_file_bytes(&input.path)?;
         let prepared = prepare_csv_file(
             &bytes,
@@ -765,31 +808,51 @@ pub async fn csv_preview(
             input.has_header,
             &input.mapping,
         )?;
-        Ok::<_, AppError>((input, prepared))
+        let date_preference = input.date_preference.as_deref().unwrap_or("dmy");
+        let parsed = parse_file_rows(
+            &ctx,
+            &prepared,
+            &input.mapping,
+            &input.target_account_guid,
+            &input.offset_account_guid,
+            date_preference,
+            true,
+        );
+        Ok::<_, AppError>((input, ctx, parsed))
     })
     .await?;
-    run_blocking(state.db.clone(), move |conn| {
-        preview_prepared(conn, input, &prepared)
+
+    // 3. Duplicate check under a brief read lock, then assemble rows off-lock.
+    let generation = state.book_generation.clone();
+    let target_guid = input.target_account_guid.clone();
+    let (parsed, dup_flags) = run_read_blocking(state.db.clone(), move |conn| {
+        ensure_same_book(&generation, expected_gen)?;
+        let dup_flags = duplicate_flags_for_rows(conn, &target_guid, &parsed.rows)?;
+        Ok((parsed, dup_flags))
+    })
+    .await?;
+
+    run_io(move || {
+        Ok(build_preview_result(
+            parsed,
+            &dup_flags,
+            &ctx.account_names,
+            &input.offset_account_guid,
+        ))
     })
     .await
 }
 
-fn commit_prepared(
+fn commit_parsed(
     conn: &Connection,
     input: CsvCommitInput,
     prepared: &PreparedCsv,
+    parsed: &ParsedFile,
+    prepared_safety: Option<&crate::backups::PreparedSafetySnapshot>,
     backup_dir: Option<&std::path::Path>,
-) -> Result<CsvCommitResult, AppError> {
+) -> Result<(CsvCommitResult, bool), AppError> {
+    validate_accounts(conn, &input.target_account_guid, &input.offset_account_guid)?;
     let date_preference = input.date_preference.as_deref().unwrap_or("dmy");
-    let parsed = parse_file_rows(
-        conn,
-        prepared,
-        &input.mapping,
-        &input.target_account_guid,
-        &input.offset_account_guid,
-        date_preference,
-        false,
-    )?;
     let selection = select_rows_to_insert(
         conn,
         &input.target_account_guid,
@@ -798,7 +861,11 @@ fn commit_prepared(
     )?;
     // Take the safety snapshot only after file hash, mapping, accounts and
     // non-empty staged rows have all been validated.
-    if let Some(app_data_dir) = backup_dir {
+    let mut wrote_prepared = false;
+    if let Some(safety) = prepared_safety {
+        crate::backups::write_safety_partial(conn, safety)?;
+        wrote_prepared = true;
+    } else if let Some(app_data_dir) = backup_dir {
         crate::backups::before_change(
             conn,
             app_data_dir,
@@ -834,12 +901,36 @@ fn commit_prepared(
     if let Err(e) = conn.execute_batch("PRAGMA optimize;") {
         log::warn!("PRAGMA optimize after CSV import failed: {e}");
     }
-    Ok(CsvCommitResult {
-        created: selection.to_insert.len() as i64,
-        skipped_duplicates: selection.skipped_duplicates,
-        skipped_errors: selection.skipped_errors,
-        label,
-    })
+    Ok((
+        CsvCommitResult {
+            created: selection.to_insert.len() as i64,
+            skipped_duplicates: selection.skipped_duplicates,
+            skipped_errors: selection.skipped_errors,
+            label,
+        },
+        wrote_prepared,
+    ))
+}
+
+#[cfg(test)]
+fn commit_prepared(
+    conn: &Connection,
+    input: CsvCommitInput,
+    prepared: &PreparedCsv,
+    backup_dir: Option<&std::path::Path>,
+) -> Result<CsvCommitResult, AppError> {
+    let ctx = CsvBookContext::load(conn, &input.target_account_guid, &input.offset_account_guid)?;
+    let date_preference = input.date_preference.as_deref().unwrap_or("dmy");
+    let parsed = parse_file_rows(
+        &ctx,
+        prepared,
+        &input.mapping,
+        &input.target_account_guid,
+        &input.offset_account_guid,
+        date_preference,
+        false,
+    );
+    commit_parsed(conn, input, prepared, &parsed, None, backup_dir).map(|(r, _)| r)
 }
 
 #[cfg(test)]
@@ -856,7 +947,18 @@ fn commit_inner(
         input.has_header,
         &input.mapping,
     )?;
-    commit_prepared(conn, input, &prepared, None)
+    let ctx = CsvBookContext::load(conn, &input.target_account_guid, &input.offset_account_guid)?;
+    let date_preference = input.date_preference.as_deref().unwrap_or("dmy");
+    let parsed = parse_file_rows(
+        &ctx,
+        &prepared,
+        &input.mapping,
+        &input.target_account_guid,
+        &input.offset_account_guid,
+        date_preference,
+        false,
+    );
+    commit_parsed(conn, input, &prepared, &parsed, None, None).map(|(r, _)| r)
 }
 
 /// Filter the selected keys down to insertable rows, counting skipped
@@ -988,12 +1090,28 @@ pub async fn csv_commit(
     state: State<'_, AppState>,
     input: CsvCommitInput,
 ) -> Result<CsvCommitResult, AppError> {
-    // Capture the active book before reading/parsing the file so a switch
-    // during preparation aborts instead of writing into the new book.
-    let generation = state
-        .book_generation
-        .load(std::sync::atomic::Ordering::SeqCst);
-    let (input, prepared) = run_io(move || {
+    // 1. Pre-fetch accounts, import rules, book path, and book generation under
+    //    a brief read lock so a switch during preparation aborts on commit.
+    let target_guid = input.target_account_guid.clone();
+    let offset_guid = input.offset_account_guid.clone();
+    let generation_handle = state.book_generation.clone();
+    let (ctx, book_path, expected_gen) =
+        run_read_blocking_ro(state.db.clone(), move |conn, read_only| {
+            let gen = generation_handle.load(std::sync::atomic::Ordering::SeqCst);
+            let ctx = CsvBookContext::load(conn, &target_guid, &offset_guid)?;
+            let book_path = if read_only {
+                None
+            } else {
+                crate::backups::book_path_for_conn(conn)
+            };
+            Ok((ctx, book_path, gen))
+        })
+        .await?;
+
+    // 2. Read, verify hash, decode, parse, and validate every row off-lock, and
+    //    prepare the safety snapshot folder off-lock.
+    let app_data_dir = state.app_data_dir.clone();
+    let (input, prepared, parsed, prepared_safety) = run_io(move || {
         let bytes = read_file_bytes(&input.path)?;
         let prepared = prepare_csv_file(
             &bytes,
@@ -1003,16 +1121,64 @@ pub async fn csv_commit(
             input.has_header,
             &input.mapping,
         )?;
-        Ok::<_, AppError>((input, prepared))
+        let date_preference = input.date_preference.as_deref().unwrap_or("dmy");
+        let parsed = parse_file_rows(
+            &ctx,
+            &prepared,
+            &input.mapping,
+            &input.target_account_guid,
+            &input.offset_account_guid,
+            date_preference,
+            false,
+        );
+        let safety = match book_path {
+            Some(path) => Some(crate::backups::prepare_safety_snapshot(
+                &app_data_dir,
+                &path,
+                crate::backups::BackupReason::BeforeImport,
+            )?),
+            None => None,
+        };
+        Ok::<_, AppError>((input, prepared, parsed, safety))
     })
     .await?;
+
+    // 3. Re-check book_generation, write the safety partial, and insert rows
+    //    under the exclusive write lock.
     let generation_handle = state.book_generation.clone();
     let app_data_dir = state.app_data_dir.clone();
-    run_blocking(state.db.clone(), move |conn| {
-        ensure_same_book(&generation_handle, generation)?;
-        commit_prepared(conn, input, &prepared, Some(&app_data_dir))
+    let (result, safety_to_publish) = run_blocking(state.db.clone(), move |conn| {
+        ensure_same_book(&generation_handle, expected_gen)?;
+        let (result, wrote_prepared) = commit_parsed(
+            conn,
+            input,
+            &prepared,
+            &parsed,
+            prepared_safety.as_ref(),
+            Some(&app_data_dir),
+        )?;
+        Ok((
+            result,
+            if wrote_prepared {
+                prepared_safety
+            } else {
+                None
+            },
+        ))
     })
-    .await
+    .await?;
+
+    // 4. Rename the safety backup into place and prune old ones off-lock.
+    if let Some(safety) = safety_to_publish {
+        let _ = run_io(move || {
+            if let Err(e) = crate::backups::publish_safety_snapshot(safety, None) {
+                log::warn!("couldn't publish before-import safety backup: {e}");
+            }
+            Ok(())
+        })
+        .await;
+    }
+    Ok(result)
 }
 
 /// Forget a saved mapping (the wizard's "Forget" action).

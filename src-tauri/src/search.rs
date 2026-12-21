@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use tauri::State;
 
-use crate::db::{run_blocking, AppState};
+use crate::db::{run_read_blocking, AppState};
 use crate::sql;
 use crate::tree;
 use crate::utils;
@@ -110,9 +110,38 @@ fn search_transactions_inner(
     query: &str,
     limit: i64,
 ) -> Result<Vec<SearchTransaction>, AppError> {
-    // Reuse `sql::push_tx_date_search` so global search matches descriptions,
-    // numbers, notes, split memos, payees, and tag names with identical
-    // LIKE-escaping and query plans.
+    if query.chars().count() >= 3 {
+        // Drive directly from `tx_fts` into PK lookups on `transactions` so
+        // SQLite skips materializing an intermediate `IN (...)` B-tree before
+        // the bounded top-K `LIMIT` sort.
+        let query_sql = format!(
+            "SELECT t.guid, t.post_date, t.description, t.num
+             FROM tx_fts f
+             JOIN transactions t ON t.guid = f.tx_guid
+             WHERE f.tx_fts MATCH ?1
+               AND {}
+             ORDER BY t.post_date DESC, t.guid DESC
+             LIMIT ?2",
+            utils::VISIBLE_TX_FILTER
+        );
+        let fts_query = sql::fts5_trigram_query(query);
+        let mut stmt = conn.prepare_cached(&query_sql)?;
+        let rows = stmt
+            .query_map(rusqlite::params![fts_query, limit], |row| {
+                Ok(SearchTransaction {
+                    guid: row.get(0)?,
+                    post_date: row.get(1)?,
+                    description: row.get(2)?,
+                    num: row.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(rows);
+    }
+
+    // Reuse `sql::push_tx_date_search` for < 3 character queries so short
+    // searches match descriptions, numbers, notes, split memos, payees, and
+    // tag names with identical LIKE escaping.
     let mut w = sql::WhereBuilder::new(0);
     w.visible();
     sql::push_tx_date_search(&mut w, None, None, Some(query));
@@ -234,7 +263,7 @@ pub async fn search_global(
     query: String,
     limit_per_group: Option<i64>,
 ) -> Result<GlobalSearchResult, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         search_global_inner(conn, &query, limit_per_group)
     })
     .await

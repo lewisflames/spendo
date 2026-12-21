@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use tauri::State;
 
-use crate::db::{run_blocking, AppState};
+use crate::db::{run_read_blocking, AppState};
 use crate::fx;
 use crate::tree;
 use crate::units::{Units, VALUE_UNITS};
@@ -738,7 +738,7 @@ pub async fn fetch_pnl_report(
     prev_date_from: Option<String>,
     prev_date_to: Option<String>,
 ) -> Result<ProfitLossReport, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         fetch_pnl_report_inner(
             conn,
             &date_from,
@@ -757,7 +757,7 @@ pub async fn fetch_pnl_trend(
     date_from: String,
     date_to: String,
 ) -> Result<Vec<PnlTrendPoint>, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         fetch_pnl_trend_inner(conn, &date_from, &date_to)
     })
     .await

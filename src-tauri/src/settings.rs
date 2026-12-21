@@ -6,24 +6,68 @@ use std::sync::atomic::Ordering;
 use tauri::State;
 
 use crate::backups::BackupReason;
-use crate::db::{clear_db, run_blocking, AppState};
+use crate::db::{
+    clear_db, run_blocking, run_io, run_read_blocking, run_read_blocking_ro, AppState,
+};
 use crate::lots::CostMethod;
 use crate::tags;
 
 #[tauri::command]
 #[specta::specta]
 pub async fn clear_app_db(state: State<'_, AppState>) -> Result<(), AppError> {
+    // Prepare the safety snapshot folder off the DB lock when a writable
+    // file-backed book is open.
+    let generation = state.book_generation.clone();
+    let (book_path, expected_gen) =
+        run_read_blocking_ro(state.db.clone(), move |conn, read_only| {
+            let gen = generation.load(Ordering::SeqCst);
+            if read_only {
+                return Ok((None, gen));
+            }
+            Ok((crate::backups::book_path_for_conn(conn), gen))
+        })
+        .await?;
+    let safety = match book_path {
+        Some(path) => {
+            let app_data_dir = state.app_data_dir.clone();
+            Some(
+                run_io(move || {
+                    crate::backups::prepare_safety_snapshot(
+                        &app_data_dir,
+                        &path,
+                        BackupReason::BeforeClear,
+                    )
+                })
+                .await?,
+            )
+        }
+        None => None,
+    };
+
     // Clearing the book invalidates any in-flight price refresh (which checks
     // only the generation before writing), so bump it under the DB lock.
     let generation = state.book_generation.clone();
-    let app_data_dir = state.app_data_dir.clone();
-    run_blocking(state.db.clone(), move |conn| {
-        crate::backups::before_change(conn, &app_data_dir, BackupReason::BeforeClear)?;
+    let safety_to_publish = run_blocking(state.db.clone(), move |conn| {
+        crate::db::ensure_same_book(&generation, expected_gen)?;
+        crate::db::ensure_writable(conn)?;
+        if let Some(ref safety) = safety {
+            crate::backups::write_safety_partial(conn, safety)?;
+        }
         clear_db(conn)?;
         generation.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(safety)
     })
-    .await
+    .await?;
+    if let Some(safety) = safety_to_publish {
+        let _ = run_io(move || {
+            if let Err(e) = crate::backups::publish_safety_snapshot(safety, None) {
+                log::warn!("couldn't publish before-clear safety backup: {e}");
+            }
+            Ok(())
+        })
+        .await;
+    }
+    Ok(())
 }
 
 // ── Book-scoped settings (travel with the `.spendo` file) ──
@@ -319,7 +363,7 @@ fn set_book_setting_inner(
 #[tauri::command]
 #[specta::specta]
 pub async fn get_book_settings(state: State<'_, AppState>) -> Result<BookSettings, AppError> {
-    run_blocking(state.db.clone(), get_book_settings_inner).await
+    run_read_blocking(state.db.clone(), get_book_settings_inner).await
 }
 
 #[tauri::command]

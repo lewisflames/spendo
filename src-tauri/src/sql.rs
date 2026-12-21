@@ -23,10 +23,18 @@ pub fn string_param_refs(guids: &[String]) -> Vec<&dyn ToSql> {
     guids.iter().map(|g| g as &dyn ToSql).collect()
 }
 
+/// Quote a search term as an FTS5 trigram literal phrase so `%`, `_`, quotes,
+/// operators (`OR`/`AND`/`NOT`) and punctuation all match as exact substrings.
+pub fn fts5_trigram_query(search: &str) -> String {
+    format!("\"{}\"", search.replace('"', "\"\""))
+}
+
 /// Push the shared transaction date window and cross-field search predicate
 /// onto `w`. Callers must alias `transactions` as `t`. Dates are half-open
 /// (`>= from AND < date(to,'+1 day')`); search matches description, number,
 /// notes, split memos, tag and payee names, with LIKE metacharacters escaped.
+/// Queries of 3+ characters use the `tx_fts` trigram index; shorter queries
+/// fall back to escaped `LIKE` so substring matching stays identical.
 /// Single source of truth for the ledger and account-detail filters.
 pub fn push_tx_date_search(
     w: &mut WhereBuilder,
@@ -44,25 +52,32 @@ pub fn push_tx_date_search(
         );
     }
     if let Some(s) = search {
-        let s = utils::escape_like(s);
-        w.add(
-            "(t.description LIKE '%' || {} || '%' ESCAPE '\\' \
-             OR t.num LIKE '%' || {} || '%' ESCAPE '\\' \
-             OR t.notes LIKE '%' || {} || '%' ESCAPE '\\' \
-             OR EXISTS(SELECT 1 FROM splits m WHERE m.tx_guid = t.guid AND m.memo LIKE '%' || {} || '%' ESCAPE '\\') \
-             OR t.guid IN (SELECT tt.tx_guid FROM tags g CROSS JOIN transaction_tags tt ON tt.tag_guid = g.guid \
-                           WHERE g.name LIKE '%' || {} || '%' ESCAPE '\\') \
-             OR t.payee_guid IN (SELECT p.guid FROM payees p \
-                                 WHERE p.name LIKE '%' || {} || '%' ESCAPE '\\'))",
-            vec![
-                Box::new(s.clone()) as Box<dyn ToSql>,
-                Box::new(s.clone()),
-                Box::new(s.clone()),
-                Box::new(s.clone()),
-                Box::new(s.clone()),
-                Box::new(s),
-            ],
-        );
+        if s.chars().count() >= 3 {
+            w.add(
+                "t.guid IN (SELECT tx_guid FROM tx_fts WHERE tx_fts MATCH {})",
+                vec![Box::new(fts5_trigram_query(s))],
+            );
+        } else {
+            let s = utils::escape_like(s);
+            w.add(
+                "(t.description LIKE '%' || {} || '%' ESCAPE '\\' \
+                 OR t.num LIKE '%' || {} || '%' ESCAPE '\\' \
+                 OR t.notes LIKE '%' || {} || '%' ESCAPE '\\' \
+                 OR EXISTS(SELECT 1 FROM splits m WHERE m.tx_guid = t.guid AND m.memo LIKE '%' || {} || '%' ESCAPE '\\') \
+                 OR t.guid IN (SELECT tt.tx_guid FROM tags g CROSS JOIN transaction_tags tt ON tt.tag_guid = g.guid \
+                               WHERE g.name LIKE '%' || {} || '%' ESCAPE '\\') \
+                 OR t.payee_guid IN (SELECT p.guid FROM payees p \
+                                     WHERE p.name LIKE '%' || {} || '%' ESCAPE '\\'))",
+                vec![
+                    Box::new(s.clone()) as Box<dyn ToSql>,
+                    Box::new(s.clone()),
+                    Box::new(s.clone()),
+                    Box::new(s.clone()),
+                    Box::new(s.clone()),
+                    Box::new(s),
+                ],
+            );
+        }
     }
 }
 

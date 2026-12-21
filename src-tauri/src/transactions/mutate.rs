@@ -10,10 +10,14 @@ use crate::utils::{self, opt_text};
 
 use super::{SplitInput, TxInput};
 
-/// Validate `YYYY-MM-DD`, reject empty/malformed and future dates (hard-block
-/// preserves the `VISIBLE_TX_FILTER` invariant: manually created rows are
-/// always visible in balances immediately).
-fn validate_post_date(post_date: &str) -> Result<String, AppError> {
+/// Validate `YYYY-MM-DD`, reject empty/malformed and dates after `today`
+/// (hard-block preserves the `VISIBLE_TX_FILTER` invariant: manually created
+/// rows are always visible in balances immediately). Bulk callers hoist
+/// `today` once instead of calling `Local::now()` per row.
+pub(crate) fn validate_post_date_with_today(
+    post_date: &str,
+    today: &str,
+) -> Result<String, AppError> {
     let trimmed = post_date.trim();
     if trimmed.is_empty() {
         return Err(AppError::Validation(
@@ -21,15 +25,19 @@ fn validate_post_date(post_date: &str) -> Result<String, AppError> {
         ));
     }
     let normalized = utils::validate_iso_date(trimmed)?;
-    // Local "today" so users east of UTC can post their current day (matches
-    // the frontend's `todayStr` and the visibility window).
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    if normalized > today {
+    if normalized.as_str() > today {
         return Err(AppError::Validation(
             "Future dates stay out of balances. Use today or earlier".to_string(),
         ));
     }
     Ok(normalized)
+}
+
+fn validate_post_date(post_date: &str) -> Result<String, AppError> {
+    // Local "today" so users east of UTC can post their current day (matches
+    // the frontend's `todayStr` and the visibility window).
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    validate_post_date_with_today(post_date, &today)
 }
 
 /// Largest whole amount a split may hold.
@@ -72,13 +80,25 @@ pub(crate) fn validate_tx_input(conn: &Connection, input: &TxInput) -> Result<St
     Ok(post_date)
 }
 
-/// [`validate_tx_input`] with the account lookup injected, so bulk callers
-/// (e.g. CSV parsing) can memoize account facts across thousands of rows.
+/// [`validate_tx_input`] with the account lookup injected, so callers
+/// validating several rows can cache account facts.
 pub(crate) fn validate_tx_input_with(
     input: &TxInput,
     lookup: &dyn Fn(&str) -> Result<Option<SplitAccountInfo>, AppError>,
 ) -> Result<String, AppError> {
     let post_date = validate_post_date(&input.post_date)?;
+    validate_tx_body_with(input, lookup)?;
+    Ok(post_date)
+}
+
+/// [`validate_tx_input`] with both `today` and the account lookup injected, so
+/// bulk callers (e.g. CSV parsing) never query the clock or DB per row.
+pub(crate) fn validate_tx_input_with_today(
+    input: &TxInput,
+    today: &str,
+    lookup: &dyn Fn(&str) -> Result<Option<SplitAccountInfo>, AppError>,
+) -> Result<String, AppError> {
+    let post_date = validate_post_date_with_today(&input.post_date, today)?;
     validate_tx_body_with(input, lookup)?;
     Ok(post_date)
 }

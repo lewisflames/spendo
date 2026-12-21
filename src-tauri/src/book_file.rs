@@ -205,6 +205,13 @@ pub(crate) fn watch(conn: &Connection) {
     }
 }
 
+/// Return the path and recorded identity currently watched for `conn`, if any.
+pub(crate) fn watched_identity(conn: &Connection) -> Option<(PathBuf, FileIdentity)> {
+    let path = book_file(conn)?;
+    let identity = db::lock(registry()).get(&path).cloned()?;
+    Some((PathBuf::from(path), identity))
+}
+
 /// Fail with `BookChanged` when the file `conn` opened is no longer the one
 /// on disk. Unwatched connections always pass.
 pub(crate) fn ensure_unchanged(conn: &Connection) -> Result<(), AppError> {
@@ -518,11 +525,11 @@ mod tests {
         // probes with a no-op) still swaps in the new file.
         let probe = db::with_conn(&db, "test::probe", |_| Ok(())).unwrap_err();
         assert_eq!(probe.kind(), "bookChanged");
-        {
-            let mut guard = db::lock(&db.conn);
-            *guard = open(&path);
-            watch(&guard);
-        }
+        db::with_swap_conn(&db, "test::reload", |conn| {
+            *conn = open(&path);
+            Ok(())
+        })
+        .unwrap();
         db::with_conn(&db, "test::read", |conn| {
             assert_eq!(count_commodity(conn, "c-remote"), 1);
             assert_eq!(count_commodity(conn, "c-mine"), 0);

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use tauri::State;
 
 use crate::attachments::{self, AttachmentInfo, PreparedAttachment};
-use crate::db::{run_blocking, run_io, with_tx_err, AppError, AppState};
+use crate::db::{run_blocking, run_io, run_read_blocking, with_tx_err, AppError, AppState};
 use crate::utils;
 
 /// Most files one finished statement keeps. Finish never fails over files a
@@ -308,7 +308,7 @@ pub async fn fetch_reconcile_statements(
     state: State<'_, AppState>,
     account_guid: String,
 ) -> Result<ReconcileStatements, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         fetch_reconcile_statements_inner(conn, &account_guid)
     })
     .await
@@ -367,7 +367,7 @@ pub async fn open_reconcile_statement_file(
 ) -> Result<(), AppError> {
     let blob_guid = guid.clone();
     let (filename, data) =
-        run_blocking(state.db.clone(), move |conn| fetch_blob(conn, &blob_guid)).await?;
+        run_read_blocking(state.db.clone(), move |conn| fetch_blob(conn, &blob_guid)).await?;
     let dir = state.preview_dir.clone();
     run_io(move || attachments::open_preview(&dir, &guid, &filename, &data, &STATEMENT_TYPES)).await
 }

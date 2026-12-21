@@ -32,6 +32,7 @@ const MAX_SUBTREE_IN_PARAMS: usize = sql::MAX_IN_PARAMS / 2;
 #[derive(Debug, Clone)]
 struct SplitData {
     info: SplitInfo,
+    account_type: String,
     /// Raw signed quantity (`quantity_units`) — share counts for
     /// investment accounts; equals `amount` for plain currency accounts.
     quantity: Quantity,
@@ -52,6 +53,7 @@ impl SplitData {
             guid: self.info.guid.clone(),
             account_guid: self.info.account_guid.clone(),
             account_name: self.info.account_name.clone(),
+            account_type: self.account_type.clone(),
             amount: self.info.amount,
             quantity: (self.quantity != Quantity::from_units(self.info.amount))
                 .then_some(self.quantity),
@@ -213,7 +215,8 @@ fn fetch_splits_for_txns_with(
                     {} as quantity,
                     a.description as account_description,
                     s.reconcile_state,
-                    a.code as account_code
+                    a.code as account_code,
+                    a.account_type
              FROM splits s
              JOIN accounts a ON a.guid = s.account_guid
              LEFT JOIN commodities c ON c.guid = a.commodity_guid
@@ -244,6 +247,7 @@ fn fetch_splits_for_txns_with(
                             amount: row.get(5)?,
                             memo: row.get(4)?,
                         },
+                        account_type: row.get(13)?,
                         commodity: row.get::<_, Option<String>>(8)?,
                         quantity: row.get(9)?,
                         account_description: row.get::<_, Option<String>>(10)?,
@@ -317,43 +321,115 @@ fn map_tx_rows_with(
 
 /// FX-converted total per transaction, matching the totals computed by
 /// [`fetch_splits_for_txns_with`] (leading split = largest integer magnitude,
-/// then signed ascending, then guid) but returning one row per transaction
-/// instead of every split. Used to sort by amount before paginating.
+/// then signed ascending, then guid) without running SQLite's full-table
+/// `ROW_NUMBER()` sort over every split. Used to sort by amount before
+/// paginating.
 fn fetch_tx_totals(
     conn: &Connection,
     where_clause: &str,
     params: &[Box<dyn rusqlite::types::ToSql>],
     ctx: &mut FxContext,
 ) -> Result<Vec<(String, Units)>, AppError> {
-    let signed = utils::signed_amount_expr(VALUE_UNITS, "a.account_type");
+    // Load account sign/commodity once (a few dozen rows) instead of joining
+    // `accounts` + `commodities` on every split row.
+    let acct_meta: HashMap<String, (bool, Option<String>)> = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT a.guid, a.account_type, c.mnemonic
+             FROM accounts a
+             LEFT JOIN commodities c ON c.guid = a.commodity_guid",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                let guid: String = row.get(0)?;
+                let account_type: String = row.get(1)?;
+                let commodity: Option<String> = row.get(2)?;
+                Ok((guid, (utils::is_credit_normal(&account_type), commodity)))
+            })?
+            .collect::<Result<HashMap<_, _>, _>>()?;
+        rows
+    };
+
+    // Winner per transaction: (post_date, best_abs, best_signed, best_split_guid, commodity).
+    struct Best {
+        post_date: String,
+        abs_raw: u64,
+        signed: Units,
+        split_guid: Option<String>,
+        commodity: Option<String>,
+    }
+
     let query_sql = format!(
-        "SELECT guid, post_date, signed_amount, commodity FROM (
-             SELECT t.guid, t.post_date,
-                    {signed} AS signed_amount,
-                    c.mnemonic AS commodity,
-                    ROW_NUMBER() OVER (
-                        PARTITION BY t.guid
-                        ORDER BY ABS(s.value_units) DESC, {signed} ASC, s.guid ASC
-                    ) AS rn
-             FROM transactions t
-             LEFT JOIN splits s ON s.tx_guid = t.guid
-             LEFT JOIN accounts a ON a.guid = s.account_guid
-             LEFT JOIN commodities c ON c.guid = a.commodity_guid
-             {where_clause}
-         ) WHERE rn = 1",
+        "SELECT t.guid, t.post_date, s.guid, s.account_guid, s.value_units
+         FROM transactions t
+         LEFT JOIN splits s ON s.tx_guid = t.guid
+         {where_clause}"
     );
     let mut stmt = conn.prepare(&query_sql)?;
     let refs = sql::param_refs(params);
-    let rows: Vec<(String, String, Option<Units>, Option<String>)> = stmt
-        .query_map(refs.as_slice(), |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut best_by_tx: HashMap<String, Best> = HashMap::new();
+    let mut rows = stmt.query(refs.as_slice())?;
+    while let Some(row) = rows.next()? {
+        let tx_guid: String = row.get(0)?;
+        let split_guid: Option<String> = row.get(2)?;
+        if let Some(split_guid) = split_guid {
+            let acct_guid: String = row.get(3)?;
+            let value: Units = row.get(4)?;
+            let (credit_normal, commodity) = acct_meta
+                .get(&acct_guid)
+                .map(|(cn, c)| (*cn, c.as_deref()))
+                .unwrap_or((false, None));
+            let signed = if credit_normal { -value } else { value };
+            let abs_raw = value.raw().unsigned_abs();
+            match best_by_tx.entry(tx_guid) {
+                std::collections::hash_map::Entry::Occupied(mut occ) => {
+                    let cur = occ.get_mut();
+                    let better = match cur.split_guid.as_deref() {
+                        None => true,
+                        Some(cur_sg) => {
+                            abs_raw > cur.abs_raw
+                                || (abs_raw == cur.abs_raw
+                                    && (signed < cur.signed
+                                        || (signed == cur.signed && split_guid.as_str() < cur_sg)))
+                        }
+                    };
+                    if better {
+                        cur.abs_raw = abs_raw;
+                        cur.signed = signed;
+                        cur.split_guid = Some(split_guid);
+                        cur.commodity = commodity.map(str::to_string);
+                    }
+                }
+                std::collections::hash_map::Entry::Vacant(vac) => {
+                    let post_date: String = row.get(1)?;
+                    vac.insert(Best {
+                        post_date,
+                        abs_raw,
+                        signed,
+                        split_guid: Some(split_guid),
+                        commodity: commodity.map(str::to_string),
+                    });
+                }
+            }
+        } else if let std::collections::hash_map::Entry::Vacant(vac) = best_by_tx.entry(tx_guid) {
+            let post_date: String = row.get(1)?;
+            vac.insert(Best {
+                post_date,
+                abs_raw: 0,
+                signed: Units::ZERO,
+                split_guid: None,
+                commodity: None,
+            });
+        }
+    }
 
-    let mut out = Vec::with_capacity(rows.len());
-    for (guid, post_date, signed_amount, commodity) in rows {
-        let amount = signed_amount.unwrap_or(Units::ZERO);
-        let converted = ctx.convert(conn, amount, commodity.as_deref(), &post_date)?;
+    let mut out = Vec::with_capacity(best_by_tx.len());
+    for (guid, best) in best_by_tx {
+        let converted = ctx.convert(
+            conn,
+            best.signed,
+            best.commodity.as_deref(),
+            &best.post_date,
+        )?;
         out.push((guid, converted));
     }
     Ok(out)
@@ -372,8 +448,9 @@ pub(crate) fn fetch_transactions_inner(
 
     // Amount sorting needs the FX-converted totals, which are computed in
     // Rust. Fetch one lightweight total row per matching transaction (avoiding
-    // a duplicate COUNT(*) query), clamp page into `1..=total_pages`, sort,
-    // paginate, then enrich only the page's transactions.
+    // a duplicate COUNT(*) query), clamp page into `1..=total_pages`, select
+    // only the page slice via `select_nth_unstable_by` (O(N) instead of O(N log N)),
+    // then enrich only the page's transactions.
     if sort_by == Some(TxSortKey::Amount) {
         let mut ctx = FxContext::load(conn)?;
         let mut totals = fetch_tx_totals(conn, &where_clause, &w.params, &mut ctx)?;
@@ -381,21 +458,30 @@ pub(crate) fn fetch_transactions_inner(
         let (page_size, total_pages, safe_page, offset) = utils::paginate(total, page, page_size);
 
         let ascending = sort_dir == Some(SortDir::Asc);
-        totals.sort_by(|a, b| {
-            let cmp = a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0));
+        let cmp = |a: &(String, Units), b: &(String, Units)| {
+            let ord = a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0));
             if ascending {
-                cmp
+                ord
             } else {
-                cmp.reverse()
+                ord.reverse()
             }
-        });
-
-        let page_guids: Vec<String> = totals
-            .into_iter()
-            .skip(offset as usize)
-            .take(page_size as usize)
-            .map(|(guid, _)| guid)
-            .collect();
+        };
+        let start = offset as usize;
+        let end = (start + page_size as usize).min(totals.len());
+        let page_guids: Vec<String> = if start < end {
+            if end < totals.len() {
+                totals.select_nth_unstable_by(end, cmp);
+                totals.truncate(end);
+            }
+            if start > 0 {
+                totals.select_nth_unstable_by(start, cmp);
+            }
+            let slice = &mut totals[start..];
+            slice.sort_unstable_by(cmp);
+            slice.iter().map(|(guid, _)| guid.clone()).collect()
+        } else {
+            Vec::new()
+        };
 
         // Fetch the page's transaction headers, preserving the sorted order.
         let mut rows_by_guid: HashMap<String, TxRow> = HashMap::new();
@@ -439,13 +525,6 @@ pub(crate) fn fetch_transactions_inner(
         });
     }
 
-    let count_sql = format!("SELECT COUNT(*) as cnt FROM transactions t{where_clause}");
-    let mut count_stmt = conn.prepare(&count_sql)?;
-    let param_refs = sql::param_refs(&w.params);
-    let total: i64 = count_stmt.query_row(param_refs.as_slice(), |row| row.get(0))?;
-
-    let (page_size, total_pages, safe_page, offset) = utils::paginate(total, page, page_size);
-
     let order_clause = match (sort_by, sort_dir) {
         (Some(TxSortKey::Description), Some(SortDir::Asc)) => {
             "ORDER BY COALESCE(LOWER(description), '') ASC, guid ASC"
@@ -457,36 +536,112 @@ pub(crate) fn fetch_transactions_inner(
         _ => "ORDER BY post_date DESC, guid DESC",
     };
 
+    // Unfiltered queries (`w` only holds `VISIBLE_TX_FILTER`): a covering-index
+    // `COUNT(*)` plus an index-ordered `LIMIT/OFFSET` stops after `page_size`
+    // rows instead of materializing every row in the table for `COUNT(*) OVER()`.
+    if w.clauses.len() == 1 && w.params.is_empty() {
+        let has_future = utils::has_future_transactions(conn)?;
+        let eff_where = if has_future {
+            where_clause.as_str()
+        } else {
+            ""
+        };
+        let count_sql = format!("SELECT COUNT(*) FROM transactions t{eff_where}");
+        let total: i64 = conn
+            .prepare_cached(&count_sql)?
+            .query_row([], |row| row.get(0))?;
+        let (page_size, total_pages, safe_page, offset) = utils::paginate(total, page, page_size);
+        let rows: Vec<TxRow> = if total == 0 {
+            Vec::new()
+        } else {
+            let page_sql = format!(
+                "SELECT guid, post_date, description, num, notes
+                 FROM transactions t{eff_where} {order_clause}
+                 LIMIT ?1 OFFSET ?2"
+            );
+            let mut stmt = conn.prepare_cached(&page_sql)?;
+            let mapped = stmt
+                .query_map(rusqlite::params![page_size, offset], |row| {
+                    Ok(TxRow {
+                        guid: row.get(0)?,
+                        post_date: row.get(1)?,
+                        description: row.get(2)?,
+                        num: row.get(3)?,
+                        notes: row.get(4)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            mapped
+        };
+        let transactions = map_tx_rows(conn, rows)?;
+        return Ok(TransactionsResult {
+            transactions,
+            total,
+            page: safe_page,
+            page_size,
+            total_pages,
+        });
+    }
+
+    let clamped_size = utils::clamp_page_size(page_size);
+    let requested_page = page.max(1);
+    let requested_offset = (requested_page - 1) * clamped_size;
+
     let limit_idx = w.params.len() + 1;
     let offset_idx = w.params.len() + 2;
     let query_sql = format!(
-        "SELECT guid, post_date, description, num, notes
+        "SELECT guid, post_date, description, num, notes, COUNT(*) OVER() AS total_cnt
          FROM transactions t{where_clause} {order_clause}
          LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
     );
 
-    let mut query_stmt = conn.prepare(&query_sql)?;
-    let all_params: Vec<Box<dyn rusqlite::types::ToSql>> = w
-        .params
-        .into_iter()
-        .chain(vec![
-            Box::new(page_size) as Box<dyn rusqlite::types::ToSql>,
-            Box::new(offset) as Box<dyn rusqlite::types::ToSql>,
-        ])
-        .collect();
-    let all_refs = sql::param_refs(&all_params);
+    let fetch_page = |limit: i64, offset: i64| -> Result<(Vec<TxRow>, Option<i64>), AppError> {
+        let mut query_stmt = conn.prepare(&query_sql)?;
+        let limit_ref: &dyn rusqlite::types::ToSql = &limit;
+        let offset_ref: &dyn rusqlite::types::ToSql = &offset;
+        let mut refs = sql::param_refs(&w.params);
+        refs.push(limit_ref);
+        refs.push(offset_ref);
 
-    let rows: Vec<TxRow> = query_stmt
-        .query_map(all_refs.as_slice(), |row| {
-            Ok(TxRow {
-                guid: row.get(0)?,
-                post_date: row.get(1)?,
-                description: row.get(2)?,
-                num: row.get(3)?,
-                notes: row.get(4)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+        let mut total_cnt: Option<i64> = None;
+        let rows: Vec<TxRow> = query_stmt
+            .query_map(refs.as_slice(), |row| {
+                if total_cnt.is_none() {
+                    total_cnt = Some(row.get(5)?);
+                }
+                Ok(TxRow {
+                    guid: row.get(0)?,
+                    post_date: row.get(1)?,
+                    description: row.get(2)?,
+                    num: row.get(3)?,
+                    notes: row.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((rows, total_cnt))
+    };
+
+    let (mut rows, total_cnt) = fetch_page(clamped_size, requested_offset)?;
+    let (total, page_size, total_pages, safe_page) = if let Some(total) = total_cnt {
+        let (ps, tp, sp, _) = utils::paginate(total, requested_page, clamped_size);
+        (total, ps, tp, sp)
+    } else if requested_page == 1 {
+        let (ps, tp, sp, _) = utils::paginate(0, 1, clamped_size);
+        (0, ps, tp, sp)
+    } else {
+        // Out-of-range page (`offset >= total`): resolve the true total and
+        // clamp to the last valid page.
+        let count_sql = format!("SELECT COUNT(*) FROM transactions t{where_clause}");
+        let mut count_stmt = conn.prepare(&count_sql)?;
+        let param_refs = sql::param_refs(&w.params);
+        let total: i64 = count_stmt.query_row(param_refs.as_slice(), |row| row.get(0))?;
+        let (ps, tp, sp, clamped_offset) = utils::paginate(total, requested_page, clamped_size);
+        if total > 0 {
+            let (clamped_rows, _) = fetch_page(ps, clamped_offset)?;
+            rows = clamped_rows;
+        }
+        (total, ps, tp, sp)
+    };
 
     let transactions = map_tx_rows(conn, rows)?;
 

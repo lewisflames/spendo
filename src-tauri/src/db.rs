@@ -1,29 +1,67 @@
 use rusqlite::{Connection, Result};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Runtime};
 
-/// The active book's connection, shared by every command. [`with_conn`]
-/// calls `on_write` after a command that wrote, so mounted pages refetch
-/// without each command (or page) having to ask for it.
+use crate::book_file::FileIdentity;
+
+/// Fixed pool of `SQLITE_OPEN_READ_ONLY` connections opened per file-backed
+/// book so concurrent UI read commands execute in parallel under `rw.read()`.
+const READER_POOL_SIZE: usize = 3;
+
+/// Read-side `stat()` throttle for `book_file::ensure_unchanged`. Writes and
+/// `reload_changed_book` always `stat()` immediately.
+const READ_STAT_TTL: Duration = Duration::from_millis(500);
+
+pub(crate) struct DbConnections {
+    pub(crate) writer: Mutex<Connection>,
+    /// Whether `writer` itself is opened read-only (e.g., held by another
+    /// device or saved by a newer Spendo). Pooled readers are always
+    /// `SQLITE_OPEN_READ_ONLY`, so read commands read this flag instead of
+    /// calling `conn.is_readonly(MAIN_DB)` on a pooled reader.
+    writer_read_only: bool,
+    /// Fixed pool of `SQLITE_OPEN_READ_ONLY` connections for file-backed books.
+    /// Empty for in-memory placeholder / unit tests (readers fall back to `writer`).
+    readers: Vec<Mutex<Connection>>,
+    next_reader: AtomicUsize,
+    watched_identity: Mutex<Option<(PathBuf, FileIdentity, Instant)>>,
+}
+
+/// The active book's connections, shared by every command. Concurrent reads
+/// acquire `rw.read()` and run on pooled `SQLITE_OPEN_READ_ONLY` connections;
+/// writes and book swaps acquire `rw.write()`. [`with_conn`] calls `on_write`
+/// after a command that wrote, so mounted pages refetch without each command
+/// (or page) having to ask for it.
 pub struct Database {
-    pub(crate) conn: Mutex<Connection>,
+    pub(crate) rw: RwLock<DbConnections>,
     /// The same counter as `AppState::book_generation`.
     generation: Arc<AtomicU64>,
-    on_write: Box<dyn Fn(u64) + Send + Sync>,
+    on_write: Box<dyn Fn(u64, Vec<String>) + Send + Sync>,
 }
 
 impl Database {
-    /// `on_write` gets the `book_generation` the write landed in. It runs
-    /// after the DB lock is released, on the command's blocking thread.
+    /// `on_write` gets the `book_generation` the write landed in and the
+    /// coarse mutation domains touched. It runs after the DB lock is released,
+    /// on the command's blocking thread.
     pub fn new(
         conn: Connection,
         generation: Arc<AtomicU64>,
-        on_write: impl Fn(u64) + Send + Sync + 'static,
+        on_write: impl Fn(u64, Vec<String>) + Send + Sync + 'static,
     ) -> Self {
+        let writer_read_only = conn.is_readonly(rusqlite::MAIN_DB).unwrap_or(false);
+        let readers = open_reader_pool(&conn);
+        let watched =
+            crate::book_file::watched_identity(&conn).map(|(path, id)| (path, id, Instant::now()));
         Database {
-            conn: Mutex::new(conn),
+            rw: RwLock::new(DbConnections {
+                writer: Mutex::new(conn),
+                writer_read_only,
+                readers,
+                next_reader: AtomicUsize::new(0),
+                watched_identity: Mutex::new(watched),
+            }),
             generation,
             on_write: Box::new(on_write),
         }
@@ -32,8 +70,40 @@ impl Database {
     /// A database nobody listens to.
     #[cfg(test)]
     pub(crate) fn unobserved(conn: Connection) -> Self {
-        Database::new(conn, Arc::default(), |_| {})
+        Database::new(conn, Arc::default(), |_, _| {})
     }
+
+    /// Shared read lock for read-only consumers that manage their own
+    /// read-only SQLite connection (such as chunked online backups).
+    pub(crate) fn read_guard(&self) -> RwLockReadGuard<'_, DbConnections> {
+        read_lock(&self.rw)
+    }
+
+    /// Current `book_generation`.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+}
+
+/// Open [`READER_POOL_SIZE`] read-only connections for a file-backed book.
+/// Returns empty for in-memory connections (placeholder, unit tests), where
+/// read commands fall back to `writer`.
+fn open_reader_pool(writer: &Connection) -> Vec<Mutex<Connection>> {
+    let Some(path) = writer.path().filter(|p| !p.is_empty()) else {
+        return Vec::new();
+    };
+    let path = Path::new(path);
+    let mut readers = Vec::with_capacity(READER_POOL_SIZE);
+    for _ in 0..READER_POOL_SIZE {
+        match connect_book_read_only(path) {
+            Ok(conn) => readers.push(Mutex::new(conn)),
+            Err(e) => {
+                log::warn!("couldn't open pooled reader for {}: {e}", path.display());
+                break;
+            }
+        }
+    }
+    readers
 }
 
 /// Frontend event: a command wrote to the open book (`book-mutations.ts`).
@@ -43,14 +113,105 @@ const BOOK_MUTATED: &str = "book-mutated";
 #[serde(rename_all = "camelCase")]
 struct BookMutated {
     book_generation: u64,
+    domains: Vec<String>,
+}
+
+/// Derive coarse mutation domain tags from a `run_blocking` command name.
+/// Must never omit a domain that a command mutates; unknown commands fall back
+/// to `["all"]`.
+pub(crate) fn mutation_domains(command: &str) -> Vec<String> {
+    let domains: &[&str] = match command {
+        "transactions::create_transaction"
+        | "transactions::update_transaction"
+        | "transactions::delete_transaction"
+        | "transactions::bulk_edit_transactions" => &["transactions", "tags", "payees"],
+        "attachments::add_attachments" | "attachments::delete_attachment" => &["transactions"],
+        "accounts_mut::create_account"
+        | "accounts_mut::update_account"
+        | "accounts_mut::delete_account" => &["accounts"],
+        "tags::rename_tag" | "tags::delete_tag" => &["tags", "transactions"],
+        "payees::rename_payee" | "payees::delete_payee" => &["payees", "transactions"],
+        "prices::refresh_prices"
+        | "prices::set_symbol_override"
+        | "prices::delete_symbol_override"
+        | "manual_prices::save_manual_price"
+        | "manual_prices::delete_manual_price"
+        | "manual_prices::set_manual_prices_only"
+        | "portfolio::save_allocation_targets"
+        | "dividends::set_dividend_links" => &["prices"],
+        "budgets::set_budget_year_amount" | "budgets::delete_budget_year" => &["budgets"],
+        "schedules::create_schedule"
+        | "schedules::update_schedule"
+        | "schedules::delete_schedule"
+        | "schedules::set_schedule_active"
+        | "schedules::skip_schedule_occurrence" => &["schedules"],
+        "schedules::post_schedule_occurrence" => &["schedules", "transactions", "tags", "payees"],
+        "reconcile::mark_reconcile_splits"
+        | "statement_files::add_reconcile_statement_files"
+        | "statement_files::delete_reconcile_statement_file" => &["reconcile"],
+        "reconcile::finish_reconciliation" | "reconcile::reopen_last_reconciliation" => {
+            &["reconcile", "transactions"]
+        }
+        "settings::set_book_setting"
+        | "import_rules::create_import_rule"
+        | "import_rules::update_import_rule"
+        | "import_rules::delete_import_rule"
+        | "import_rules::move_import_rule"
+        | "tax::save_tax_roles"
+        | "csv_import::delete_csv_preset"
+        | "csv_import::statement::parse_statement_csv" => &["settings"],
+        "settings::clear_app_db"
+        | "undo::undo_change"
+        | "csv_import::csv_commit"
+        | "schedules::post_due_schedules"
+        | "init::set_base_currency" => &["all"],
+        _ => &["all"],
+    };
+    domains.iter().map(|d| (*d).to_string()).collect()
 }
 
 /// The app's [`Database`] `on_write`: tell the frontend.
-pub fn emit_book_mutated<R: Runtime>(app: AppHandle<R>) -> impl Fn(u64) + Send + Sync {
-    move |book_generation| {
-        if let Err(e) = app.emit(BOOK_MUTATED, BookMutated { book_generation }) {
+pub fn emit_book_mutated<R: Runtime>(app: AppHandle<R>) -> impl Fn(u64, Vec<String>) + Send + Sync {
+    move |book_generation, domains| {
+        if let Err(e) = app.emit(
+            BOOK_MUTATED,
+            BookMutated {
+                book_generation,
+                domains,
+            },
+        ) {
             log::warn!("couldn't notify the window of a write: {e}");
         }
+    }
+}
+
+/// Readiness gate for background startup book open/migration (`lib.rs`).
+/// Session and book-lifecycle commands await [`Self::wait`] so the frontend
+/// never observes a false book-less state while the remembered book is opening
+/// or migrating, while the OS window paints immediately.
+#[derive(Clone)]
+pub struct StartupGate {
+    rx: tokio::sync::watch::Receiver<bool>,
+}
+
+impl StartupGate {
+    pub fn ready() -> Self {
+        let (_tx, rx) = tokio::sync::watch::channel(true);
+        Self { rx }
+    }
+
+    pub fn pending() -> (tokio::sync::watch::Sender<bool>, Self) {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        (tx, Self { rx })
+    }
+
+    /// Resolves once background startup book open/migration finishes.
+    pub async fn wait(&self) {
+        if *self.rx.borrow() {
+            return;
+        }
+        let mut rx = self.rx.clone();
+        let _ = rx.wait_for(|ready| *ready).await;
     }
 }
 
@@ -66,7 +227,7 @@ pub struct AppState {
     pub undo: Arc<crate::undo::UndoStack>,
     /// Absolute path of the active book file. `None` while on the in-memory
     /// placeholder (no book opened or created yet) — see `books::fetch_active_book`.
-    pub db_path: Mutex<Option<PathBuf>>,
+    pub db_path: Arc<Mutex<Option<PathBuf>>>,
     /// Tauri app-data dir: home of the `last_book.json` sidecar.
     pub app_data_dir: PathBuf,
     /// Which device holds the active book (`presence`).
@@ -74,6 +235,8 @@ pub struct AppState {
     /// `<app cache>/attachment-previews`: the copies `open_attachment` hands
     /// to the system viewer, cleared by `attachments::clear_preview_dir`.
     pub preview_dir: PathBuf,
+    /// Readiness gate for background startup book open/migration.
+    pub startup: StartupGate,
 }
 
 impl AppState {
@@ -111,9 +274,9 @@ impl AppState {
     }
 }
 
-/// Run a closure with the DB connection on a blocking thread. Every DB-touching
-/// command must go through here so the tokio runtime threads are never blocked
-/// while the global mutex is held.
+/// Run a write (or immediate-stat probe) closure with the exclusive DB writer
+/// connection on a blocking thread. Every DB-mutating command must go through
+/// here so the tokio runtime threads are never blocked while the lock is held.
 pub async fn run_blocking<T, F>(db: Arc<Database>, f: F) -> Result<T, AppError>
 where
     F: FnOnce(&Connection) -> Result<T, AppError> + Send + 'static,
@@ -121,6 +284,36 @@ where
 {
     let command = command_name::<F>();
     tauri::async_runtime::spawn_blocking(move || with_conn(&db, command, |conn| f(conn)))
+        .await
+        .map_err(task_failed)?
+}
+
+/// Run a read-only closure on a blocking thread under `rw.read()`, checking out
+/// one of the pooled `SQLITE_OPEN_READ_ONLY` connections (or `writer` for
+/// in-memory placeholder/test databases). Skips write-only checks and throttles
+/// read-side `stat()` to [`READ_STAT_TTL`].
+pub async fn run_read_blocking<T, F>(db: Arc<Database>, f: F) -> Result<T, AppError>
+where
+    F: FnOnce(&Connection) -> Result<T, AppError> + Send + 'static,
+    T: Send + 'static,
+{
+    let command = command_name::<F>();
+    tauri::async_runtime::spawn_blocking(move || with_read_conn(&db, command, f))
+        .await
+        .map_err(task_failed)?
+}
+
+/// Like [`run_read_blocking`], also passing whether the active book's *writer*
+/// connection was opened read-only (pooled readers are always read-only, so
+/// commands returning `DataSummary.read_only` must read this flag instead of
+/// `conn.is_readonly(MAIN_DB)`).
+pub async fn run_read_blocking_ro<T, F>(db: Arc<Database>, f: F) -> Result<T, AppError>
+where
+    F: FnOnce(&Connection, bool) -> Result<T, AppError> + Send + 'static,
+    T: Send + 'static,
+{
+    let command = command_name::<F>();
+    tauri::async_runtime::spawn_blocking(move || with_read_conn_ro(&db, command, f))
         .await
         .map_err(task_failed)?
 }
@@ -136,6 +329,14 @@ where
 )]
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn read_lock<T>(rw: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    rw.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn write_lock<T>(rw: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    rw.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Lock the connection and run `f`, turning a panic into
@@ -217,57 +418,197 @@ impl Drop for ProfileGuard<'_> {
     }
 }
 
+fn cache_watched_identity(conns: &DbConnections, conn: &Connection) {
+    *lock(&conns.watched_identity) =
+        crate::book_file::watched_identity(conn).map(|(path, id)| (path, id, Instant::now()));
+}
+
+fn ensure_unchanged_throttled(conns: &DbConnections, conn: &Connection) -> Result<(), AppError> {
+    let Some(path) = conn.path().filter(|p| !p.is_empty()) else {
+        return Ok(());
+    };
+    {
+        let cached = lock(&conns.watched_identity);
+        if let Some((ref cached_path, _, checked_at)) = *cached {
+            if cached_path == Path::new(path) && checked_at.elapsed() < READ_STAT_TTL {
+                return Ok(());
+            }
+        }
+    }
+    match crate::book_file::ensure_unchanged(conn) {
+        Ok(()) => {
+            cache_watched_identity(conns, conn);
+            Ok(())
+        }
+        Err(e) => {
+            *lock(&conns.watched_identity) = None;
+            Err(e)
+        }
+    }
+}
+
+pub(crate) fn with_read_conn<T>(
+    db: &Database,
+    command: &str,
+    f: impl FnOnce(&Connection) -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    with_read_conn_ro(db, command, |conn, _| f(conn))
+}
+
+pub(crate) fn with_read_conn_ro<T>(
+    db: &Database,
+    command: &str,
+    f: impl FnOnce(&Connection, bool) -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    let mut prof = ProfileGuard::enter(command);
+    let conns = read_lock(&db.rw);
+    let conn = if conns.readers.is_empty() {
+        lock(&conns.writer)
+    } else {
+        let n = conns.readers.len();
+        let start = conns.next_reader.fetch_add(1, Ordering::Relaxed) % n;
+        let mut chosen = None;
+        for offset in 0..n {
+            if let Ok(guard) = conns.readers[(start + offset) % n].try_lock() {
+                chosen = Some(guard);
+                break;
+            }
+        }
+        chosen.unwrap_or_else(|| lock(&conns.readers[start]))
+    };
+    if let Some(p) = prof.as_mut() {
+        p.mark_locked();
+    }
+    ensure_unchanged_throttled(&conns, &conn)?;
+    let read_only = conns.writer_read_only;
+    let result = guarded_read(&conn, command, |c| f(c, read_only));
+    drop(conn);
+    drop(conns);
+    drop(prof);
+    result
+}
+
 pub(crate) fn with_conn<T>(
     db: &Database,
     command: &str,
     f: impl FnOnce(&mut Connection) -> Result<T, AppError>,
 ) -> Result<T, AppError> {
     let mut prof = ProfileGuard::enter(command);
-    let mut conn = lock(&db.conn);
+    let conns = write_lock(&db.rw);
+    let mut conn = lock(&conns.writer);
     if let Some(p) = prof.as_mut() {
         p.mark_locked();
     }
-    crate::book_file::ensure_unchanged(&conn)?;
+    if let Err(e) = crate::book_file::ensure_unchanged(&conn) {
+        *lock(&conns.watched_identity) = None;
+        return Err(e);
+    }
     let changes_before = conn.total_changes();
     let result = guarded(&mut conn, command, f);
     let wrote = conn.total_changes() != changes_before;
     if wrote && result.is_ok() {
-        crate::book_file::keep_write_if_replaced(&conn)?;
+        if let Err(e) = crate::book_file::keep_write_if_replaced(&conn) {
+            *lock(&conns.watched_identity) = None;
+            return Err(e);
+        }
     }
     if wrote {
         crate::book_file::refresh(&conn);
     }
+    if !matches!(result, Err(AppError::BookChanged(_))) {
+        cache_watched_identity(&conns, &conn);
+    } else {
+        *lock(&conns.watched_identity) = None;
+    }
     // Swaps bump it under the same lock, so this is the book written to.
     let generation = db.generation.load(Ordering::SeqCst);
     drop(conn);
+    drop(conns);
     drop(prof);
     if wrote && !matches!(result, Err(AppError::BookChanged(_))) {
-        (db.on_write)(generation);
+        (db.on_write)(generation, mutation_domains(command));
     }
     result
 }
 
 /// [`with_conn`] for book swaps: no file check up front (switching away from,
-/// or reloading, a replaced book must work), and a successful closure starts
-/// watching whatever file the connection now has open. Never reports a write:
-/// the frontend adopts the new book, and refetches, from the swap's result.
-fn with_swap_conn<T>(
+/// or reloading, a replaced book must work), drops all old pooled readers
+/// before running so unlinked inodes and file locks are released, and a
+/// successful closure starts watching whatever file the connection now has open
+/// and rebuilds the reader pool. Never reports a write: the frontend adopts the
+/// new book, and refetches, from the swap's result.
+pub(crate) fn with_swap_conn<T>(
     db: &Database,
     command: &str,
     f: impl FnOnce(&mut Connection) -> Result<T, AppError>,
 ) -> Result<T, AppError> {
     let mut prof = ProfileGuard::enter(command);
-    let mut conn = lock(&db.conn);
+    let mut conns = write_lock(&db.rw);
+    // Drop old read-only connections before mutating or swapping the writer
+    // connection so unlinked inodes are freed and in-place restores/checkpoints
+    // never collide with open reader handles.
+    conns.readers.clear();
     if let Some(p) = prof.as_mut() {
         p.mark_locked();
     }
-    let result = guarded(&mut conn, command, f);
+    let result = {
+        let mut conn = lock(&conns.writer);
+        guarded(&mut conn, command, f)
+    };
     if result.is_ok() {
-        crate::book_file::watch(&conn);
+        let (read_only, readers, watched) = {
+            let conn = lock(&conns.writer);
+            crate::book_file::watch(&conn);
+            (
+                conn.is_readonly(rusqlite::MAIN_DB).unwrap_or(false),
+                open_reader_pool(&conn),
+                crate::book_file::watched_identity(&conn)
+                    .map(|(path, id)| (path, id, Instant::now())),
+            )
+        };
+        conns.writer_read_only = read_only;
+        conns.readers = readers;
+        *lock(&conns.watched_identity) = watched;
+    } else {
+        *lock(&conns.watched_identity) = None;
+        let readers = {
+            let conn = lock(&conns.writer);
+            // Rebuild readers only if the still-active book is unchanged on disk;
+            // if it was replaced, leave readers empty so none open the new inode.
+            if crate::book_file::ensure_unchanged(&conn).is_ok() {
+                open_reader_pool(&conn)
+            } else {
+                Vec::new()
+            }
+        };
+        conns.readers = readers;
     }
-    drop(conn);
+    drop(conns);
     drop(prof);
     result
+}
+
+fn guarded_read<T>(
+    conn: &Connection,
+    command: &str,
+    f: impl FnOnce(&Connection) -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(conn)));
+    match outcome {
+        Ok(result) => result,
+        Err(payload) => {
+            let message = panic_message(payload.as_ref());
+            log::error!("panic in {command}: {message}");
+            if !conn.is_autocommit() {
+                if let Err(e) = conn.execute_batch("ROLLBACK") {
+                    log::error!("rollback after panic in {command} failed: {e}");
+                }
+            }
+            Err(AppError::Internal(format!(
+                "Unexpected error in {command}: {message}"
+            )))
+        }
+    }
 }
 
 fn guarded<T>(
@@ -653,13 +994,6 @@ pub(crate) fn configure_read_only_connection(conn: &Connection) -> Result<()> {
 /// Open a book as the active one, read-only: [`connect_read_only`] plus the
 /// connection settings of [`connect_db`], keeping the file's journal mode.
 /// SQLite then refuses every write (`AppError::ReadOnly`).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "read-only opens promote the validation probe directly; kept for tests and reader pool"
-    )
-)]
 pub fn connect_book_read_only(db_path: &Path) -> Result<Connection> {
     let conn = connect_read_only(db_path)?;
     configure_read_only_connection(&conn)?;
@@ -695,20 +1029,32 @@ pub fn checkpoint(conn: &Connection) {
 /// created it) and recreates the current `SCHEMA`. Used by Settings → Clear
 /// all data and when creating a book over an existing file.
 pub fn clear_db(conn: &Connection) -> Result<()> {
-    let tables: Vec<String> = {
-        let mut stmt = conn.prepare(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
-        )?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
-        rows.collect::<Result<_>>()?
-    };
     let fk = ForeignKeysGuard::disable(conn)?;
-    let drops = tables.iter().try_for_each(|table| {
-        conn.execute_batch(&format!(
-            "DROP TABLE IF EXISTS \"{}\";",
-            table.replace('"', "\"\"")
-        ))
-    });
+    // Drop the FTS5 virtual table before scanning `sqlite_master`: SQLite drops
+    // its shadow tables (`tx_fts_*`) with it, and dropping shadow tables
+    // directly raises an error.
+    let drops = (|| -> Result<()> {
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS tx_fts;
+             DROP TABLE IF EXISTS tx_fts_ids;",
+        )?;
+        let tables: Vec<String> = {
+            let mut stmt = conn.prepare(
+                "SELECT name FROM sqlite_master
+                 WHERE type = 'table'
+                   AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
+                   AND name NOT LIKE 'tx\\_fts\\_%' ESCAPE '\\'",
+            )?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<Result<_>>()?
+        };
+        tables.iter().try_for_each(|table| {
+            conn.execute_batch(&format!(
+                "DROP TABLE IF EXISTS \"{}\";",
+                table.replace('"', "\"\"")
+            ))
+        })
+    })();
     // Restore foreign keys on every path: a failed drop (or panic) must not
     // leave the live connection with FK enforcement off (orphan handling
     // depends on real FK errors).
@@ -955,6 +1301,8 @@ mod tests {
             "tax_roles",
             "transaction_tags",
             "transactions",
+            "tx_fts",
+            "tx_fts_ids",
         ] {
             assert!(tables.contains(&expected.to_string()), "missing {expected}");
         }
@@ -966,6 +1314,7 @@ mod tests {
             "idx_splits_account_rec_tx",
             "idx_splits_tx_account",
             "idx_transactions_payee_date",
+            "idx_transactions_desc_lower_guid",
         ] {
             let count: i64 = conn
                 .query_row(
@@ -1214,7 +1563,7 @@ mod tests {
             message.contains("db::tests::panic_in_run_blocking_leaves_later_commands_working"),
             "{message}"
         );
-        assert!(!db.conn.is_poisoned());
+        assert!(!read_lock(&db.rw).writer.is_poisoned());
         // The panicked insert rolled back and the connection still serves.
         assert_eq!(count_rows(&db).unwrap(), 0);
     }
@@ -1231,7 +1580,7 @@ mod tests {
         ))
         .unwrap_err();
         assert_eq!(err.kind(), "internal");
-        assert!(lock(&db.conn).is_autocommit());
+        assert!(lock(&read_lock(&db.rw).writer).is_autocommit());
         assert_eq!(count_rows(&db).unwrap(), 0);
     }
 
@@ -1240,24 +1589,32 @@ mod tests {
         let db = shared_db();
         let poisoner = db.clone();
         std::thread::spawn(move || {
-            let _guard = lock(&poisoner.conn);
+            let conns = read_lock(&poisoner.rw);
+            let _guard = lock(&conns.writer);
             panic!("poison");
         })
         .join()
         .unwrap_err();
-        assert!(db.conn.is_poisoned());
+        assert!(read_lock(&db.rw).writer.is_poisoned());
         assert_eq!(count_rows(&db).unwrap(), 0);
     }
 
-    /// A database recording the generation of every reported write.
-    fn observed_db() -> (Arc<Database>, Arc<AtomicU64>, Arc<Mutex<Vec<u64>>>) {
+    /// A database recording the generation and domains of every reported write.
+    #[expect(clippy::type_complexity, reason = "compact test fixture tuple")]
+    fn observed_db() -> (
+        Arc<Database>,
+        Arc<AtomicU64>,
+        Arc<Mutex<Vec<(u64, Vec<String>)>>>,
+    ) {
         let conn = Connection::open_in_memory().unwrap();
         configure_connection(&conn, false).unwrap();
         init_db(&conn).unwrap();
         let generation = Arc::new(AtomicU64::new(3));
-        let writes: Arc<Mutex<Vec<u64>>> = Arc::default();
+        let writes: Arc<Mutex<Vec<(u64, Vec<String>)>>> = Arc::default();
         let sink = writes.clone();
-        let db = Database::new(conn, generation.clone(), move |g| lock(&sink).push(g));
+        let db = Database::new(conn, generation.clone(), move |g, d| {
+            lock(&sink).push((g, d))
+        });
         (Arc::new(db), generation, writes)
     }
 
@@ -1272,19 +1629,30 @@ mod tests {
     #[test]
     fn a_write_is_reported_once_with_its_generation_and_a_read_never() {
         let (db, generation, writes) = observed_db();
-        with_conn(&db, "test::write", |conn| {
+        with_conn(&db, "tags::rename_tag", |conn| {
             insert_tag(conn, "a")?;
             insert_tag(conn, "b")
         })
         .unwrap();
-        assert_eq!(*lock(&writes), [3], "one report per command");
+        assert_eq!(
+            *lock(&writes),
+            vec![(3, vec!["tags".to_string(), "transactions".to_string()])],
+            "one report per command"
+        );
 
         generation.fetch_add(1, Ordering::SeqCst);
         tauri::async_runtime::block_on(run_blocking(db.clone(), |conn| insert_tag(conn, "c")))
             .unwrap();
-        assert_eq!(*lock(&writes), [3, 4]);
+        assert_eq!(
+            lock(&writes).iter().map(|(g, _)| *g).collect::<Vec<_>>(),
+            [3, 4]
+        );
 
         with_conn(&db, "test::read", |conn| {
+            Ok(conn.query_row("SELECT COUNT(*) FROM tags", [], |r| r.get::<_, i64>(0))?)
+        })
+        .unwrap();
+        with_read_conn(&db, "test::pooled_read", |conn| {
             Ok(conn.query_row("SELECT COUNT(*) FROM tags", [], |r| r.get::<_, i64>(0))?)
         })
         .unwrap();
@@ -1297,7 +1665,7 @@ mod tests {
             Err(AppError::Validation("no".to_string()))
         })
         .unwrap_err();
-        assert_eq!(*lock(&writes), [3, 4]);
+        assert_eq!(lock(&writes).len(), 2);
     }
 
     #[test]
@@ -1307,8 +1675,8 @@ mod tests {
         let slot: Arc<std::sync::OnceLock<Arc<Database>>> = Arc::default();
         let free = Arc::new(Mutex::new(false));
         let (db_slot, seen) = (slot.clone(), free.clone());
-        let db = Arc::new(Database::new(conn, Arc::default(), move |_| {
-            *lock(&seen) = db_slot.get().unwrap().conn.try_lock().is_ok();
+        let db = Arc::new(Database::new(conn, Arc::default(), move |_, _| {
+            *lock(&seen) = db_slot.get().unwrap().rw.try_write().is_ok();
         }));
         slot.set(db.clone()).ok().unwrap();
         with_conn(&db, "test::write", |conn| insert_tag(conn, "a")).unwrap();
@@ -1326,7 +1694,11 @@ mod tests {
             Err(AppError::Internal("later step failed".to_string()))
         })
         .unwrap_err();
-        assert_eq!(*lock(&writes), [3], "committed work is shown");
+        assert_eq!(
+            lock(&writes).iter().map(|(g, _)| *g).collect::<Vec<_>>(),
+            [3],
+            "committed work is shown"
+        );
 
         with_conn(&db, "test::rolled_back", |conn| {
             with_tx_err(conn, || -> Result<(), AppError> {
@@ -1335,8 +1707,11 @@ mod tests {
             })
         })
         .unwrap_err();
-        assert_eq!(*lock(&writes), [3, 3]);
-        let tags: i64 = lock(&db.conn)
+        assert_eq!(
+            lock(&writes).iter().map(|(g, _)| *g).collect::<Vec<_>>(),
+            [3, 3]
+        );
+        let tags: i64 = lock(&read_lock(&db.rw).writer)
             .query_row("SELECT COUNT(*) FROM tags", [], |r| r.get(0))
             .unwrap();
         assert_eq!(tags, 1);
@@ -1352,7 +1727,7 @@ mod tests {
         crate::book_file::watch(&conn);
         let writes: Arc<Mutex<Vec<u64>>> = Arc::default();
         let sink = writes.clone();
-        let db = Database::new(conn, Arc::default(), move |g| lock(&sink).push(g));
+        let db = Database::new(conn, Arc::default(), move |g, _| lock(&sink).push(g));
         let incoming = dir.join("incoming.spendo");
         drop(connect_db(&incoming).unwrap());
         let err = with_conn(&db, "test::write", |conn| {
@@ -1375,8 +1750,15 @@ mod tests {
         let listener = include_str!("../../src/lib/features/book/book-mutations.ts");
         assert!(listener.contains(&format!("const BOOK_MUTATED = '{BOOK_MUTATED}';")));
         assert!(listener.contains("event.payload.bookGeneration"));
-        let payload = serde_json::to_value(BookMutated { book_generation: 3 }).unwrap();
-        assert_eq!(payload, serde_json::json!({ "bookGeneration": 3 }));
+        let payload = serde_json::to_value(BookMutated {
+            book_generation: 3,
+            domains: vec!["transactions".to_string()],
+        })
+        .unwrap();
+        assert_eq!(
+            payload,
+            serde_json::json!({ "bookGeneration": 3, "domains": ["transactions"] })
+        );
     }
 
     /// A swap's result already carries the new book to the frontend.
@@ -1393,12 +1775,162 @@ mod tests {
     #[test]
     fn clearing_a_book_is_reported_with_the_new_generation() {
         let (db, generation, writes) = observed_db();
-        with_conn(&db, "test::clear", |conn| {
+        with_conn(&db, "settings::clear_app_db", |conn| {
             clear_db(conn)?;
             generation.fetch_add(1, Ordering::SeqCst);
             Ok(())
         })
         .unwrap();
-        assert_eq!(*lock(&writes), [4]);
+        assert_eq!(*lock(&writes), vec![(4, vec!["all".to_string()])]);
+    }
+
+    #[test]
+    fn mutation_domains_cover_every_write_family() {
+        assert_eq!(
+            mutation_domains("transactions::create_transaction"),
+            vec!["transactions", "tags", "payees"]
+        );
+        assert_eq!(
+            mutation_domains("transactions::update_transaction"),
+            vec!["transactions", "tags", "payees"]
+        );
+        assert_eq!(
+            mutation_domains("transactions::delete_transaction"),
+            vec!["transactions", "tags", "payees"]
+        );
+        assert_eq!(
+            mutation_domains("attachments::add_attachments"),
+            vec!["transactions"]
+        );
+        assert_eq!(
+            mutation_domains("csv_import::statement::parse_statement_csv"),
+            vec!["settings"]
+        );
+        assert_eq!(
+            mutation_domains("settings::set_book_setting"),
+            vec!["settings"]
+        );
+        assert_eq!(
+            mutation_domains("reconcile::mark_reconcile_splits"),
+            vec!["reconcile"]
+        );
+        assert_eq!(
+            mutation_domains("reconcile::finish_reconciliation"),
+            vec!["reconcile", "transactions"]
+        );
+        assert_eq!(mutation_domains("settings::clear_app_db"), vec!["all"]);
+        assert_eq!(mutation_domains("undo::undo_change"), vec!["all"]);
+        assert_eq!(mutation_domains("csv_import::csv_commit"), vec!["all"]);
+        assert_eq!(
+            mutation_domains("schedules::post_due_schedules"),
+            vec!["all"]
+        );
+        assert_eq!(mutation_domains("unknown::command"), vec!["all"]);
+    }
+
+    #[test]
+    fn reader_pool_runs_concurrent_reads_and_rebuilds_on_swap() {
+        let (dir, path) = tmp_book("reader-pool");
+        let conn = connect_db(&path).unwrap();
+        init_db(&conn).unwrap();
+        insert_tag(&conn, "seed").unwrap();
+        crate::book_file::watch(&conn);
+
+        let db = Arc::new(Database::unobserved(conn));
+        assert_eq!(read_lock(&db.rw).readers.len(), READER_POOL_SIZE);
+
+        // Two reads enter `with_read_conn` simultaneously and meet at a barrier,
+        // proving they hold distinct pooled connections concurrently under `rw.read()`.
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let db = db.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                with_read_conn_ro(&db, "test::parallel_read", |conn, read_only| {
+                    assert!(!read_only, "writer is writable even though reader is RO");
+                    assert!(conn.is_readonly(rusqlite::MAIN_DB)?);
+                    barrier.wait();
+                    let cnt: i64 = conn.query_row("SELECT COUNT(*) FROM tags", [], |r| r.get(0))?;
+                    Ok(cnt)
+                })
+                .unwrap()
+            }));
+        }
+        for h in handles {
+            assert_eq!(h.join().unwrap(), 1);
+        }
+
+        // Swapping to a read-only file connection updates `writer_read_only`
+        // and rebuilds the reader pool; swapping to an in-memory placeholder
+        // clears the reader pool cleanly.
+        let ro_conn = connect_book_read_only(&path).unwrap();
+        with_swap_conn(&db, "test::swap_ro", |live| {
+            *live = ro_conn;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(read_lock(&db.rw).readers.len(), READER_POOL_SIZE);
+        with_read_conn_ro(&db, "test::check_ro", |_, read_only| {
+            assert!(read_only);
+            Ok(())
+        })
+        .unwrap();
+
+        let placeholder = open_placeholder().unwrap();
+        with_swap_conn(&db, "test::swap_mem", |live| {
+            *live = placeholder;
+            Ok(())
+        })
+        .unwrap();
+        assert!(read_lock(&db.rw).readers.is_empty());
+
+        drop(db);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn reads_throttle_stat_while_writes_detect_replacement_immediately() {
+        let (dir, path) = tmp_book("stat-throttle");
+        let conn = connect_db(&path).unwrap();
+        init_db(&conn).unwrap();
+        crate::book_file::watch(&conn);
+        let db = Database::unobserved(conn);
+
+        // Replace the file immediately after opening (within READ_STAT_TTL).
+        let incoming = dir.join("incoming.spendo");
+        let other = connect_db(&incoming).unwrap();
+        init_db(&other).unwrap();
+        drop(other);
+        std::fs::rename(&incoming, &path).unwrap();
+
+        // Within the 500 ms TTL, pooled reads skip `stat()`.
+        assert!(with_read_conn(&db, "test::read_cached", |_| Ok(())).is_ok());
+
+        // Expire the cached timestamp: the next read calls `stat()` and catches it.
+        {
+            let conns = read_lock(&db.rw);
+            let mut watched = lock(&conns.watched_identity);
+            if let Some((_, _, ref mut ts)) = *watched {
+                *ts = Instant::now() - READ_STAT_TTL - Duration::from_millis(50);
+            }
+        }
+        let err = with_read_conn(&db, "test::read_expired", |_| Ok(())).unwrap_err();
+        assert_eq!(err.kind(), "bookChanged");
+
+        // Writes ALWAYS `stat()` immediately, even when cache was just refreshed.
+        let conn2 = connect_db(&path).unwrap();
+        crate::book_file::watch(&conn2);
+        let db2 = Database::unobserved(conn2);
+        let incoming2 = dir.join("incoming2.spendo");
+        let other2 = connect_db(&incoming2).unwrap();
+        init_db(&other2).unwrap();
+        drop(other2);
+        std::fs::rename(&incoming2, &path).unwrap();
+        let err = with_conn(&db2, "test::write_immediate", |_| Ok(())).unwrap_err();
+        assert_eq!(err.kind(), "bookChanged");
+
+        drop((db, db2));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::attachments::PreparedAttachment;
-use crate::db::{run_blocking, run_io, with_tx_err, AppError, AppState};
+use crate::db::{run_blocking, run_io, run_read_blocking, with_tx_err, AppError, AppState};
 use crate::sql;
 use crate::units::{Units, VALUE_UNITS};
 use crate::utils;
@@ -405,15 +405,24 @@ pub(crate) fn is_reconcilable_type(account_type: &str) -> bool {
 /// cleared and reconciled splits in the visibility window, in its commodity.
 pub(crate) fn cleared_balance(conn: &Connection, account_guid: &str) -> Result<Units, AppError> {
     let signed = utils::signed_amount_expr(VALUE_UNITS, "a.account_type");
-    let query = format!(
-        "SELECT COALESCE(SUM({signed}), 0)
-         FROM splits s
-         JOIN transactions t ON t.guid = s.tx_guid
-         JOIN accounts a ON a.guid = s.account_guid
-         WHERE s.account_guid = ?1 AND COALESCE(s.reconcile_state, 'n') IN ('c', 'y')
-           AND {}",
-        utils::VISIBLE_TX_FILTER
-    );
+    let query = if utils::has_future_transactions(conn)? {
+        format!(
+            "SELECT COALESCE(SUM({signed}), 0)
+             FROM splits s
+             JOIN transactions t ON t.guid = s.tx_guid
+             JOIN accounts a ON a.guid = s.account_guid
+             WHERE s.account_guid = ?1 AND s.reconcile_state IN ('c', 'y')
+               AND {}",
+            utils::VISIBLE_TX_FILTER
+        )
+    } else {
+        format!(
+            "SELECT COALESCE(SUM({signed}), 0)
+             FROM splits s
+             JOIN accounts a ON a.guid = s.account_guid
+             WHERE s.account_guid = ?1 AND s.reconcile_state IN ('c', 'y')"
+        )
+    };
     let total = conn
         .prepare_cached(&query)?
         .query_row(params![account_guid], |row| row.get(0))?;
@@ -863,7 +872,7 @@ pub async fn fetch_reconcile_info(
     account_guid: String,
     statement_date: String,
 ) -> Result<ReconcileInfo, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         fetch_reconcile_info_inner(conn, &account_guid, &statement_date)
     })
     .await
@@ -913,7 +922,7 @@ pub async fn reopen_last_reconciliation(
 pub async fn fetch_reconcile_summaries(
     state: State<'_, AppState>,
 ) -> Result<Vec<ReconcileAccountSummary>, AppError> {
-    run_blocking(state.db.clone(), |conn| {
+    run_read_blocking(state.db.clone(), |conn| {
         fetch_reconcile_summaries_inner(conn)
     })
     .await

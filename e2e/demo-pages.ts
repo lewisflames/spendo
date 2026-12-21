@@ -48,6 +48,7 @@ const split = (
   guid: `${DEMO.transaction}-${key}`,
   accountGuid,
   accountName: findNode(accountGuid).name,
+  accountType: findNode(accountGuid).accountType,
   amount: toUnits(amount),
   quantity: null,
   commodity: 'EUR',

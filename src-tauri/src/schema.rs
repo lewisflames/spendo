@@ -9,7 +9,8 @@ pub(crate) const SCHEMA: &str = "
 -- split amounts are integer units (version 4); `book_meta` holds the
 -- compatibility minimums (version 5); prices record their source (version 6),
 -- hand-entered ones too (`manual`, version 7); finished reconciliations keep
--- their statement files (version 8); query performance indexes (version 9).
+-- their statement files (version 8); query performance indexes (version 9);
+-- FTS5 trigram search and description sort index (version 10).
 -- Account deletion stays guarded in `accounts_mut.rs`; the FKs back it up.
 CREATE TABLE IF NOT EXISTS commodities (
 	guid TEXT PRIMARY KEY,
@@ -66,6 +67,7 @@ CREATE TABLE IF NOT EXISTS prices (
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_transactions_post_date_guid ON transactions(post_date, guid);
+CREATE INDEX IF NOT EXISTS idx_transactions_desc_lower_guid ON transactions(COALESCE(LOWER(description), ''), guid);
 CREATE INDEX IF NOT EXISTS idx_splits_tx_account ON splits(tx_guid, account_guid);
 CREATE INDEX IF NOT EXISTS idx_splits_account_rec_tx ON splits(account_guid, COALESCE(reconcile_state, 'n'), tx_guid);
 CREATE INDEX IF NOT EXISTS idx_accounts_account_type ON accounts(account_type);
@@ -283,4 +285,245 @@ CREATE TABLE IF NOT EXISTS book_meta (
 	key TEXT PRIMARY KEY,
 	value INTEGER NOT NULL
 ) STRICT;
+
+-- Stable integer docids for `tx_fts` (version 10): an `INTEGER PRIMARY KEY`
+-- is never renumbered by `VACUUM`, so `tx_fts.rowid` stays permanently aligned
+-- with `tx_guid` for O(log N) trigger updates without a full virtual-table scan.
+CREATE TABLE IF NOT EXISTS tx_fts_ids (
+	docid INTEGER PRIMARY KEY,
+	tx_guid TEXT NOT NULL UNIQUE
+) STRICT;
+
+-- Full-text trigram search index over each transaction's description, num,
+-- notes, payee name, split memos and tag names (version 10).
+CREATE VIRTUAL TABLE IF NOT EXISTS tx_fts USING fts5(
+	tx_guid UNINDEXED,
+	text,
+	tokenize='trigram'
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_tx_ai AFTER INSERT ON transactions
+BEGIN
+	INSERT OR IGNORE INTO tx_fts_ids (tx_guid) VALUES (NEW.guid);
+	DELETE FROM tx_fts WHERE rowid = (SELECT docid FROM tx_fts_ids WHERE tx_guid = NEW.guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE id.tx_guid = NEW.guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_tx_au AFTER UPDATE OF description, num, notes, payee_guid ON transactions
+WHEN COALESCE(OLD.description, '') != COALESCE(NEW.description, '')
+  OR COALESCE(OLD.num, '') != COALESCE(NEW.num, '')
+  OR COALESCE(OLD.notes, '') != COALESCE(NEW.notes, '')
+  OR COALESCE(OLD.payee_guid, '') != COALESCE(NEW.payee_guid, '')
+BEGIN
+	DELETE FROM tx_fts WHERE rowid = (SELECT docid FROM tx_fts_ids WHERE tx_guid = NEW.guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE id.tx_guid = NEW.guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_tx_ad AFTER DELETE ON transactions
+BEGIN
+	DELETE FROM tx_fts WHERE rowid = (SELECT docid FROM tx_fts_ids WHERE tx_guid = OLD.guid);
+	DELETE FROM tx_fts_ids WHERE tx_guid = OLD.guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_splits_ai AFTER INSERT ON splits
+WHEN NEW.memo IS NOT NULL
+BEGIN
+	DELETE FROM tx_fts WHERE rowid = (SELECT docid FROM tx_fts_ids WHERE tx_guid = NEW.tx_guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE id.tx_guid = NEW.tx_guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_splits_au AFTER UPDATE OF memo, tx_guid ON splits
+WHEN COALESCE(OLD.memo, '') != COALESCE(NEW.memo, '')
+  OR OLD.tx_guid != NEW.tx_guid
+BEGIN
+	DELETE FROM tx_fts WHERE rowid IN (SELECT docid FROM tx_fts_ids WHERE tx_guid IN (OLD.tx_guid, NEW.tx_guid));
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE id.tx_guid IN (OLD.tx_guid, NEW.tx_guid);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_splits_ad AFTER DELETE ON splits
+WHEN OLD.memo IS NOT NULL
+BEGIN
+	DELETE FROM tx_fts WHERE rowid = (SELECT docid FROM tx_fts_ids WHERE tx_guid = OLD.tx_guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE id.tx_guid = OLD.tx_guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_tt_ai AFTER INSERT ON transaction_tags
+BEGIN
+	DELETE FROM tx_fts WHERE rowid = (SELECT docid FROM tx_fts_ids WHERE tx_guid = NEW.tx_guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE id.tx_guid = NEW.tx_guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_tt_ad AFTER DELETE ON transaction_tags
+BEGIN
+	DELETE FROM tx_fts WHERE rowid = (SELECT docid FROM tx_fts_ids WHERE tx_guid = OLD.tx_guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE id.tx_guid = OLD.tx_guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_payees_ai AFTER INSERT ON payees
+BEGIN
+	DELETE FROM tx_fts WHERE rowid IN (SELECT id.docid FROM tx_fts_ids id JOIN transactions t ON t.guid = id.tx_guid WHERE t.payee_guid = NEW.guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE t.payee_guid = NEW.guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_payees_au AFTER UPDATE OF name ON payees
+WHEN OLD.name != NEW.name
+BEGIN
+	DELETE FROM tx_fts WHERE rowid IN (SELECT id.docid FROM tx_fts_ids id JOIN transactions t ON t.guid = id.tx_guid WHERE t.payee_guid = NEW.guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE t.payee_guid = NEW.guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_payees_bd BEFORE DELETE ON payees
+BEGIN
+	DELETE FROM tx_fts WHERE rowid IN (SELECT id.docid FROM tx_fts_ids id JOIN transactions t ON t.guid = id.tx_guid WHERE t.payee_guid = OLD.guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		'' || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE t.payee_guid = OLD.guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_tags_ai AFTER INSERT ON tags
+BEGIN
+	DELETE FROM tx_fts WHERE rowid IN (SELECT id.docid FROM tx_fts_ids id JOIN transaction_tags tt ON tt.tx_guid = id.tx_guid WHERE tt.tag_guid = NEW.guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE t.guid IN (SELECT tt.tx_guid FROM transaction_tags tt WHERE tt.tag_guid = NEW.guid);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_tags_au AFTER UPDATE OF name ON tags
+WHEN OLD.name != NEW.name
+BEGIN
+	DELETE FROM tx_fts WHERE rowid IN (SELECT id.docid FROM tx_fts_ids id JOIN transaction_tags tt ON tt.tx_guid = id.tx_guid WHERE tt.tag_guid = NEW.guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE t.guid IN (SELECT tt.tx_guid FROM transaction_tags tt WHERE tt.tag_guid = NEW.guid);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tx_fts_tags_bd BEFORE DELETE ON tags
+BEGIN
+	DELETE FROM tx_fts WHERE rowid IN (SELECT id.docid FROM tx_fts_ids id JOIN transaction_tags tt ON tt.tx_guid = id.tx_guid WHERE tt.tag_guid = OLD.guid);
+	INSERT INTO tx_fts (rowid, tx_guid, text)
+	SELECT id.docid, t.guid,
+		COALESCE(t.description, '') || char(31) ||
+		COALESCE(t.num, '') || char(31) ||
+		COALESCE(t.notes, '') || char(31) ||
+		COALESCE((SELECT p.name FROM payees p WHERE p.guid = t.payee_guid), '') || char(31) ||
+		COALESCE((SELECT group_concat(m.memo, char(31)) FROM splits m WHERE m.tx_guid = t.guid AND m.memo IS NOT NULL), '') || char(31) ||
+		COALESCE((SELECT group_concat(g.name, char(31)) FROM transaction_tags tt JOIN tags g ON g.guid = tt.tag_guid WHERE tt.tx_guid = t.guid AND tt.tag_guid != OLD.guid), '')
+	FROM tx_fts_ids id
+	JOIN transactions t ON t.guid = id.tx_guid
+	WHERE t.guid IN (SELECT tt.tx_guid FROM transaction_tags tt WHERE tt.tag_guid = OLD.guid);
+END;
 ";

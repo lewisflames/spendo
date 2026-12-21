@@ -2,7 +2,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use crate::db::{run_blocking, with_tx_err, AppError, AppState};
+use crate::db::{run_blocking, run_read_blocking, with_tx_err, AppError, AppState};
 use crate::utils;
 
 /// One description-match rule: the first rule (by priority, then id) whose
@@ -330,7 +330,7 @@ pub(crate) fn resolve_account(
 #[tauri::command]
 #[specta::specta]
 pub async fn fetch_import_rules(state: State<'_, AppState>) -> Result<Vec<ImportRule>, AppError> {
-    run_blocking(state.db.clone(), fetch_import_rules_inner).await
+    run_read_blocking(state.db.clone(), fetch_import_rules_inner).await
 }
 
 #[tauri::command]

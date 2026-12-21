@@ -36,6 +36,7 @@ use crate::{
 /// least one entry in [`snapshots`]. `fetch_home_data` is `get_summary`, and
 /// the tax and realized-gains CSV exports reuse their pages' cores.
 const COVERED: &[&str] = &[
+    "bootstrap_session",
     "fetch_home_data",
     "fetch_net_worth_trend",
     "fetch_accounts",
@@ -51,6 +52,8 @@ const COVERED: &[&str] = &[
     "fetch_reconcile_info",
     "fetch_reconcile_summaries",
     "fetch_account_detail",
+    "fetch_account_overview",
+    "fetch_account_transactions",
     "fetch_account_balance_trend",
     "fetch_pnl_report",
     "fetch_pnl_trend",
@@ -61,6 +64,9 @@ const COVERED: &[&str] = &[
     "fetch_transit_check",
     "fetch_portfolio_data",
     "fetch_holding_detail",
+    "fetch_holding_overview",
+    "fetch_holding_transactions",
+    "fetch_holding_meta",
     "fetch_realized_gains",
     "search_global",
 ];
@@ -518,6 +524,10 @@ fn snapshots(c: &Connection, p: &Probe) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut add = |label: &str, value: String| out.push((label.to_string(), value));
 
+    add(
+        "bootstrap_session",
+        json("bootstrap", home::bootstrap_db_inner(c, false)),
+    );
     add("fetch_home_data", json("summary", home::get_summary(c)));
     add(
         "fetch_net_worth_trend",
@@ -637,6 +647,20 @@ fn snapshots(c: &Connection, p: &Probe) -> Vec<(String, String)> {
             ),
         );
         add(
+            &format!("fetch_account_overview {account}"),
+            json(
+                account,
+                account_detail::fetch_account_overview_inner(c, account),
+            ),
+        );
+        add(
+            &format!("fetch_account_transactions {account}"),
+            json(
+                account,
+                account_detail::fetch_account_transactions_inner(c, account, query(100)),
+            ),
+        );
+        add(
             &format!("fetch_account_balance_trend {account}"),
             json(
                 account,
@@ -649,6 +673,21 @@ fn snapshots(c: &Connection, p: &Probe) -> Vec<(String, String)> {
         json(
             "detail search",
             account_detail::fetch_account_detail_inner(
+                c,
+                "checking",
+                TxQuery {
+                    search: Some("probe"),
+                    date_to: Some(d),
+                    ..query(1)
+                },
+            ),
+        ),
+    );
+    add(
+        "fetch_account_transactions search",
+        json(
+            "txs search",
+            account_detail::fetch_account_transactions_inner(
                 c,
                 "checking",
                 TxQuery {
@@ -716,6 +755,27 @@ fn snapshots(c: &Connection, p: &Probe) -> Vec<(String, String)> {
         json(
             "holding",
             portfolio::fetch_holding_detail_inner(c, "aapl", 1, 100, None),
+        ),
+    );
+    add(
+        "fetch_holding_overview",
+        json(
+            "holding overview",
+            portfolio::fetch_holding_overview_inner(c, "aapl"),
+        ),
+    );
+    add(
+        "fetch_holding_transactions",
+        json(
+            "holding txs",
+            portfolio::fetch_holding_transactions_inner(c, "aapl", 1, 100, None),
+        ),
+    );
+    add(
+        "fetch_holding_meta",
+        json(
+            "holding meta",
+            portfolio::fetch_holding_meta_inner(c, "aapl"),
         ),
     );
     add(

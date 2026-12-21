@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use tauri::State;
 
-use crate::db::{run_blocking, AppError, AppState};
+use crate::db::{run_read_blocking, AppError, AppState};
 use crate::sql;
 use crate::units::{Units, VALUE_UNITS};
 use crate::utils;
@@ -222,7 +222,7 @@ pub(crate) fn fetch_transit_check_inner(
 #[tauri::command]
 #[specta::specta]
 pub async fn fetch_transit_check(state: State<'_, AppState>) -> Result<TransitCheck, AppError> {
-    run_blocking(state.db.clone(), |conn| {
+    run_read_blocking(state.db.clone(), |conn| {
         fetch_transit_check_inner(conn, chrono::Local::now().date_naive())
     })
     .await

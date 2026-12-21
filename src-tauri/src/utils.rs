@@ -162,6 +162,19 @@ pub const VISIBLE_TX_FILTER: &str = "t.post_date < date('now', 'localtime', '+1 
 /// with [`VISIBLE_TX_FILTER`].
 pub const VISIBLE_NOW_EXPR: &str = "date('now', 'localtime', '+1 day')";
 
+/// Whether the book holds any transaction dated past today's visibility window.
+/// Runs a ~0.02 ms covering-index seek on `idx_transactions_post_date_guid`.
+/// When `false` (the overwhelmingly common case), current-state balance and
+/// badge queries can aggregate `splits` directly without joining `transactions`.
+pub fn has_future_transactions(conn: &rusqlite::Connection) -> Result<bool, AppError> {
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM transactions WHERE post_date >= {now})",
+        now = VISIBLE_NOW_EXPR
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    stmt.query_row([], |row| row.get(0)).map_err(AppError::from)
+}
+
 /// Escape `%`, `_` and `\` in user input for LIKE patterns used together
 /// with `ESCAPE '\'`, so searching for a literal `%` matches a literal `%`
 /// instead of acting as a wildcard.

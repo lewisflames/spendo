@@ -15,7 +15,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use crate::db::{run_blocking, with_tx_err, AppError, AppState};
+use crate::db::{run_blocking, run_read_blocking, with_tx_err, AppError, AppState};
 use crate::fx;
 use crate::reports;
 use crate::tree;
@@ -599,7 +599,7 @@ pub async fn fetch_tax_summary(
     state: State<'_, AppState>,
     year: i32,
 ) -> Result<TaxSummary, AppError> {
-    run_blocking(state.db.clone(), move |conn| {
+    run_read_blocking(state.db.clone(), move |conn| {
         fetch_tax_summary_inner(conn, year)
     })
     .await
@@ -610,7 +610,7 @@ pub async fn fetch_tax_summary(
 pub async fn fetch_tax_roles(
     state: State<'_, AppState>,
 ) -> Result<Vec<TaxRoleAssignment>, AppError> {
-    run_blocking(state.db.clone(), fetch_tax_roles_inner).await
+    run_read_blocking(state.db.clone(), fetch_tax_roles_inner).await
 }
 
 #[tauri::command]
