@@ -6,6 +6,21 @@ export const navBadges = $state<{ value: NavBadges }>({
 });
 
 let requestSeq = 0;
+let navSeeded = false;
+
+/** Adopt a nav-badges snapshot from the backend (`bootstrap_session`) without an IPC. */
+export function setNavBadges(badges: NavBadges | null, markSeeded = false): void {
+  requestSeq += 1;
+  navBadges.value = badges ?? { dueSchedules: 0, unclearedTransactions: 0 };
+  navSeeded = markSeeded;
+}
+
+/** Consume the one-shot seeded flag so the layout skips its first redundant badge fetch after bootstrap. */
+export function consumeNavSeeded(): boolean {
+  if (!navSeeded) return false;
+  navSeeded = false;
+  return true;
+}
 
 /** Refresh the sidebar badges (the layout does after every write and
  * navigation). Failures keep the previous
@@ -13,6 +28,7 @@ let requestSeq = 0;
  * from an older refresh are dropped so a fast book switch cannot overwrite
  * the new book’s nav. */
 export async function refreshNav(): Promise<void> {
+  navSeeded = false;
   const seq = ++requestSeq;
   try {
     const badges = await fetchNavBadges();
@@ -29,8 +45,7 @@ export async function refreshNav(): Promise<void> {
  * sequence so an in-flight refresh for the old book is discarded.
  */
 export function resetNav(): void {
-  requestSeq += 1;
-  navBadges.value = { dueSchedules: 0, unclearedTransactions: 0 };
+  setNavBadges(null, false);
 }
 
 /** The sidebar's "Update available" entry: the newer version a check found,

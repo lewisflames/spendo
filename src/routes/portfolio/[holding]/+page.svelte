@@ -40,7 +40,12 @@
   import { tooltip } from '$lib/attachments/tooltip';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { appSettings, applyPageSize } from '$lib/stores/settings.svelte';
-  import { fetchHoldingDetail, fetchSymbolOverrides, setManualPricesOnly } from '$lib/tauri';
+  import {
+    fetchHoldingOverview,
+    fetchHoldingTransactions,
+    fetchSymbolOverrides,
+    setManualPricesOnly
+  } from '$lib/tauri';
   import { toast } from '$lib/components/ui/sonner';
   import { errMsg } from '$lib/utils/error';
   import SymbolOverrideDialog from '$lib/features/portfolio/symbol-override-dialog.svelte';
@@ -53,6 +58,7 @@
   import { ColumnsMenu } from '$lib/components/shared/columns-menu';
   import { useColumnVisibility } from '$lib/hooks/use-column-visibility.svelte';
   import PageSkeleton from '$lib/components/shared/page-skeleton.svelte';
+  import TableSkeleton from '$lib/components/shared/table-skeleton.svelte';
   import { bookWritable } from '$lib/features/book/read-only';
   import BookGate from '$lib/components/shared/book-gate.svelte';
   import DimWrapper from '$lib/components/shared/dim-wrapper.svelte';
@@ -102,19 +108,35 @@
     }
   );
 
-  const res = useAsyncData({
+  const overviewRes = useAsyncData({
     enabled: () => !!dbSession.value && !!holdingGuid,
+    cacheKey: () => (holdingGuid ? `holding-overview:${holdingGuid}` : null),
+    fetch: () => {
+      const g = holdingGuid;
+      if (!g) return Promise.reject(new Error('No holding selected'));
+      return fetchHoldingOverview(g);
+    },
+    label: 'We couldn’t load this holding'
+  });
+
+  const txRes = useAsyncData({
+    enabled: () => !!dbSession.value && !!holdingGuid,
+    cacheKey: () => {
+      if (!holdingGuid) return null;
+      void pageSeq;
+      return `holding-tx:${holdingGuid}:${untrack(() => pg)}:${pageSize}`;
+    },
     fetch: () => {
       const g = holdingGuid;
       if (!g) return Promise.reject(new Error('No holding selected'));
       void pageSeq;
-      return fetchHoldingDetail(
+      return fetchHoldingTransactions(
         g,
         untrack(() => pg),
         pageSize
       );
     },
-    label: 'We couldn’t load this holding',
+    label: 'We couldn’t load this holding’s activity',
     onSuccess: (result) => {
       // The backend clamps out-of-range pages; snap back to the valid page
       // without bumping `pageSeq` (we already have `result.page` in hand).
@@ -122,9 +144,9 @@
     }
   });
 
-  let notFound = $derived(res.data === null && res.errorKind === 'notFound');
+  let notFound = $derived(overviewRes.data === null && overviewRes.errorKind === 'notFound');
 
-  let holding = $derived(res.data?.holding ?? null);
+  let holding = $derived(overviewRes.data?.holding ?? null);
   let name = $derived(holding ? holdingLabel(holding) : 'Holding');
 
   let symbolDialogOpen = $state(false);
@@ -137,6 +159,7 @@
 
   const overridesRes = useAsyncData({
     enabled: () => !!dbSession.value && symbolOverridesRequested,
+    cacheKey: () => (symbolOverridesRequested ? 'portfolio:symbol-overrides' : null),
     fetch: fetchSymbolOverrides,
     label: 'We couldn’t load your symbols'
   });
@@ -199,9 +222,9 @@
   // Price history is stored in its original quote currency, so the chart and
   // its range stats are labeled in that currency rather than the report one.
   // Totals and per-share amounts stay in the report currency (see Option A).
-  let priceCurrency = $derived(res.data?.priceHistory[0]?.currency ?? currency);
+  let priceCurrency = $derived(overviewRes.data?.priceHistory[0]?.currency ?? currency);
   // Quote-currency 52W range, shown on the Price history chart instead of a KPI.
-  let priceRange = $derived(range52w(res.data?.priceHistory));
+  let priceRange = $derived(range52w(overviewRes.data?.priceHistory));
   let priceHistoryDescription = $derived(
     priceRange
       ? `Per-share price, quoted in ${priceCurrency} · 52W ${formatCurrency(priceRange.low, priceCurrency)} – ${formatCurrency(priceRange.high, priceCurrency)}`
@@ -215,16 +238,16 @@
 </svelte:head>
 
 <BookGate title="Holding" description="Price history, value trend and accounts">
-  {#if dbBootstrapping.value || (res.loading && !res.data && !res.error)}
+  {#if dbBootstrapping.value || (overviewRes.loading && !overviewRes.data && !overviewRes.error)}
     <div class="page-stack">
       <PageSkeleton variant="holding" />
     </div>
-  {:else if res.data}
-    {@const holding = res.data.holding}
+  {:else if overviewRes.data}
+    {@const holding = overviewRes.data.holding}
 
     <div class="page-stack">
-      {#if res.error}
-        <ErrorCard message={res.error} onRetry={() => res.reload()} />
+      {#if overviewRes.error}
+        <ErrorCard message={overviewRes.error} onRetry={() => overviewRes.reload()} />
       {/if}
       {#if overridesRes.error}
         <ErrorCard message={overridesRes.error} onRetry={() => overridesRes.reload()} />
@@ -277,7 +300,7 @@
           mnemonic={holding.mnemonic}
           currency={priceCurrency}
           entry={editingPrice}
-          priceHistory={res.data.priceHistory}
+          priceHistory={overviewRes.data.priceHistory}
           onSaved={() => {
             toast.success(editingPrice ? 'Price saved' : 'Price added');
           }}
@@ -289,7 +312,7 @@
           bind:open={dividendsDialogOpen}
           commodityGuid={holdingGuid ?? ''}
           mnemonic={holding.mnemonic}
-          linked={res.data.dividendAccounts}
+          linked={overviewRes.data.dividendAccounts}
           onSave={() => {
             toast.success('Dividend accounts saved');
           }}
@@ -297,13 +320,16 @@
       {/key}
 
       <!-- Charts (previous data stays visible, dimmed, while refetching) -->
-      <DimWrapper active={res.loading} class="grid grid-cols-1 gap-(--page-gap) @5xl:grid-cols-2">
+      <DimWrapper
+        active={overviewRes.loading}
+        class="grid grid-cols-1 gap-(--page-gap) @5xl:grid-cols-2"
+      >
         <TimeSeriesChart
           title="Price history"
           description={priceHistoryDescription}
           loading={false}
           emptyMessage="No prices yet. Set the Yahoo symbol and refresh, or add a price on the Prices tab."
-          data={res.data.priceHistory}
+          data={overviewRes.data.priceHistory}
           getX={getPriceX}
           yField="price"
           series={PRICE_SERIES}
@@ -314,7 +340,7 @@
           description="Market value vs cost basis over time"
           loading={false}
           emptyMessage="No performance data available."
-          data={res.data.valueTrend}
+          data={overviewRes.data.valueTrend}
           getX={getValueX}
           series={VALUE_SERIES}
           {currency}
@@ -345,7 +371,8 @@
                 <Switch
                   size="sm"
                   bind:checked={
-                    () => res.data?.manualPricesOnly ?? false, (v) => void toggleManualOnly(v)
+                    () => overviewRes.data?.manualPricesOnly ?? false,
+                    (v) => void toggleManualOnly(v)
                   }
                   disabled={!writable || savingManualOnly}
                 />
@@ -362,32 +389,41 @@
           </div>
         </div>
         <Tabs.Content value="activity">
-          <HoldingActivityTable
-            transactions={res.data.transactions}
-            {currency}
-            cols={activityCols}
-            loading={res.loading}
-            bind:page={() => pg, setPage}
-            total={res.data.total}
-            totalPages={res.data.totalPages}
-            onPageSizeChange={(size) => applyPageSize(size, setPage)}
-          />
+          {#if txRes.loading && !txRes.data}
+            <TableSkeleton cols={activityCols.visibleColumns.length + 2} rows={5} />
+          {:else if txRes.data}
+            {#if txRes.error}
+              <ErrorCard message={txRes.error} onRetry={() => txRes.reload()} />
+            {/if}
+            <HoldingActivityTable
+              transactions={txRes.data.transactions}
+              {currency}
+              cols={activityCols}
+              loading={txRes.loading}
+              bind:page={() => pg, setPage}
+              total={txRes.data.total}
+              totalPages={txRes.data.totalPages}
+              onPageSizeChange={(size) => applyPageSize(size, setPage)}
+            />
+          {:else if txRes.error}
+            <ErrorCard message={txRes.error} onRetry={() => txRes.reload()} />
+          {/if}
         </Tabs.Content>
         <Tabs.Content value="lots">
-          <HoldingLotsTable lots={res.data.openLots} />
+          <HoldingLotsTable lots={overviewRes.data.openLots} />
         </Tabs.Content>
         <Tabs.Content value="prices">
           <HoldingPricesTable
-            priceHistory={res.data.priceHistory}
+            priceHistory={overviewRes.data.priceHistory}
             {priceCurrency}
             cols={priceCols}
-            manualOnly={res.data.manualPricesOnly}
+            manualOnly={overviewRes.data.manualPricesOnly}
             onAdd={writable ? () => openPriceDialog(null) : undefined}
             onEdit={writable ? (entry) => openPriceDialog(entry) : undefined}
           />
         </Tabs.Content>
         <Tabs.Content value="dividends">
-          <HoldingDividendsTable dividends={res.data.dividendHistory} />
+          <HoldingDividendsTable dividends={overviewRes.data.dividendHistory} />
         </Tabs.Content>
       </Tabs.Root>
     </div>
@@ -407,7 +443,7 @@
         </Button>
       {/snippet}
     </EmptyState>
-  {:else if res.error}
-    <ErrorCard message={res.error} onRetry={() => res.reload()} />
+  {:else if overviewRes.error}
+    <ErrorCard message={overviewRes.error} onRetry={() => overviewRes.reload()} />
   {/if}
 </BookGate>

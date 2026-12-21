@@ -18,6 +18,7 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'accounts',
     fetch: fetchAccounts,
     label: 'We couldn’t load your accounts'
   });

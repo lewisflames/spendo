@@ -28,6 +28,7 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value && !!guid,
+    cacheKey: () => (guid ? `account-trend:${guid}` : null),
     // Reads `guid`, so navigating between accounts refetches automatically.
     fetch: () => fetchAccountBalanceTrend(guid),
     label: 'We couldn’t load the balance chart'

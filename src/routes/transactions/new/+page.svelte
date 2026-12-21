@@ -10,7 +10,7 @@
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import { dbSession } from '$lib/stores/db.svelte';
   import { loadAccountList } from '$lib/stores/catalog.svelte';
-  import { fetchHoldingDetail, fetchTransaction } from '$lib/tauri';
+  import { fetchHoldingMeta, fetchTransaction } from '$lib/tauri';
   import { parseRegisterPrefill, prefillSplits } from '$lib/features/accounts/register-entry';
   import { openAccount, openTransaction } from '$lib/utils/navigation';
   import { todayStr } from '$lib/utils/date-utils.svelte';
@@ -47,10 +47,11 @@
 
   const dividendRes = useAsyncData({
     enabled: () => !!dbSession.value && !!dividendGuid,
+    cacheKey: () => (dividendGuid ? `holding-meta:${dividendGuid}` : null),
     fetch: () => {
       const g = dividendGuid;
       if (!g) return Promise.reject(new Error('No holding selected'));
-      return fetchHoldingDetail(g, 1, 1);
+      return fetchHoldingMeta(g);
     },
     label: 'We couldn’t load this holding'
   });
@@ -60,12 +61,12 @@
   // first linked dividend account.
   let dividendPrefill = $derived.by(() => {
     const d = dividendRes.data;
-    if (!d || d.holding.commodityGuid !== dividendGuid) return null;
-    const account = [...d.holding.accounts].sort((a, b) => b.shares - a.shares)[0];
+    if (!d || d.commodityGuid !== dividendGuid) return null;
+    const account = [...d.accounts].sort((a, b) => b.shares - a.shares)[0];
     return {
-      commodityGuid: d.holding.commodityGuid,
-      mnemonic: d.holding.mnemonic,
-      description: `${d.holding.mnemonic} dividend`,
+      commodityGuid: d.commodityGuid,
+      mnemonic: d.mnemonic,
+      description: `${d.mnemonic} dividend`,
       splits: [
         ...(account
           ? [{ accountGuid: account.accountGuid, amount: ZERO_UNITS, memo: 'Dividend' }]
@@ -79,6 +80,7 @@
   // Only for the breadcrumb: shares the cached account list with the form.
   const accountsRes = useAsyncData({
     enabled: () => !!dbSession.value && !!registerPrefill,
+    cacheKey: () => (registerPrefill ? 'catalog:accounts' : null),
     fetch: loadAccountList,
     label: 'We couldn’t load your accounts'
   });

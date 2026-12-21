@@ -41,6 +41,7 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => `realized-gains:${year}`,
     fetch: () => fetchRealizedGains(year),
     label: 'We couldn’t load your realized gains'
   });

@@ -109,6 +109,7 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => `catalog:${noun}s`,
     fetch: () => fetch(),
     // Each page passes a fixed noun.
     label: untrack(() => `We couldn’t load your ${noun}s`)

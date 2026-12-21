@@ -70,11 +70,13 @@
 
   const rulesRes = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'import-rules',
     fetch: fetchImportRules,
     label: 'We couldn’t load your import rules'
   });
   const accountsRes = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'catalog:accounts',
     fetch: loadAccountList,
     label: 'We couldn’t load your accounts'
   });

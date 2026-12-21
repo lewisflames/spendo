@@ -2,7 +2,8 @@
   import { cn, type WithElementRef, type WithoutChildren } from '$lib/utils.js';
   import type { HTMLAttributes } from 'svelte/elements';
   import { getPayloadConfigFromPayload, useChart, type TooltipPayload } from './chart-utils.js';
-  import { getChartContext, Tooltip as TooltipPrimitive } from 'layerchart';
+  import { getChartContext } from 'layerchart';
+  import { Tooltip as TooltipPrimitive } from 'layerchart/svg';
   import ChartTooltipRow from './chart-tooltip-row.svelte';
   import { formatNumber } from '$lib/utils/format.svelte';
   import type { Snippet } from 'svelte';

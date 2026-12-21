@@ -84,7 +84,33 @@ export function createTransactionDraft({
     return keySeq;
   }
 
-  const lookup = (g: string) => getOptionByGuid().get(g);
+  // `SplitDetail` carries `accountType` and `commodity`, so edits and
+  // duplicates can resolve simple-vs-split mode synchronously on frame 1
+  // before `loadAccountList` finishes.
+  const initialAccountByGuid: Readonly<Record<string, PickerAccount>> = Object.fromEntries(
+    (initial?.splits ?? []).map((s) => [
+      s.accountGuid,
+      {
+        guid: s.accountGuid,
+        name: s.accountName,
+        display: s.accountName,
+        label: s.accountName,
+        parentPath: '',
+        searchText: '',
+        accountType: s.accountType,
+        code: s.accountCode,
+        description: s.accountDescription,
+        commodity: s.commodity,
+        placeholder: false
+      }
+    ])
+  );
+
+  const lookup = (g: string) =>
+    getOptionByGuid().get(g) ??
+    (!accountsLoaded() && Object.hasOwn(initialAccountByGuid, g)
+      ? initialAccountByGuid[g]
+      : undefined);
 
   // The edit page mounts this form only after the payload resolves, so the
   // initial prop is captured once; {#key} remounts when the transaction changes.
@@ -137,35 +163,60 @@ export function createTransactionDraft({
   let payee = $state(snapshot.payee);
   let tags = $state<string[]>(snapshot.tags);
   let splits = $state<SplitDraft[]>(snapshot.splits);
-  // A new blank transaction starts simple; anything else waits for the
-  // accounts, whose types decide whether its splits fit simple mode.
-  let entryMode = $state<EntryMode | null>(
-    untrack(() => {
-      if (startMode === 'split') return 'split';
-      if (!initial && !prefill) return 'simple';
-      const two = snapshot.splits.length === 2;
-      return two && snapshot.splits.every((s) => !s.showQuantity) ? null : 'split';
-    })
-  );
+  // Resolve initial entry mode synchronously when possible:
+  // - new blank transactions start simple;
+  // - edits and duplicates carry `SplitDetail.accountType`/`commodity`;
+  // - prefills resolve immediately when the account catalog is already warm.
+  const initialModeAndView = untrack((): { mode: EntryMode | null; view: SimpleView } => {
+    const defaultView: SimpleView = { kind: 'expense', accountIndex: 0, amount: '' };
+    if (startMode === 'split') return { mode: 'split', view: defaultView };
+    if (!initial && !prefill) return { mode: 'simple', view: defaultView };
+    const two = snapshot.splits.length === 2;
+    if (!two || snapshot.splits.some((s) => s.showQuantity)) {
+      return { mode: 'split', view: defaultView };
+    }
+    if (initial || accountsLoaded()) {
+      const view = readSimple(snapshot.splits, lookup);
+      return view ? { mode: 'simple', view } : { mode: 'split', view: defaultView };
+    }
+    return { mode: null, view: defaultView };
+  });
+
+  let entryMode = $state<EntryMode | null>(initialModeAndView.mode);
   // Simple mode's reading of the two splits; the splits stay the record.
-  let simple = $state<SimpleView>({ kind: 'expense', accountIndex: 0, amount: '' });
+  let simple = $state<SimpleView>(initialModeAndView.view);
   // Files picked before the transaction exists; attached right after save.
   let pendingAttachments = $state<string[]>([]);
   // Dirty baseline moves after "Save & add another" resets the form.
   let baseline = $state<TransactionSnapshot>(snapshot);
 
-  // Edits, duplicates and prefills open simple when their splits fit, once
-  // the account types are known. Nothing is written, so the form stays clean.
+  // Cold-start prefills resolve once the account catalog arrives; legacy edits
+  // whose split sits on a placeholder account also fall back to split mode once
+  // the full account tree is known. Nothing is written, so the form stays clean.
   $effect(() => {
-    if (entryMode !== null) return;
-    if (accountsLoaded()) {
-      const view = readSimple(
+    if (entryMode === null) {
+      if (accountsLoaded()) {
+        const view = readSimple(
+          untrack(() => splits),
+          lookup
+        );
+        if (view) simple = view;
+        entryMode = view ? 'simple' : 'split';
+      } else if (accountsError()) {
+        entryMode = 'split';
+      }
+      return;
+    }
+    if (
+      initial &&
+      entryMode === 'simple' &&
+      accountsLoaded() &&
+      !untrack(() => dirty) &&
+      readSimple(
         untrack(() => splits),
         lookup
-      );
-      if (view) simple = view;
-      entryMode = view ? 'simple' : 'split';
-    } else if (accountsError()) {
+      ) === null
+    ) {
       entryMode = 'split';
     }
   });

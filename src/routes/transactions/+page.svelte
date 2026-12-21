@@ -216,15 +216,6 @@
   });
   let allTags = $derived(tagsRes.data ?? []);
 
-  // Payees for the filter chip and the bulk dialog; refreshed via book-mutated after writes.
-  const payeesRes = useAsyncData({
-    enabled: () => !!dbSession.value,
-    cacheKey: () => 'catalog:payees',
-    fetch: loadPayees,
-    label: 'We couldn’t load your payees'
-  });
-  let allPayees = $derived(payeesRes.data ?? []);
-
   let rows = $derived(res.data?.transactions ?? []);
   let total = $derived(res.data?.total ?? 0);
   // Selecting only leads to bulk edits, so a read-only book offers neither.
@@ -235,6 +226,15 @@
     getTotal: () => total,
     getFilters: () => filters
   });
+
+  // Payees are only needed when filtering by a payee chip or opening Bulk edit.
+  const payeesRes = useAsyncData({
+    enabled: () => !!dbSession.value && (payeeGuid !== '' || bulk.bulkOpen),
+    cacheKey: () => (payeeGuid !== '' || bulk.bulkOpen ? 'catalog:payees' : null),
+    fetch: loadPayees,
+    label: 'We couldn’t load your payees'
+  });
+  let allPayees = $derived(payeesRes.data ?? []);
 
   // Accounts for the account and category filters and the bulk dialog.
   useAsyncData({

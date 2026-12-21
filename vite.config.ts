@@ -53,8 +53,11 @@ export default defineConfig({
               priority: 25
             },
             {
+              // Coalesce eager SVG chart runtime without pulling LayerChart's
+              // lazy-loaded Voronoi/Geo/Canvas/Annotations/Brush/Transform chunks
+              // back into the main charts bundle.
               name: 'charts',
-              test: /[\\/](?:node_modules[\\/](?:layerchart|d3-[^\\/]+)|src[\\/]lib[\\/]components[\\/]ui[\\/]chart)[\\/]/,
+              test: /[\\/](?:node_modules[\\/](?:layerchart[\\/]dist[\\/](?!components[\\/](?:Voronoi|Points|Labels|Legend|BrushContext|TransformContext|Annotation|Pattern|geo|charts[\\/](?:ChartAnnotations|DefaultTooltip)|[^\\/]+[\\/][^\\/]+\.(?:canvas|html)\.svelte)|contexts[\\/]canvas|states[\\/]geo)|d3-(?!geo|delaunay|quadtree)[^\\/]+)|src[\\/]lib[\\/]components[\\/]ui[\\/]chart)[\\/]/,
               priority: 20
             }
           ]

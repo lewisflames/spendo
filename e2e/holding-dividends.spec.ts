@@ -42,7 +42,7 @@ const MOCKS: BackendMocks = {
   },
   fetch_nav_badges: { dueSchedules: 0, unclearedTransactions: 0 },
   fetch_symbol_overrides: [],
-  fetch_holding_detail: {
+  fetch_holding_overview: {
     holding: HOLDING,
     dividendHistory: [
       { txGuid: 't-d1', postDate: '2024-03-01', description: 'AAPL dividend', amount: 34 }
@@ -53,7 +53,9 @@ const MOCKS: BackendMocks = {
     ],
     priceHistory: [],
     manualPricesOnly: false,
-    valueTrend: [],
+    valueTrend: []
+  },
+  fetch_holding_transactions: {
     transactions: [],
     total: 0,
     page: 1,

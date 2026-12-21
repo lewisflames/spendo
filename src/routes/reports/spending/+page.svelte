@@ -56,6 +56,10 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value && !!range.dateFrom && !!range.dateTo && range.rangeValid,
+    cacheKey: () =>
+      range.dateFrom && range.dateTo && range.rangeValid
+        ? `spending:${range.dateFrom}:${range.dateTo}:${category}`
+        : null,
     fetch: () => {
       const { prevFrom, prevTo } = computePrevRange(range.dateFrom, range.dateTo);
       return fetchSpendingReport({

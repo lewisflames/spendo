@@ -15,22 +15,19 @@
   import {
     dbSession,
     dbBootstrapping,
-    ensureDbSessionLoaded,
-    loadActiveBook,
+    bootstrapAppSession,
     activeBookPath,
     bookRevision,
     dataRevision
   } from '$lib/stores/db.svelte';
-  import { loadBookSettings } from '$lib/stores/book-settings.svelte';
   import { NAV_CHORD_TARGETS } from '$lib/features/nav/nav-items';
-  import { refreshNav } from '$lib/stores/nav.svelte';
+  import { consumeNavSeeded, refreshNav } from '$lib/stores/nav.svelte';
   import { toggleSidebar } from '$lib/stores/sidebar.svelte';
   import { startAutoUpdateChecks } from '$lib/stores/updates.svelte';
-  import { loadTitleBar } from '$lib/stores/title-bar.svelte';
-  import { autoPostForBook } from '$lib/features/schedules/auto-post';
+  import { autoPostForBook, skipAutoPostForBook } from '$lib/features/schedules/auto-post';
   import {
     listenForOpenRequests,
-    openRequestedBook,
+    openBookAt,
     reloadBookIfChanged
   } from '$lib/features/book/book-actions';
   import { listenForBookMutations } from '$lib/features/book/book-mutations';
@@ -42,7 +39,7 @@
   import LayoutNotices, { type LayoutNotice } from '$lib/components/layout/layout-notices.svelte';
   import ReadOnlyBanner from '$lib/components/layout/read-only-banner.svelte';
   import BookHolderBanner from '$lib/components/layout/book-holder-banner.svelte';
-  import { bookHolder, refreshBookHolder } from '$lib/stores/book-holder.svelte';
+  import { bookHolder, refreshBookHolder, setBookHolder } from '$lib/stores/book-holder.svelte';
   import SyncConflictBanner from '$lib/components/layout/sync-conflict-banner.svelte';
   import {
     dismissedSyncConflicts,
@@ -97,25 +94,34 @@
 
   const prefersDark = new MediaQuery('(prefers-color-scheme: dark)');
 
-  // Bootstrap DB state and active book path in parallel, then preload book
-  // settings only when a book is actually open (skipping placeholder reads on
-  // book-less startup). Rejections are deliberately swallowed here: `db` resets
-  // its bootstrap flag so a later navigation retries, and pages surface their
-  // own errors. A book another launch asked to open waits until bootstrap
-  // settles so it sees the active path and doesn't race startup.
+  // Cold boot in one IPC (`bootstrap_session`): adopts session summary, active
+  // book path, settings, nav badges, presence holder, and desktop title bar
+  // atomically. Any due auto-post schedules run before the session is published
+  // so Overview never fetches twice on launch. A launch-requested book opens
+  // right after bootstrap settles.
   $effect(() => {
-    const sessionAndSettings = ensureDbSessionLoaded().then(() =>
-      dbSession.value ? loadBookSettings() : undefined
-    );
-    void Promise.allSettled([sessionAndSettings, loadActiveBook()]).then(() => {
-      if (isTauri()) void openRequestedBook();
-    });
-  });
-
-  // Whether this window has the desktop's decorations or Spendo's own bar
-  // (Linux), which decides what the title bar draws.
-  $effect(() => {
-    if (isTauri()) void loadTitleBar();
+    const desktop = isTauri();
+    void bootstrapAppSession({
+      isDesktop: desktop,
+      onBeforeAdopt: async (result) => {
+        const path = result.summary ? result.activeBookPath : null;
+        if (!path || result.summary?.readOnly) {
+          skipAutoPostForBook(null);
+          return false;
+        }
+        if ((result.navBadges?.dueSchedules ?? 0) === 0) {
+          skipAutoPostForBook(path);
+          return false;
+        }
+        return (await autoPostForBook(path)) > 0;
+      }
+    })
+      .then(({ pendingBookOpen }) => {
+        if (desktop && pendingBookOpen && pendingBookOpen !== activeBookPath.value) {
+          void openBookAt(pendingBookOpen);
+        }
+      })
+      .catch(() => {});
   });
 
   // Launching Spendo again hands over to this window (single instance), with
@@ -186,12 +192,12 @@
       : null
   );
 
-  // Another device holding the book (device presence) made it read-only:
-  // asked again whenever the session changes (open, reload, take over).
+  // Presence holder arrives with `bootstrap_session` and every `OpenedBook`;
+  // clear any stale holder if the session becomes writable or closes.
   $effect(() => {
-    const readOnly = dbSession.value?.summary.readOnly ?? false;
-    void dbSession.value;
-    untrack(() => void refreshBookHolder(readOnly));
+    if (!dbSession.value?.summary.readOnly && bookHolder.value !== null) {
+      setBookHolder(null);
+    }
   });
 
   // One notice area above every page, most severe first: a read-only book
@@ -255,19 +261,21 @@
 
   // Keep the sidebar badges current: they refresh when a book opens, after
   // every swap or write, and when the local date rolls over at midnight.
+  // Cold boot adopts `navBadges` from `bootstrap_session` and skips this first run.
   $effect(() => {
     if (!hasSession) return;
     void bookRevision.value;
     void dataRevision.value;
     void sharedToday.value;
     untrack(() => {
+      if (consumeNavSeeded()) return;
       void refreshNav();
     });
   });
 
-  // Auto-post schedules catch up once per opened book.
+  // Auto-post schedules catch up once per opened writable book.
   $effect(() => {
-    const path = dbSession.value ? activeBookPath.value : null;
+    const path = dbSession.value && !dbSession.value.summary.readOnly ? activeBookPath.value : null;
     untrack(() => void autoPostForBook(path));
   });
 

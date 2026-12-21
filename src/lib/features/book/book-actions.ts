@@ -3,9 +3,10 @@ import { resolve } from '$app/paths';
 import { page } from '$app/state';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
-import { basename } from '@tauri-apps/api/path';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { toast } from '$lib/components/ui/sonner';
+import { resetReadCache } from '$lib/hooks/use-async-data.svelte';
+import { setBookHolder } from '$lib/stores/book-holder.svelte';
 import {
   activeBookPath,
   bookRevision,
@@ -17,7 +18,7 @@ import {
 import { resetCatalog } from '$lib/stores/catalog.svelte';
 import { resetNav } from '$lib/stores/nav.svelte';
 import { rememberBook } from '$lib/stores/recent-books.svelte';
-import { loadBookSettings, resetBookSettings } from '$lib/stores/book-settings.svelte';
+import { resetBookSettings, setBookSettings } from '$lib/stores/book-settings.svelte';
 import { appSettings } from '$lib/stores/settings.svelte';
 import { confirmDiscardIfDirty, clearDiscardWaiver } from '$lib/stores/unsaved-changes.svelte';
 import {
@@ -31,7 +32,7 @@ import {
   takePendingBookOpen,
   type OpenedBook
 } from '$lib/tauri';
-import { ensureSpendoExtension } from '$lib/utils/book';
+import { bookDisplayName, ensureSpendoExtension } from '$lib/utils/book';
 import { defaultCurrencyForLocale } from '$lib/utils/currency';
 import { errMsg } from '$lib/utils/error';
 
@@ -45,32 +46,25 @@ const SAVE_FILTER = { name: 'Spendo book', extensions: ['spendo'] };
  */
 let switching = false;
 
-/** Keep book-scoped settings in sync after a swap; failures get a toast but
- * must not turn a successful switch into an error. */
-async function reloadBookSettings() {
-  try {
-    await loadBookSettings(true);
-  } catch (e: unknown) {
-    toast.error(errMsg(e, 'We couldn’t load your book settings'));
-  }
-}
-
-/** Shared success tail of every book switch: load the new book’s settings,
- * adopt the session, bump `bookRevision` (so layout-mounted components drop
- * cached book data), navigate home when requested while pausing `useAsyncData`
- * so the outgoing route fires no doomed queries, and announce. The `switching`
- * guard is the caller’s job. */
+/** Shared success tail of every book switch: adopt the new book’s settings,
+ * holder, and session synchronously from `OpenedBook`, drop stale read cache,
+ * bump `bookRevision` (so layout-mounted components drop cached book data),
+ * navigate home when requested while pausing `useAsyncData` so the outgoing
+ * route fires no doomed queries, and announce. The `switching` guard is the
+ * caller’s job. */
 async function activateBook(
   path: string,
   book: OpenedBook,
   message: string,
   { goHome = false }: { goHome?: boolean } = {}
 ): Promise<void> {
-  await reloadBookSettings();
   const home = resolve('/');
   bookSwitching.value = true;
   try {
+    setBookSettings(book.settings);
+    setBookHolder(book.bookHolder);
     resetNav();
+    resetReadCache();
     setDbSession(book);
     setActiveBookPath(path);
     bookRevision.value += 1;
@@ -111,7 +105,7 @@ async function openBookAtPath(path: string): Promise<boolean> {
   switching = true;
   try {
     const result = await openBook(path);
-    await activateBook(path, result, `Opened ${await basename(path)}`, { goHome: true });
+    await activateBook(path, result, `Opened ${bookDisplayName(path)}`, { goHome: true });
     return true;
   } catch (e: unknown) {
     toast.error(errMsg(e, 'We couldn’t open that book'));
@@ -204,7 +198,7 @@ export async function saveBookAsViaDialog(): Promise<boolean> {
   switching = true;
   try {
     const result = await saveBookAs(file);
-    await activateBook(file, result, `Book saved as ${await basename(file)}`);
+    await activateBook(file, result, `Book saved as ${bookDisplayName(file)}`);
     return true;
   } catch (e: unknown) {
     toast.error(errMsg(e, 'We couldn’t save that book'));
@@ -229,6 +223,8 @@ export async function closeActiveBook(): Promise<boolean> {
       await closeBook();
       resetNav();
       resetCatalog();
+      resetReadCache();
+      setBookHolder(null);
       setDbSession(null);
       setActiveBookPath(null);
       resetBookSettings();
@@ -282,8 +278,10 @@ export function reloadBookIfChanged(): Promise<boolean> {
       const wasReadOnly = dbSession.value?.summary.readOnly ?? false;
       const result = await reloadChangedBook();
       if (!result) return false;
-      await reloadBookSettings();
+      setBookSettings(result.settings);
+      setBookHolder(result.bookHolder);
       resetNav();
+      resetReadCache();
       setDbSession(result);
       bookRevision.value += 1;
       // A reload also follows who holds the book (device presence).
@@ -316,8 +314,10 @@ export async function takeOverActiveBook(): Promise<boolean> {
   switching = true;
   try {
     const result = await takeOverBook();
-    await reloadBookSettings();
+    setBookSettings(result.settings);
+    setBookHolder(result.bookHolder);
     resetNav();
+    resetReadCache();
     setDbSession(result);
     bookRevision.value += 1;
     toast.success('You can edit this book here now');

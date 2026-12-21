@@ -19,6 +19,7 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'transit-check',
     fetch: fetchTransitCheck,
     label: 'We couldn’t check this account’s transfers'
   });

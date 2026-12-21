@@ -247,7 +247,7 @@ export const DEMO_PAGES = {
   ],
   fetch_payee_template: null,
 
-  fetch_account_detail: {
+  fetch_account_overview: {
     account: {
       guid: DEMO.account,
       name: 'Checking',
@@ -271,11 +271,6 @@ export const DEMO_PAGES = {
       clearedBalance: sumUnits([findNode(DEMO.account).balance, toUnits(-2620.2)]),
       lastReconciledDate: '2026-09-30'
     },
-    transactions: ledger(),
-    total: 1214,
-    page: 1,
-    pageSize: 25,
-    totalPages: 49,
     subtree: null,
     parent: {
       guid: 'acct-current',
@@ -283,6 +278,13 @@ export const DEMO_PAGES = {
       description: null,
       balance: findNode('acct-current').balance
     }
+  },
+  fetch_account_transactions: {
+    transactions: ledger(),
+    total: 1214,
+    page: 1,
+    pageSize: 25,
+    totalPages: 49
   },
   fetch_account_balance_trend: DEMO_BOOK.fetch_net_worth_trend.map(({ date }, i) => ({
     date,
@@ -415,7 +417,7 @@ export const DEMO_PAGES = {
       symbol: 'VWRL.AS'
     }
   ],
-  fetch_holding_detail: {
+  fetch_holding_overview: {
     holding: HOLDING,
     dividendHistory: [
       {
@@ -460,7 +462,9 @@ export const DEMO_PAGES = {
       { guid: 'p-1', date: '2026-09-18', price: 124.5, currency: 'EUR', source: null }
     ],
     manualPricesOnly: false,
-    valueTrend: DEMO_BOOK.fetch_portfolio_data.valueTrend,
+    valueTrend: DEMO_BOOK.fetch_portfolio_data.valueTrend
+  },
+  fetch_holding_transactions: {
     transactions: [
       {
         guid: 'tx-buy',
@@ -493,6 +497,22 @@ export const DEMO_PAGES = {
     page: 1,
     pageSize: 25,
     totalPages: 1
+  },
+  fetch_holding_meta: {
+    commodityGuid: HOLDING.commodityGuid,
+    mnemonic: HOLDING.mnemonic,
+    fullName: HOLDING.fullName,
+    namespace: HOLDING.namespace,
+    accounts: HOLDING.accounts.map(
+      ({ accountGuid, accountName, accountDescription, accountCode, shares }) => ({
+        accountGuid,
+        accountName,
+        accountDescription,
+        accountCode,
+        shares
+      })
+    ),
+    dividendAccounts: [{ accountGuid: 'inc-dividends', accountName: 'Dividends' }]
   },
   fetch_realized_gains: {
     year: YEAR,

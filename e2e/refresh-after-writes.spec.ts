@@ -133,7 +133,7 @@ const BOOK: BackendMocks = {
   ]),
   fetch_reconcile_statements: { pending: [], finished: [] },
   fetch_account_balance_trend: [],
-  fetch_account_detail: {
+  fetch_account_overview: {
     account: {
       guid: 'bank',
       name: 'Bank',
@@ -155,13 +155,15 @@ const BOOK: BackendMocks = {
       clearedBalance: ZERO_UNITS,
       lastReconciledDate: null
     },
+    subtree: null,
+    parent: null
+  },
+  fetch_account_transactions: {
     transactions: [],
     total: 0,
     page: 1,
     pageSize: 25,
-    totalPages: 1,
-    subtree: null,
-    parent: null
+    totalPages: 1
   }
 };
 
@@ -210,9 +212,15 @@ async function openPage(page: Page, path: string, mocks: BackendMocks = {}) {
 
 /** Something wrote to the book: what reads answer from now on, then the event
  * `db::with_conn` emits (several for several commands). */
-async function write(page: Page, answers: BackendMocks, generation = GENERATION, events = 1) {
+async function write(
+  page: Page,
+  answers: BackendMocks,
+  generation = GENERATION,
+  events = 1,
+  domains?: string[]
+) {
   await page.evaluate(
-    ({ answers, generation, events }) => {
+    ({ answers, generation, events, domains }) => {
       const w = window as unknown as Shell;
       Object.assign(w.__answers, answers);
       for (let i = 0; i < events; i += 1) {
@@ -220,12 +228,12 @@ async function write(page: Page, answers: BackendMocks, generation = GENERATION,
           w.__TAURI_INTERNALS__.runCallback(id, {
             event: 'book-mutated',
             id: 0,
-            payload: { bookGeneration: generation }
+            payload: { bookGeneration: generation, ...(domains ? { domains } : {}) }
           });
         }
       }
     },
-    { answers, generation, events }
+    { answers, generation, events, domains }
   );
 }
 
@@ -272,19 +280,35 @@ test('a write refreshes the page, the summary and the badges once, then stays qu
   await expect(page.getByRole('link', { name: 'Corner shop, renamed' })).toBeVisible();
   await expect(page.getByText('EUR · 41 transactions')).toBeVisible();
 
-  // The new summary, or a read, must not set off another round.
+  // The new summary, or a read, must not set off another round. Payees load
+  // lazily on `/transactions` only when filtering by payee or bulk editing.
   await settled(page);
   for (const cmd of [
     'fetch_transactions',
     'fetch_transaction_heatmap',
     'fetch_account_list',
     'fetch_tags',
-    'fetch_payees',
     'fetch_home_data',
     'fetch_nav_badges'
   ]) {
     expect(await count(page, cmd), cmd).toBe(1);
   }
+  expect(await count(page, 'fetch_payees'), 'fetch_payees').toBe(0);
+});
+
+test('non-summary domain writes keep account catalog hot and skip session refresh', async ({
+  page
+}) => {
+  await openPage(page, '/transactions');
+  await expect(page.getByRole('link', { name: 'Corner shop' })).toBeVisible();
+  await resetCalls(page);
+
+  await write(page, {}, GENERATION, 1, ['reconcile']);
+  await expect.poll(() => count(page, 'fetch_transactions')).toBe(1);
+  await settled(page);
+  expect(await count(page, 'fetch_home_data')).toBe(0);
+  expect(await count(page, 'fetch_account_list')).toBe(0);
+  expect(await count(page, 'fetch_tags')).toBe(0);
 });
 
 test('a write to a book that is no longer open is ignored', async ({ page }) => {
@@ -409,7 +433,8 @@ test('an open dialog and the register entry row keep what was typed', async ({ p
   await resetCalls(page);
 
   await write(page, {});
-  await expect.poll(() => count(page, 'fetch_account_detail')).toBe(1);
+  await expect.poll(() => count(page, 'fetch_account_transactions')).toBe(1);
+  await expect.poll(() => count(page, 'fetch_account_overview')).toBe(1);
   await settled(page);
   await expect(amount).toHaveValue('-12.50');
   await expect(amount).toBeFocused();
@@ -420,7 +445,8 @@ test('an open dialog and the register entry row keep what was typed', async ({ p
   await dialog.getByLabel('Name').fill('Renamed');
   await resetCalls(page);
   await write(page, {});
-  await expect.poll(() => count(page, 'fetch_account_detail')).toBe(1);
+  await expect.poll(() => count(page, 'fetch_account_transactions')).toBe(1);
+  await expect.poll(() => count(page, 'fetch_account_overview')).toBe(1);
   await settled(page);
   await expect(dialog.getByLabel('Name')).toHaveValue('Renamed');
 });

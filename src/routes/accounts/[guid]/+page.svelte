@@ -22,7 +22,7 @@
     saveBookSetting
   } from '$lib/stores/book-settings.svelte';
   import { errMsg } from '$lib/utils/error';
-  import { fetchAccountDetail } from '$lib/tauri';
+  import { fetchAccountOverview, fetchAccountTransactions } from '$lib/tauri';
   import { clampZero, sessionCurrency } from '$lib/utils/format.svelte';
   import { fromUnits, ZERO_UNITS } from '$lib/utils/units';
   import WriteButton from '$lib/components/shared/write-button.svelte';
@@ -38,6 +38,7 @@
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { useResetPageOnChange } from '$lib/hooks/use-page-reset.svelte';
   import { useTableSort } from '$lib/hooks/use-table-sort.svelte';
+  import ErrorCard from '$lib/components/shared/error-card.svelte';
   import PageHeaderSkeleton from '$lib/components/shared/page-header-skeleton.svelte';
   import ChartSkeleton from '$lib/components/shared/chart-skeleton.svelte';
   import TableSkeleton from '$lib/components/shared/table-skeleton.svelte';
@@ -133,14 +134,31 @@
     }
   );
 
-  const res = useAsyncData({
+  const overviewRes = useAsyncData({
     enabled: () => !!dbSession.value && !!guid,
+    cacheKey: () => (guid ? `account-overview:${guid}` : null),
+    fetch: () => {
+      const g = guid;
+      if (!g) return Promise.reject(new Error('No account selected'));
+      return fetchAccountOverview(g);
+    },
+    label: 'We couldn’t load this account'
+  });
+
+  const txRes = useAsyncData({
+    enabled: () => !!dbSession.value && !!guid,
+    cacheKey: () => {
+      if (!guid) return null;
+      void pageSeq;
+      const requestedPage = untrack(() => pg);
+      return `account-tx:${guid}:${requestedPage}:${pageSize}:${dateFrom}:${dateTo}:${search.value}:${sortBy}:${sortDir}`;
+    },
     fetch: () => {
       const g = guid;
       if (!g) return Promise.reject(new Error('No account selected'));
       void pageSeq;
       const requestedPage = untrack(() => pg);
-      return fetchAccountDetail(
+      return fetchAccountTransactions(
         g,
         requestedPage,
         pageSize,
@@ -161,7 +179,7 @@
   let createOpen = $state(false);
 
   let editInitial = $derived.by((): AccountInitial | null => {
-    const a = res.data?.account;
+    const a = overviewRes.data?.account;
     if (!a) return null;
     return {
       name: a.name,
@@ -178,23 +196,27 @@
   // always, the inline row where two value-only splits are enough. A
   // read-only one keeps Add transaction, disabled, and hides the rest.
   let writable = $derived(bookWritable());
-  let canAdd = $derived(!!res.data && !res.data.account.placeholder);
+  let canAdd = $derived(!!overviewRes.data && !overviewRes.data.account.placeholder);
   let inlineAccount = $derived(
-    writable && res.data && canEnterInline(res.data.account) ? res.data.account : null
+    writable && overviewRes.data && canEnterInline(overviewRes.data.account)
+      ? overviewRes.data.account
+      : null
   );
-  // Direct children come with the detail payload — no second full-tree fetch.
-  let subAccounts = $derived(res.data?.account.childAccounts ?? []);
+  // Direct children come with the overview payload — no second full-tree fetch.
+  let subAccounts = $derived(overviewRes.data?.account.childAccounts ?? []);
 
-  let currentBalance = $derived(res.data?.account.balance ?? ZERO_UNITS);
+  let currentBalance = $derived(overviewRes.data?.account.balance ?? ZERO_UNITS);
 
-  let subtreeNode = $derived(res.data?.subtree ?? null);
-  let parentInfo = $derived(res.data?.parent ?? null);
+  let subtreeNode = $derived(overviewRes.data?.subtree ?? null);
+  let parentInfo = $derived(overviewRes.data?.parent ?? null);
   let hasPieData = $derived(
     !!subtreeNode &&
       subtreeNode.children.some((c) => Math.abs(clampZero(fromUnits(c.balance))) >= 0.005)
   );
 
-  let loadingInitial = $derived((res.loading || dbBootstrapping.value) && !res.data);
+  let loadingInitial = $derived(
+    (overviewRes.loading || dbBootstrapping.value) && !overviewRes.data
+  );
   let showPie = $derived(!loadingInitial && hasPieData);
 
   let breadcrumbs = $derived([
@@ -228,7 +250,7 @@
   }
 
   let moreActions = $derived.by((): OverflowAction[] => {
-    const a = res.data?.account;
+    const a = overviewRes.data?.account;
     if (!a || !guid || !writable) return [];
     return [
       ...(isReconcilable(a.accountType, a.placeholder)
@@ -249,7 +271,9 @@
 </script>
 
 <svelte:head>
-  <title>{res.data ? `${res.data.account.name} · Spendo` : 'Account · Spendo'}</title>
+  <title
+    >{overviewRes.data ? `${overviewRes.data.account.name} · Spendo` : 'Account · Spendo'}</title
+  >
   <meta name="description" content="What’s come and gone for this account." />
 </svelte:head>
 
@@ -305,10 +329,14 @@
 
 <BookGate title="Account" description={PAGE_META.accounts.description}>
   <div class="page-stack">
-    {#if (res.loading || dbBootstrapping.value) && !res.data}
+    {#if (overviewRes.loading || dbBootstrapping.value) && !overviewRes.data}
       <PageHeaderSkeleton />
-    {:else if res.data}
-      <AccountDetailHeader account={res.data.account} summary={res.data.summary} {breadcrumbs}>
+    {:else if overviewRes.data}
+      <AccountDetailHeader
+        account={overviewRes.data.account}
+        summary={overviewRes.data.summary}
+        {breadcrumbs}
+      >
         {#if dbSession.value}
           {#if writable}
             <Button variant="outline" onclick={() => (editOpen = true)}>
@@ -318,7 +346,7 @@
           {/if}
           {#if canAdd}
             <!-- eslint-disable svelte/no-navigation-without-resolve -- newTransactionHref resolves the path -->
-            <WriteButton href={newTransactionHref({ accountGuid: res.data.account.guid })}>
+            <WriteButton href={newTransactionHref({ accountGuid: overviewRes.data.account.guid })}>
               <Plus aria-hidden="true" class="size-4" />
               Add transaction
             </WriteButton>
@@ -332,14 +360,14 @@
           <AccountDialog
             bind:open={editOpen}
             mode="edit"
-            guid={res.data.account.guid}
+            guid={overviewRes.data.account.guid}
             initial={editInitial}
             onSaved={() => {
               toast.success('Account updated');
             }}
             onDeleted={() => {
               toast.success('Account deleted');
-              if (res.data?.parent) void openAccount(res.data.parent.guid);
+              if (overviewRes.data?.parent) void openAccount(overviewRes.data.parent.guid);
               else void goto(resolve('/accounts'));
             }}
             onError={(msg) => toast.error(msg)}
@@ -347,7 +375,7 @@
           <AccountDialog
             bind:open={createOpen}
             mode="create"
-            parentPreset={res.data.account.guid}
+            parentPreset={overviewRes.data.account.guid}
             onSaved={() => {
               toast.success('Account created');
             }}
@@ -383,8 +411,15 @@
       {@render entryRow()}
       <TableSkeleton cols={7} rows={5} />
     {:else}
-      {#if res.data}
-        <AccountKpiCards guid={res.data.account.guid} summary={res.data.summary} {currentBalance} />
+      {#if overviewRes.error}
+        <ErrorCard message={overviewRes.error} onRetry={() => overviewRes.reload()} />
+      {/if}
+      {#if overviewRes.data}
+        <AccountKpiCards
+          guid={overviewRes.data.account.guid}
+          summary={overviewRes.data.summary}
+          {currentBalance}
+        />
       {/if}
 
       {#if isTransit}
@@ -413,7 +448,7 @@
               {:then { default: BalanceTrendChart }}
                 <BalanceTrendChart
                   {guid}
-                  accountType={res.data?.account.accountType}
+                  accountType={overviewRes.data?.account.accountType}
                   action={chartsToggle}
                 />
               {/await}
@@ -425,7 +460,12 @@
             {#await import('$lib/features/accounts/balance-pie.svelte')}
               <ChartSkeleton withLegend />
             {:then { default: BalancePie }}
-              <BalancePie node={subtreeNode} parent={parentInfo} {currency} loading={res.loading} />
+              <BalancePie
+                node={subtreeNode}
+                parent={parentInfo}
+                {currency}
+                loading={overviewRes.loading}
+              />
             {/await}
           {/if}
         </div>
@@ -437,9 +477,9 @@
       {/if}
 
       <AccountLedger
-        data={res.data}
-        loading={res.loading}
-        error={res.error}
+        data={txRes.data}
+        loading={txRes.loading}
+        error={txRes.error}
         bind:searchInput
         bind:dateFrom
         bind:dateTo
@@ -450,7 +490,7 @@
         {currency}
         bind:page={() => pg, setPage}
         onPageSizeChange={(size) => applyPageSize(size, setPage)}
-        onRetry={() => res.reload()}
+        onRetry={() => txRes.reload()}
         onClear={clearFilters}
         entry={inlineAccount ? entryRow : undefined}
       />

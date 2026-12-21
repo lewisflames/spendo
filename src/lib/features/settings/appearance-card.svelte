@@ -81,11 +81,7 @@
     { value: 'custom', label: 'Custom', swatch: '' }
   ];
 
-  let {
-    customDraft = $bindable(appSettings.value.customPrimary ?? DEFAULT_CUSTOM_PRIMARY)
-  }: {
-    customDraft?: string;
-  } = $props();
+  let customDraft = $state(appSettings.value.customPrimary ?? DEFAULT_CUSTOM_PRIMARY);
 
   let customValid = $derived(/^#[0-9a-fA-F]{6}$/.test(customDraft.trim()));
 

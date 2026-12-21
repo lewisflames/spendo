@@ -25,9 +25,9 @@ const HOLDING = {
   accounts: []
 };
 
-type HoldingDetail = NonNullable<BackendMocks['fetch_holding_detail']>;
+type HoldingOverview = NonNullable<BackendMocks['fetch_holding_overview']>;
 
-function mocks(detail: Partial<HoldingDetail>, readOnly = false): BackendMocks {
+function mocks(detail: Partial<HoldingOverview>, readOnly = false): BackendMocks {
   return {
     fetch_active_book: { path: '/tmp/test.spendo' },
     fetch_home_data: {
@@ -46,7 +46,7 @@ function mocks(detail: Partial<HoldingDetail>, readOnly = false): BackendMocks {
     },
     fetch_nav_badges: { dueSchedules: 0, unclearedTransactions: 0 },
     fetch_symbol_overrides: [],
-    fetch_holding_detail: {
+    fetch_holding_overview: {
       holding: HOLDING,
       dividendHistory: [],
       dividendAccounts: [],
@@ -54,12 +54,14 @@ function mocks(detail: Partial<HoldingDetail>, readOnly = false): BackendMocks {
       priceHistory: [],
       manualPricesOnly: false,
       valueTrend: [],
+      ...detail
+    },
+    fetch_holding_transactions: {
       transactions: [],
       total: 0,
       page: 1,
       pageSize: 25,
-      totalPages: 1,
-      ...detail
+      totalPages: 1
     },
     fetch_account_list: accountListResult({ trees: [] }),
     save_manual_price: {
@@ -74,7 +76,7 @@ function mocks(detail: Partial<HoldingDetail>, readOnly = false): BackendMocks {
   };
 }
 
-const PRICED: Partial<HoldingDetail> = {
+const PRICED: Partial<HoldingOverview> = {
   priceHistory: [
     { guid: 'c-fund-2024-05-31', date: '2024-05-31', price: 120, currency: 'EUR', source: 'yahoo' },
     {

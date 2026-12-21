@@ -39,7 +39,12 @@
     type TransactionDetail,
     type UndoEntry
   } from '$lib/tauri';
-  import { loadAccountList, loadPayees, loadTags } from '$lib/stores/catalog.svelte';
+  import {
+    accountListCache,
+    loadAccountList,
+    loadPayees,
+    loadTags
+  } from '$lib/stores/catalog.svelte';
   import { errMsg } from '$lib/utils/error';
   import { modKeyLabel } from '$lib/utils/platform';
   import { formatDate, plural } from '$lib/utils/format.svelte';
@@ -117,12 +122,14 @@
 
   const accountsRes = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'catalog:accounts',
     fetch: loadAccountList,
     label: 'We couldn’t load your accounts'
   });
 
   const tagsRes = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'catalog:tags',
     fetch: loadTags,
     label: 'We couldn’t load your tags'
   });
@@ -130,6 +137,7 @@
 
   const payeesRes = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'catalog:payees',
     fetch: loadPayees,
     label: 'We couldn’t load your payees'
   });
@@ -138,8 +146,11 @@
     new Map((payeesRes.data ?? []).map((p) => [p.name.toLowerCase(), p.guid]))
   );
 
+  // Fall back to the domain-scoped account catalog so prefills resolve
+  // synchronously on frame 1 even right after a transaction write.
+  let accountList = $derived(accountsRes.data ?? accountListCache.value);
   let pickerOptions = $derived(
-    flattenAccountsForPicker(accountsRes.data?.trees, { hidePlaceholders: true })
+    flattenAccountsForPicker(accountList?.trees, { hidePlaceholders: true })
   );
   let knownGuids = $derived(new Set(pickerOptions.map((o) => o.guid)));
   let optionByGuid = $derived(new Map(pickerOptions.map((o) => [o.guid, o])));
@@ -152,7 +163,7 @@
     getPickerOptions: () => pickerOptions,
     getOptionByGuid: () => optionByGuid,
     getKnownGuids: () => knownGuids,
-    accountsLoaded: () => !!accountsRes.data,
+    accountsLoaded: () => !!accountList,
     accountsError: () => accountsRes.error,
     isBusy: () => busy
   });
@@ -162,7 +173,7 @@
     initial: init.initial,
     prefill: init.prefill,
     draft,
-    accountsLoaded: () => !!accountsRes.data,
+    accountsLoaded: () => !!accountList,
     getKnownGuids: () => knownGuids,
     getLabelByGuid: () => labelByGuid,
     getPayeeGuidByName: () => payeeGuidByName
@@ -522,7 +533,7 @@
         <Tabs.Trigger value="split" disabled={draft.entryMode === null}>Split</Tabs.Trigger>
       </Tabs.List>
     </Tabs.Root>
-    {#if draft.entryMode === 'split' && !draft.simpleFits && accountsRes.data}
+    {#if draft.entryMode === 'split' && !draft.simpleFits && accountList}
       <p class="text-xs text-muted-foreground">
         Expense, Income and Transfer take two splits in one currency, without share counts
       </p>
@@ -602,11 +613,11 @@
           accountOptions={draft.simpleAccountChoices}
           otherOptions={draft.simpleOtherChoices}
           commodity={draft.simpleCommodity}
-          loading={accountsRes.loading && !accountsRes.data}
+          loading={accountsRes.loading && !accountList}
           errors={draft.simpleIssues ?? { amount: '', account: '', other: '' }}
           {showErrors}
         />
-        {#if accountsRes.error && !accountsRes.data}
+        {#if accountsRes.error && !accountList}
           <p role="alert" class="text-xs text-destructive">{accountsRes.error}</p>
         {/if}
       {:else if draft.entryMode === null}
@@ -661,7 +672,7 @@
     <SplitEditor
       bind:splits={draft.splits}
       options={pickerOptions}
-      loading={accountsRes.loading}
+      loading={accountsRes.loading && !accountList}
       loadError={accountsRes.error ?? ''}
       showErrors={effectiveShowErrors}
       makeKey={draft.nextKey}
@@ -691,6 +702,7 @@
 
   <TransactionAttachments
     txGuid={mode === 'edit' ? guid : null}
+    attachmentCount={mode === 'edit' ? draft.attachmentCount : undefined}
     bind:pendingPaths={draft.pendingAttachments}
   />
 

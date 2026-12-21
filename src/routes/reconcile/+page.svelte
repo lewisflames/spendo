@@ -40,6 +40,7 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'reconcile:index',
     fetch: async () => {
       const [accounts, summaries] = await Promise.all([fetchAccounts(), fetchReconcileSummaries()]);
       return { accounts, summaries };

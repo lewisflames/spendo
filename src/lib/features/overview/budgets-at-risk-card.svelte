@@ -21,6 +21,7 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => `budgets:${year}`,
     fetch: () => fetchBudgetVsActual(year),
     label: 'We couldn’t load your budgets'
   });

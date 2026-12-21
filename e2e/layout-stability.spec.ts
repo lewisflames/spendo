@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { DEMO, DEMO_PAGES } from './demo-pages';
 import { type BackendDelays, expect, mockBackend, test } from './fixtures';
-import { expectSettled, ROUTES, type Visit } from './routes';
+import { cardTitle, expectSettled, ROUTES, type Visit } from './routes';
 import { TODAY } from './screenshots/demo-book';
 
 /**
@@ -14,33 +14,37 @@ test.use({ viewport: { width: 1200, height: 800 } });
 test.describe.configure({ timeout: 60_000 });
 
 const STAGGERED_DELAYS: BackendDelays = {
+  bootstrap_session: 40,
   fetch_active_book: 15,
   fetch_home_data: 30,
   fetch_title_bar: 45,
   fetch_book_holder: 50,
   fetch_budget_date_range: 60,
   fetch_account_list: 65,
+  fetch_holding_meta: 65,
   get_book_settings: 70,
   fetch_allocation_targets: 75,
   fetch_accounts: 85,
+  fetch_account_overview: 85,
   fetch_symbol_overrides: 85,
   fetch_reconcile_info: 90,
   fetch_transaction: 90,
   fetch_pnl_report: 95,
   fetch_payees: 100,
-  fetch_account_detail: 105,
+  fetch_holding_overview: 105,
   fetch_tags: 110,
   fetch_import_rules: 110,
   fetch_reconcile_summaries: 110,
   fetch_nav_badges: 115,
   fetch_budget_detail: 115,
   fetch_transactions: 120,
+  fetch_account_transactions: 120,
   fetch_spending_report: 120,
   fetch_tax_summary: 120,
   fetch_balance_sheet: 120,
   fetch_realized_gains: 120,
   fetch_portfolio_data: 125,
-  fetch_holding_detail: 125,
+  fetch_holding_transactions: 135,
   fetch_backups: 130,
   fetch_budget_vs_actual: 135,
   fetch_schedules: 145,
@@ -73,6 +77,7 @@ interface StabilityReport {
   shifts: ShiftEntry[];
   header: BoxMetrics | null;
   firstKpi: BoxMetrics | null;
+  settingsNav: BoxMetrics | null;
 }
 
 async function installStabilityObserver(page: Page) {
@@ -135,6 +140,7 @@ async function installStabilityObserver(page: Page) {
 
     let header: BoxMetrics | null = null;
     let firstKpi: BoxMetrics | null = null;
+    let settingsNav: BoxMetrics | null = null;
     let running = true;
 
     const sample = () => {
@@ -142,21 +148,26 @@ async function installStabilityObserver(page: Page) {
       if (getComputedStyle(document.documentElement).getPropertyValue('--page-padding').trim()) {
         header = track(header, document.querySelector('[data-slot="page-header"]'));
         firstKpi = track(firstKpi, document.querySelector('[data-slot="kpi-card"]'));
+        settingsNav = track(
+          settingsNav,
+          document.querySelector('nav[aria-label="Settings sections"]')
+        );
       }
       if (running) requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
 
     Object.assign(window, {
-      __readStabilityReport: (): StabilityReport => {
-        running = false;
+      __readStabilityReport: (stop = true): StabilityReport => {
+        if (stop) running = false;
         sample();
         return {
           clsSupported,
           cls: Math.round(cls * 10000) / 10000,
           shifts,
           header,
-          firstKpi
+          firstKpi,
+          settingsNav
         };
       }
     });
@@ -280,7 +291,9 @@ test.describe('Linux custom title bar cold boot', () => {
         fetch_title_bar: { configurable: true, style: 'custom', current: 'custom' }
       },
       {},
-      { delays: { fetch_title_bar: 120, fetch_home_data: 30, defaultMs: 25 } }
+      {
+        delays: { bootstrap_session: 120, fetch_title_bar: 120, fetch_home_data: 30, defaultMs: 25 }
+      }
     );
     await page.addInitScript(() => {
       type Invoke = (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
@@ -304,3 +317,143 @@ test.describe('Linux custom title bar cold boot', () => {
     expect(Math.abs(settledBox!.x - initialBox!.x)).toBeLessThanOrEqual(1);
   });
 });
+
+for (const density of ['comfortable', 'compact'] as const) {
+  test(`settings sections nav stays locked vertically across every section (${density} density)`, async ({
+    page
+  }) => {
+    await page.clock.setFixedTime(new Date(`${TODAY}T10:30:00`));
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await mockBackend(page, DEMO_PAGES, {}, { delays: STAGGERED_DELAYS });
+    await page.addInitScript((chosenDensity: 'comfortable' | 'compact') => {
+      localStorage.setItem('spendo-last-book-open', '1');
+      localStorage.setItem('spendo-settings', JSON.stringify({ density: chosenDensity }));
+    }, density);
+    await installStabilityObserver(page);
+
+    const readReport = (stop = false) =>
+      page.evaluate(
+        (shouldStop) =>
+          (
+            window as unknown as {
+              __readStabilityReport: (stop?: boolean) => StabilityReport;
+            }
+          ).__readStabilityReport(shouldStop),
+        stop
+      );
+
+    await page.goto('/settings');
+    await expectSettled(page, cardTitle('Appearance')(page));
+    await page.evaluate(
+      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    );
+
+    const nav = page.getByRole('navigation', { name: 'Settings sections' });
+    const firstCard = page.locator('[data-slot="card"]').first();
+    const initialNav = await nav.boundingBox();
+    const initialCard = await firstCard.boundingBox();
+    expect(initialNav).not.toBeNull();
+    expect(initialCard).not.toBeNull();
+    const initialTop = initialNav!.y;
+    expect(
+      Math.abs(initialTop - initialCard!.y),
+      `Appearance (${density}): nav top ${initialTop}px should sit flush with card top ${initialCard!.y}px`
+    ).toBeLessThanOrEqual(1);
+
+    // Stamp the mounted <nav> element so we verify +layout.svelte keeps it
+    // mounted across `/settings` <-> `/settings/[section]` without remounting.
+    await nav.evaluate((el) => el.setAttribute('data-nav-instance', 'initial'));
+
+    const steps = [
+      { label: 'Display', ready: cardTitle('Display') },
+      { label: 'Book', ready: cardTitle('Book') },
+      { label: 'Reporting', ready: cardTitle('Reporting') },
+      { label: 'Import and export', ready: cardTitle('Import and export') },
+      {
+        label: 'Backups',
+        ready: (p: Page) => p.getByRole('button', { name: 'Restore' }).first()
+      },
+      { label: 'Danger zone', ready: cardTitle('Danger zone') },
+      { label: 'Appearance', ready: cardTitle('Appearance') }
+    ];
+
+    for (const step of steps) {
+      await nav.getByRole('link', { name: step.label, exact: true }).click();
+      await expectSettled(page, step.ready(page));
+      await page.evaluate(
+        () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      );
+
+      await expect(
+        nav,
+        `${step.label} (${density}): settings nav remounted across section navigation`
+      ).toHaveAttribute('data-nav-instance', 'initial');
+
+      const rect = await nav.boundingBox();
+      const cardRect = await firstCard.boundingBox();
+      expect(rect, `${step.label} (${density}): nav bounding box missing`).not.toBeNull();
+      expect(cardRect, `${step.label} (${density}): card bounding box missing`).not.toBeNull();
+      expect(
+        Math.abs(rect!.y - initialTop),
+        `${step.label} (${density}): nav top shifted from ${initialTop}px to ${rect!.y}px`
+      ).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(rect!.y - cardRect!.y),
+        `${step.label} (${density}): nav top ${rect!.y}px does not match card top ${cardRect!.y}px`
+      ).toBeLessThanOrEqual(1);
+
+      const stepReport = await readReport(false);
+      if (stepReport.clsSupported) {
+        expect(
+          stepReport.cls,
+          `${step.label} (${density}): CLS=${stepReport.cls} shifts=${JSON.stringify(stepReport.shifts)}`
+        ).toBeLessThanOrEqual(MAX_CLS);
+      }
+    }
+
+    const finalReport = await readReport(true);
+    expect(finalReport.settingsNav).not.toBeNull();
+    expect(
+      finalReport.settingsNav!.maxDeltaY,
+      `settings nav jumped vertically by ${finalReport.settingsNav!.maxDeltaY}px during transitions (${density})`
+    ).toBeLessThanOrEqual(1);
+    expect(finalReport.header).not.toBeNull();
+    expect(
+      finalReport.header!.maxDeltaY,
+      `page header jumped vertically by ${finalReport.header!.maxDeltaY}px during transitions (${density})`
+    ).toBeLessThanOrEqual(1);
+
+    // Scrolling a tall section keeps <nav> pinned at `var(--page-padding)` below the header.
+    await nav.getByRole('link', { name: 'Import and export', exact: true }).click();
+    await expectSettled(page, cardTitle('Import and export')(page));
+    await page.setViewportSize({ width: 1200, height: 360 });
+    await page.evaluate(
+      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    );
+    const scrolled = await page.evaluate(() => {
+      const main = document.getElementById('main-content');
+      if (!main) return 0;
+      main.scrollTop = 80;
+      return main.scrollTop;
+    });
+    await page.evaluate(
+      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    );
+    expect(
+      scrolled,
+      `Import and export (${density}) should scroll at 360px height`
+    ).toBeGreaterThan(40);
+    const pinnedNav = await nav.boundingBox();
+    const scrolledCard = await firstCard.boundingBox();
+    expect(pinnedNav).not.toBeNull();
+    expect(scrolledCard).not.toBeNull();
+    expect(
+      Math.abs(pinnedNav!.y - initialTop),
+      `scrolled nav (${density}): pinned at ${pinnedNav!.y}px instead of ${initialTop}px`
+    ).toBeLessThanOrEqual(1);
+    expect(
+      initialCard!.y - scrolledCard!.y,
+      `card (${density}) should have scrolled up while nav stayed pinned`
+    ).toBeGreaterThan(40);
+  });
+}

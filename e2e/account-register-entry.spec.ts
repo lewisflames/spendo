@@ -52,7 +52,7 @@ const BOOK: BackendMocks = {
   fetch_payees: [],
   fetch_tags: [],
   fetch_account_balance_trend: [],
-  fetch_account_detail: {
+  fetch_account_overview: {
     account: {
       guid: 'bank',
       name: 'Bank',
@@ -74,13 +74,15 @@ const BOOK: BackendMocks = {
       clearedBalance: ZERO_UNITS,
       lastReconciledDate: null
     },
+    subtree: null,
+    parent: null
+  },
+  fetch_account_transactions: {
     transactions: [],
     total: 0,
     page: 1,
     pageSize: 25,
-    totalPages: 1,
-    subtree: null,
-    parent: null
+    totalPages: 1
   },
   create_transaction: 'new-guid'
 };
@@ -113,7 +115,7 @@ async function recordCalls(page: Page) {
           internals.runCallback(id, {
             event: 'book-mutated',
             id: 0,
-            payload: { bookGeneration: 0 }
+            payload: { bookGeneration: 0, domains: ['transactions', 'tags', 'payees'] }
           });
         }
       }
@@ -212,7 +214,7 @@ test('several transactions go in from the keyboard alone', async ({ page }) => {
   await expect(amount).toHaveValue('');
   await expect(row.getByRole('status')).toHaveText('Added 1 transaction');
   // The register refetched, so its running balance includes the new row.
-  await expect.poll(async () => (await callsTo(page, 'fetch_account_detail')).length).toBe(2);
+  await expect.poll(async () => (await callsTo(page, 'fetch_account_transactions')).length).toBe(2);
 
   await page.keyboard.press('ArrowDown');
   await expect(date).toContainText((await day(page, -2)).label);
@@ -221,6 +223,7 @@ test('several transactions go in from the keyboard alone', async ({ page }) => {
   await page.keyboard.type('sal');
   await expect(page.getByRole('option', { name: /Salary/ })).toBeVisible();
   await page.keyboard.press('Enter');
+  await expect(amount).toBeFocused();
   await page.keyboard.type('2000');
   await page.keyboard.press('Enter');
 

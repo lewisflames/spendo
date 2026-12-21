@@ -1,4 +1,4 @@
-import type { Tooltip } from 'layerchart';
+import type { Tooltip } from 'layerchart/svg';
 import { getContext, setContext, type Component } from 'svelte';
 
 export const THEMES = { light: '', dark: '.dark' } as const;

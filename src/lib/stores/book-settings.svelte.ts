@@ -88,10 +88,20 @@ export async function saveBookSetting<K extends BookSettingField>(
   return updated;
 }
 
-/** Return to defaults when book-less or after Clear (empty book stays open). */
-export function resetBookSettings() {
+/** Adopt a backend settings snapshot (from `bootstrap_session` or `OpenedBook`) without an IPC. */
+export function setBookSettings(settings: BookSettings | null): void {
   requestSeq += 1;
   inflight = null;
-  bookSettings.value = { ...DEFAULT_BOOK_SETTINGS };
-  loaded = false;
+  if (settings) {
+    bookSettings.value = settings;
+    loaded = true;
+  } else {
+    bookSettings.value = { ...DEFAULT_BOOK_SETTINGS };
+    loaded = false;
+  }
+}
+
+/** Return to defaults when book-less or after Clear (empty book stays open). */
+export function resetBookSettings() {
+  setBookSettings(null);
 }

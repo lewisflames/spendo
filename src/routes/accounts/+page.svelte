@@ -29,7 +29,11 @@
   import { useDebouncedSearch } from '$lib/hooks/use-debounced-search.svelte';
   import { debouncedSearchParam, useUrlParams } from '$lib/hooks/use-url-params.svelte';
   import { isStringArray, usePersistedState } from '$lib/hooks/use-persisted-state.svelte';
-  import { loadBookSettings } from '$lib/stores/book-settings.svelte';
+  import {
+    bookSettings,
+    bookSettingsLoaded,
+    loadBookSettings
+  } from '$lib/stores/book-settings.svelte';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { fetchAccounts, fetchPnlReport } from '$lib/tauri';
   import { getPnlPeriodRange, todayStr } from '$lib/utils/date-utils.svelte';
@@ -53,6 +57,7 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'accounts',
     fetch: fetchAccounts,
     label: 'We couldn’t load your accounts'
   });
@@ -60,6 +65,10 @@
   // Income and expenses show this (fiscal) year, as the Cash flow report counts it.
   const period = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () =>
+      bookSettingsLoaded.value
+        ? `accounts:period:${bookSettings.value.fiscalYearStartMonth}`
+        : null,
     fetch: async () => {
       const settings = await loadBookSettings();
       const { start, end } = getPnlPeriodRange('this_year', settings.fiscalYearStartMonth);

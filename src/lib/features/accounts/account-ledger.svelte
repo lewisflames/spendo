@@ -12,7 +12,7 @@
   import TransactionFilters from '$lib/features/transactions/transaction-filters.svelte';
   import TransactionTable from '$lib/features/transactions/transaction-table.svelte';
   import { useColumnVisibility } from '$lib/hooks/use-column-visibility.svelte';
-  import type { AccountDetailResult, TxSortKey } from '$lib/tauri';
+  import type { AccountTransactionsResult, TxSortKey } from '$lib/tauri';
 
   type ColumnId = 'payee' | 'transfer' | 'status' | 'amount' | 'runningBalance';
 
@@ -44,7 +44,7 @@
     onClear = undefined,
     entry = undefined
   }: {
-    data: AccountDetailResult | null;
+    data: AccountTransactionsResult | null;
     loading: boolean;
     error: string | null;
     searchInput: string;

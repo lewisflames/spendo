@@ -10,7 +10,7 @@ import {
   flattenAccountsForPicker,
   type PickerAccount
 } from '$lib/features/accounts/account-picker-utils';
-import { bookRevision, dataRevision } from './db.svelte';
+import { accountsRevision, bookRevision, payeesRevision, tagsRevision } from './db.svelte';
 
 interface CatalogEntry<T> {
   store: { value: T | null };
@@ -19,13 +19,17 @@ interface CatalogEntry<T> {
 }
 
 /**
- * Book- and write-revision-scoped reference cache: deduplicates concurrent
+ * Book- and domain-revision-scoped reference cache: deduplicates concurrent
  * reads (e.g. parallel mounts on `/transactions/new` + `TransactionForm`) and
- * reuses resolved payloads across remounts until `bookRevision` or
- * `dataRevision` advances. Failures are never cached so retries always hit the
- * backend, and stale in-flight responses from an older revision are dropped.
+ * reuses resolved payloads across remounts until `bookRevision` or the entry's
+ * own domain revision advances. Failures are never cached so retries always
+ * hit the backend, and stale in-flight responses from an older revision are
+ * dropped.
  */
-function createCatalogEntry<T>(fetcher: () => Promise<T>): CatalogEntry<T> {
+function createCatalogEntry<T>(
+  fetcher: () => Promise<T>,
+  domainRevision: { value: number }
+): CatalogEntry<T> {
   let rawValue = $state.raw<T | null>(null);
   let resetSeq = 0;
   let cachedKey: string | null = null;
@@ -43,7 +47,7 @@ function createCatalogEntry<T>(fetcher: () => Promise<T>): CatalogEntry<T> {
   };
 
   function currentKey(): string {
-    return `${bookRevision.value}:${dataRevision.value}:${resetSeq}`;
+    return `${bookRevision.value}:${domainRevision.value}:${resetSeq}`;
   }
 
   function load(): Promise<T> {
@@ -86,11 +90,11 @@ function createCatalogEntry<T>(fetcher: () => Promise<T>): CatalogEntry<T> {
   return { store, load, reset };
 }
 
-const accountsEntry = createCatalogEntry<AccountListResult>(fetchAccountList);
-const tagsEntry = createCatalogEntry<TagSummary[]>(fetchTags);
-const payeesEntry = createCatalogEntry<PayeeSummary[]>(fetchPayees);
+const accountsEntry = createCatalogEntry<AccountListResult>(fetchAccountList, accountsRevision);
+const tagsEntry = createCatalogEntry<TagSummary[]>(fetchTags, tagsRevision);
+const payeesEntry = createCatalogEntry<PayeeSummary[]>(fetchPayees, payeesRevision);
 
-/** Latest cached lightweight account list for the current `(bookRevision, dataRevision)`. */
+/** Latest cached lightweight account list for the current `(bookRevision, accountsRevision)`. */
 export const accountListCache = accountsEntry.store;
 let lastPickerTrees: AccountListResult['trees'] | undefined = undefined;
 let lastPickerList: PickerAccount[] = [];
@@ -107,9 +111,9 @@ export const pickerAccountsCache: { readonly value: PickerAccount[] } = {
     return flattenedPickerAccounts;
   }
 };
-/** Latest cached tag list for the current `(bookRevision, dataRevision)`. */
+/** Latest cached tag list for the current `(bookRevision, tagsRevision)`. */
 export const tagsCache = tagsEntry.store;
-/** Latest cached payee list for the current `(bookRevision, dataRevision)`. */
+/** Latest cached payee list for the current `(bookRevision, payeesRevision)`. */
 export const payeesCache = payeesEntry.store;
 
 /** Deduplicated, revision-cached lightweight account tree (`fetch_account_list`). */

@@ -9,6 +9,12 @@ import { ZERO_UNITS } from '../src/lib/utils/units';
  */
 export type BackendMocks = { [K in keyof CommandResults]?: CommandResults[K] };
 
+const DEFAULT_TITLE_BAR: CommandResults['fetch_title_bar'] = {
+  configurable: true,
+  style: 'native',
+  current: 'native'
+};
+
 /** Answers every session needs: the layout checks the book file on focus,
  * looks for sync conflict copies next to it, reads its `.stignore` and, in
  * the desktop shell, takes a book another launch handed over and asks how
@@ -20,8 +26,36 @@ const DEFAULT_MOCKS: BackendMocks = {
   fetch_book_holder: null,
   take_pending_book_open: null,
   fetch_install_kind: 'selfUpdate',
-  fetch_title_bar: { configurable: true, style: 'native', current: 'native' }
+  fetch_title_bar: DEFAULT_TITLE_BAR
 };
+
+/**
+ * Derive a coherent `bootstrap_session` answer from the existing per-command
+ * mocks whenever a spec doesn't supply `bootstrap_session` explicitly.
+ */
+function synthesizeBootstrapSession(merged: BackendMocks): CommandResults['bootstrap_session'] {
+  const home = merged.fetch_home_data;
+  const summary = home?.summary ?? null;
+  const activeBookPath = merged.fetch_active_book
+    ? merged.fetch_active_book.path
+    : summary
+      ? '/tmp/test.spendo'
+      : null;
+  const hasBook = summary !== null && activeBookPath !== null;
+  return {
+    hasData: hasBook ? (home?.hasData ?? false) : false,
+    bookGeneration: home?.bookGeneration ?? 0,
+    summary: hasBook ? summary : null,
+    activeBookPath: hasBook ? activeBookPath : null,
+    bookSettings: hasBook ? (merged.get_book_settings ?? bookSettings()) : null,
+    navBadges: hasBook
+      ? (merged.fetch_nav_badges ?? { dueSchedules: 0, unclearedTransactions: 0 })
+      : null,
+    bookHolder: hasBook ? (merged.fetch_book_holder ?? null) : null,
+    titleBar: merged.fetch_title_bar ?? DEFAULT_TITLE_BAR,
+    pendingBookOpen: merged.take_pending_book_open ?? null
+  };
+}
 
 export type BackendDelays = Partial<Record<keyof CommandResults, number>> & {
   /** Fallback delay (ms) applied to non-plugin commands not listed explicitly. */
@@ -46,6 +80,10 @@ export async function mockBackend(
   plugins: Record<string, unknown> = {},
   options: MockBackendOptions = {}
 ): Promise<void> {
+  const mergedMocks: BackendMocks = { ...DEFAULT_MOCKS, ...mocks };
+  if (mergedMocks.bootstrap_session === undefined) {
+    mergedMocks.bootstrap_session = synthesizeBootstrapSession(mergedMocks);
+  }
   await page.addInitScript(
     ({
       mocks,
@@ -90,7 +128,7 @@ export async function mockBackend(
         __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} }
       });
     },
-    { mocks: { ...DEFAULT_MOCKS, ...mocks }, plugins, delays: options.delays }
+    { mocks: mergedMocks, plugins, delays: options.delays }
   );
 }
 

@@ -13,7 +13,15 @@ vi.mock('$lib/tauri', () => ({
   fetchPayees: mocks.fetchPayees
 }));
 
-import { bookRevision, dataRevision } from './db.svelte';
+import {
+  accountsRevision,
+  bookRevision,
+  dataRevision,
+  payeesRevision,
+  reconcileRevision,
+  settingsRevision,
+  tagsRevision
+} from './db.svelte';
 import {
   accountListCache,
   loadAccountList,
@@ -35,6 +43,11 @@ describe('catalog cache', () => {
     vi.clearAllMocks();
     bookRevision.value = 0;
     dataRevision.value = 0;
+    accountsRevision.value = 0;
+    tagsRevision.value = 0;
+    payeesRevision.value = 0;
+    reconcileRevision.value = 0;
+    settingsRevision.value = 0;
     resetCatalog();
   });
 
@@ -64,7 +77,7 @@ describe('catalog cache', () => {
     expect(mocks.fetchAccountList).toHaveBeenCalledTimes(1);
   });
 
-  it('invalidates on dataRevision and bookRevision bumps and ignores stale responses', async () => {
+  it('invalidates on accountsRevision and bookRevision bumps and ignores stale responses', async () => {
     let resolveStale!: (value: AccountListResult) => void;
     mocks.fetchAccountList
       .mockImplementationOnce(
@@ -77,8 +90,8 @@ describe('catalog cache', () => {
       .mockResolvedValueOnce(emptyAccounts(9));
 
     const stalePromise = loadAccountList();
-    // A write lands before the stale fetch settles.
-    dataRevision.value += 1;
+    // An account write lands before the stale fetch settles.
+    accountsRevision.value += 1;
     const freshAfterWrite = await loadAccountList();
     expect(freshAfterWrite.totalAccounts).toBe(5);
     expect(accountListCache.value).toBe(freshAfterWrite);
@@ -95,6 +108,41 @@ describe('catalog cache', () => {
     const afterSwitch = await loadAccountList();
     expect(afterSwitch.totalAccounts).toBe(9);
     expect(mocks.fetchAccountList).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps unaffected catalog caches hot across unrelated domain writes', async () => {
+    const tag: TagSummary = { guid: 't1', name: 'trip', transactionCount: 2, lastUsed: null };
+    const payee: PayeeSummary = { guid: 'p1', name: 'Acme', transactionCount: 3, lastUsed: null };
+    mocks.fetchAccountList.mockResolvedValueOnce(emptyAccounts(6));
+    mocks.fetchTags.mockResolvedValueOnce([tag]).mockResolvedValueOnce([]);
+    mocks.fetchPayees.mockResolvedValueOnce([payee]).mockResolvedValueOnce([]);
+
+    await Promise.all([loadAccountList(), loadTags(), loadPayees()]);
+    expect(mocks.fetchAccountList).toHaveBeenCalledTimes(1);
+    expect(mocks.fetchTags).toHaveBeenCalledTimes(1);
+    expect(mocks.fetchPayees).toHaveBeenCalledTimes(1);
+
+    // Transaction/reconcile/settings writes bump dataRevision + non-account domains.
+    dataRevision.value += 1;
+    reconcileRevision.value += 1;
+    settingsRevision.value += 1;
+    expect((await loadAccountList()).totalAccounts).toBe(6);
+    expect(await loadTags()).toEqual([tag]);
+    expect(await loadPayees()).toEqual([payee]);
+    expect(mocks.fetchAccountList).toHaveBeenCalledTimes(1);
+    expect(mocks.fetchTags).toHaveBeenCalledTimes(1);
+    expect(mocks.fetchPayees).toHaveBeenCalledTimes(1);
+
+    // A transaction edit that touches tags + payees leaves accountListCache hot.
+    dataRevision.value += 1;
+    tagsRevision.value += 1;
+    payeesRevision.value += 1;
+    expect((await loadAccountList()).totalAccounts).toBe(6);
+    expect(await loadTags()).toEqual([]);
+    expect(await loadPayees()).toEqual([]);
+    expect(mocks.fetchAccountList).toHaveBeenCalledTimes(1);
+    expect(mocks.fetchTags).toHaveBeenCalledTimes(2);
+    expect(mocks.fetchPayees).toHaveBeenCalledTimes(2);
   });
 
   it('does not cache failures so retries refetch', async () => {

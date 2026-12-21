@@ -1,5 +1,17 @@
-import { fetchHomeData, fetchActiveBook, type DataSummary, type OpenedBook } from '$lib/tauri';
+import {
+  bootstrapSession,
+  fetchActiveBook,
+  fetchHomeData,
+  fetchNavBadges,
+  type BootstrapSession,
+  type DataSummary,
+  type OpenedBook
+} from '$lib/tauri';
+import { setBookHolder } from './book-holder.svelte';
+import { setBookSettings } from './book-settings.svelte';
+import { setNavBadges } from './nav.svelte';
 import { rememberBook } from './recent-books.svelte';
+import { setTitleBar } from './title-bar.svelte';
 
 interface DbSession {
   summary: DataSummary;
@@ -34,6 +46,13 @@ export const bookRevision = $state<{ value: number }>({ value: 0 });
  */
 export const dataRevision = $state<{ value: number }>({ value: 0 });
 
+/** Per-domain write revisions bumped by `book-mutations.ts` so reference caches stay hot across unrelated writes. */
+export const accountsRevision = $state<{ value: number }>({ value: 0 });
+export const tagsRevision = $state<{ value: number }>({ value: 0 });
+export const payeesRevision = $state<{ value: number }>({ value: 0 });
+export const reconcileRevision = $state<{ value: number }>({ value: 0 });
+export const settingsRevision = $state<{ value: number }>({ value: 0 });
+
 /**
  * True only during the first bootstrap fetch. Stays false for later
  * refreshes, so shell/redirect logic can tell a cold start apart from a
@@ -62,10 +81,102 @@ export function setDbSession(book: Pick<OpenedBook, 'summary' | 'bookGeneration'
 
 let bootstrapped = false;
 let inflight: Promise<void> | null = null;
+let bootstrapInflight: Promise<BootstrapOutcome> | null = null;
 /** Bumped by every `setDbSession`; stale async results compare against it. */
 let sessionSeq = 0;
 /** Bumped by every `setActiveBookPath`; keeps `loadActiveBook` independent of session loads. */
 let pathSeq = 0;
+
+export interface BootstrapOutcome {
+  pendingBookOpen: string | null;
+}
+
+export interface BootstrapOptions {
+  /** Whether running in the Tauri desktop shell (plain browsers keep `titleBar = null`). */
+  isDesktop?: boolean;
+  /**
+   * Optional hook run after `bootstrap_session` resolves and before adopting
+   * `dbSession` (e.g. auto-posting due schedules so Overview doesn't fetch
+   * twice on launch). Returning `true` refreshes summary & nav badges first.
+   */
+  onBeforeAdopt?: (result: BootstrapSession) => Promise<boolean>;
+}
+
+/**
+ * Single-IPC cold boot: fetches summary, active book path, settings, nav
+ * badges, presence holder, title bar, and any pending launch book in one call
+ * and adopts every store atomically before ending `dbBootstrapping`.
+ */
+export function bootstrapAppSession(options: BootstrapOptions = {}): Promise<BootstrapOutcome> {
+  if (bootstrapInflight) return bootstrapInflight;
+  if (bootstrapped) return Promise.resolve({ pendingBookOpen: null });
+
+  bootstrapped = true;
+  dbBootstrapping.value = true;
+  const seq = sessionSeq;
+  const pSeq = pathSeq;
+
+  const p = bootstrapSession()
+    .then(async (result): Promise<BootstrapOutcome> => {
+      if (options.isDesktop) setTitleBar(result.titleBar);
+      // A book switch or close landed while bootstrap was in flight; its
+      // snapshot belongs to the previous state and must not overwrite it.
+      if (seq !== sessionSeq) return { pendingBookOpen: result.pendingBookOpen };
+
+      let { summary, bookGeneration, navBadges } = result;
+      const { activeBookPath: path, bookSettings, bookHolder } = result;
+
+      if (options.onBeforeAdopt) {
+        const mutated = await options.onBeforeAdopt(result);
+        if (seq !== sessionSeq) return { pendingBookOpen: result.pendingBookOpen };
+        if (mutated && summary) {
+          try {
+            const [freshHome, freshBadges] = await Promise.all([fetchHomeData(), fetchNavBadges()]);
+            if (seq !== sessionSeq) return { pendingBookOpen: result.pendingBookOpen };
+            summary = freshHome.summary;
+            bookGeneration = freshHome.bookGeneration;
+            navBadges = freshBadges;
+          } catch {
+            // keep bootstrap snapshot; mounted views still read live data
+          }
+        }
+      }
+
+      if (pSeq === pathSeq) {
+        setActiveBookPath(path);
+        // The last book reopens on startup without a switch; list it too.
+        if (path) rememberBook(path);
+      }
+      setBookSettings(summary ? bookSettings : null);
+      setBookHolder(summary ? bookHolder : null);
+      setNavBadges(summary ? navBadges : null, Boolean(summary && navBadges));
+      setDbSession(summary ? { summary, bookGeneration } : null);
+
+      return { pendingBookOpen: result.pendingBookOpen };
+    })
+    .catch((e) => {
+      // A failed bootstrap must not stick: allow a later call to retry so a
+      // transient startup error doesn’t leave the session null forever.
+      bootstrapped = false;
+      if (options.isDesktop) {
+        setTitleBar({ configurable: false, style: 'custom', current: 'custom' });
+      }
+      throw e;
+    });
+
+  const q = p.finally(() => {
+    if (bootstrapInflight === q) bootstrapInflight = null;
+    if (inflight === voidQ) inflight = null;
+    dbBootstrapping.value = false;
+  });
+  const voidQ = q.then(
+    () => undefined,
+    () => undefined
+  );
+  bootstrapInflight = q;
+  inflight = voidQ;
+  return q;
+}
 
 /**
  * Populate `dbSession` from the backend. Called by the layout once at startup

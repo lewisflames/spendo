@@ -58,6 +58,7 @@
 
   const month = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => `overview:month:${monthStart}:${today}`,
     fetch: () => {
       const prev = previousMonthToDate(today);
       return fetchPnlReport(monthStart, today, prev.from, prev.to);
@@ -67,12 +68,14 @@
 
   const netWorth = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'net-worth-trend',
     fetch: fetchNetWorthTrend,
     label: 'We couldn’t load that chart'
   });
 
   const recent = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => `transactions:1:${RECENT_COUNT}:date:desc:{}`,
     fetch: () => fetchTransactions(1, RECENT_COUNT, {}, 'date', 'desc'),
     label: 'We couldn’t load recent transactions'
   });

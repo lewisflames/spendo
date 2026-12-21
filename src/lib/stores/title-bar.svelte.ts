@@ -37,6 +37,12 @@ export function getCachedTitleBarCurrent(): TitleBarStyle | null {
  */
 export const titleBar = $state<{ value: TitleBarInfo | null }>({ value: null });
 
+/** Adopt a title-bar snapshot from `bootstrap_session` without a second IPC. */
+export function setTitleBar(info: TitleBarInfo): void {
+  titleBar.value = info;
+  writeCachedStyle(info.current);
+}
+
 /**
  * Ask once per window. If it fails, fall back to Spendo's own bar: drawing
  * window controls a decorated window doesn't need beats an undecorated one
@@ -44,9 +50,7 @@ export const titleBar = $state<{ value: TitleBarInfo | null }>({ value: null });
  */
 export async function loadTitleBar(): Promise<void> {
   try {
-    const info = await fetchTitleBar();
-    titleBar.value = info;
-    writeCachedStyle(info.current);
+    setTitleBar(await fetchTitleBar());
   } catch {
     titleBar.value = { configurable: false, style: 'custom', current: 'custom' };
   }

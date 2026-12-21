@@ -52,12 +52,14 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => `tax-summary:${year}`,
     fetch: () => fetchTaxSummary(year),
     label: 'We couldn’t load your tax summary'
   });
 
   const tagsRes = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'catalog:tags',
     fetch: loadTags,
     label: 'We couldn’t load your tags'
   });

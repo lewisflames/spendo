@@ -39,6 +39,10 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value && !!range.dateFrom && !!range.dateTo && range.rangeValid,
+    cacheKey: () =>
+      range.dateFrom && range.dateTo && range.rangeValid
+        ? `pnl:${range.dateFrom}:${range.dateTo}`
+        : null,
     fetch: () => {
       const { prevFrom, prevTo } = computePrevRange(range.dateFrom, range.dateTo);
       return fetchPnlReport(range.dateFrom, range.dateTo, prevFrom, prevTo);
@@ -50,6 +54,10 @@
 
   const trend = useAsyncData({
     enabled: () => !!dbSession.value && !!range.dateFrom && !!range.dateTo && range.rangeValid,
+    cacheKey: () =>
+      range.dateFrom && range.dateTo && range.rangeValid
+        ? `pnl-trend:${range.dateFrom}:${range.dateTo}`
+        : null,
     fetch: () => fetchPnlTrend(range.dateFrom, range.dateTo),
     label: 'We couldn’t load that chart'
   });

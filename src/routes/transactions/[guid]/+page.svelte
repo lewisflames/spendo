@@ -286,7 +286,7 @@
 
       <!-- Remount per transaction so the attachment list reloads on prev/next. -->
       {#key d.guid}
-        <TransactionAttachments txGuid={d.guid} />
+        <TransactionAttachments txGuid={d.guid} attachmentCount={d.attachmentCount} />
       {/key}
     {:else if res.error && res.errorKind !== 'notFound'}
       <ErrorCard message={res.error} onRetry={() => res.reload()} />

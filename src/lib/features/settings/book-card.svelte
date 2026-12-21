@@ -6,7 +6,8 @@
   import * as Select from '$lib/components/ui/select';
   import * as Dialog from '$lib/components/ui/dialog';
   import { Switch } from '$lib/components/ui/switch';
-  import { bookSettings, saveBookSetting } from '$lib/stores/book-settings.svelte';
+  import { bookSettings, saveBookSetting, setBookSettings } from '$lib/stores/book-settings.svelte';
+  import { setBookHolder } from '$lib/stores/book-holder.svelte';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
   import SettingSelectRow from './setting-select-row.svelte';
   import { BOOK_CURRENCIES } from '$lib/utils/currency';
@@ -57,6 +58,8 @@
     savingCurrency = true;
     try {
       const result = await setBaseCurrency(v);
+      setBookSettings(result.settings);
+      setBookHolder(result.bookHolder);
       setDbSession(result);
       toast.success(`Base currency set to ${v}`);
     } catch (e: unknown) {

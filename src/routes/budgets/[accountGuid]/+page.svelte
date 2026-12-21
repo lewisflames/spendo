@@ -46,6 +46,7 @@
 
   const metaRes = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'budgets:meta',
     fetch: async () => {
       const [range, accounts] = await Promise.all([fetchBudgetDateRange(), loadAccountList()]);
       return { range, accounts };
@@ -56,6 +57,7 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value && !!accountGuid,
+    cacheKey: () => (accountGuid ? `budget-detail:${accountGuid}:${by.year}` : null),
     fetch: () => {
       const g = accountGuid;
       if (!g) return Promise.reject(new Error('No account selected'));

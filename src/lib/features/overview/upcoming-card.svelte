@@ -30,6 +30,7 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'schedules',
     fetch: fetchSchedules,
     label: 'We couldn’t load your schedules'
   });

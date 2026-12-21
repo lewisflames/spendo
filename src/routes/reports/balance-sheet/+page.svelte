@@ -60,6 +60,7 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => `balance-sheet:${asOf}:${compareTo ?? ''}`,
     fetch: () =>
       fetchBalanceSheet({
         ...(asOf ? { asOf } : {}),

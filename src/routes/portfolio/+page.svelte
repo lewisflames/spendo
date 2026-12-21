@@ -43,6 +43,7 @@
 
   const res = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'portfolio',
     fetch: fetchPortfolioData,
     label: 'We couldn’t load your portfolio'
   });
@@ -61,6 +62,7 @@
 
   const targetsRes = useAsyncData({
     enabled: () => !!dbSession.value,
+    cacheKey: () => 'portfolio:targets',
     fetch: fetchAllocationTargets,
     label: 'We couldn’t load your targets',
     onSuccess: (rows) => {

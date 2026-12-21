@@ -37,50 +37,21 @@ const MOCKS: BackendMocks = {
     ],
     totalAccounts: 3
   }),
-  fetch_holding_detail: {
-    holding: {
-      commodityGuid: 'c-aapl',
-      mnemonic: 'AAPL',
-      fullName: null,
-      namespace: 'NASDAQ',
-      shares: 10,
-      costBasis: 1000,
-      openCostBasis: 1000,
-      marketValue: 1000,
-      avgCostPerShare: 100,
-      gainLoss: 0,
-      unrealizedGain: 0,
-      realizedGain: 0,
-      dividends: 0,
-      totalReturn: 0,
-      basisWarning: null,
-      xirr: null,
-      allocationPct: 100,
-      price: 100,
-      prevPrice: null,
-      priceDate: '2024-01-10',
-      accounts: [
-        {
-          accountGuid: 'broker',
-          accountName: 'Broker',
-          accountDescription: null,
-          accountCode: null,
-          shares: 10,
-          costBasis: 1000
-        }
-      ]
-    },
-    dividendHistory: [],
-    dividendAccounts: [{ accountGuid: 'div', accountName: 'Dividends' }],
-    openLots: [],
-    priceHistory: [],
-    manualPricesOnly: false,
-    valueTrend: [],
-    transactions: [],
-    total: 0,
-    page: 1,
-    pageSize: 25,
-    totalPages: 1
+  fetch_holding_meta: {
+    commodityGuid: 'c-aapl',
+    mnemonic: 'AAPL',
+    fullName: null,
+    namespace: 'NASDAQ',
+    accounts: [
+      {
+        accountGuid: 'broker',
+        accountName: 'Broker',
+        accountDescription: null,
+        accountCode: null,
+        shares: 10
+      }
+    ],
+    dividendAccounts: [{ accountGuid: 'div', accountName: 'Dividends' }]
   }
 };
 
