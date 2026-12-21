@@ -14,7 +14,7 @@ use tauri::State;
 use crate::db::{self, AppError, AppState};
 use crate::fx;
 use crate::price_source::PriceOrigin;
-use crate::prices::{PriceHistoryEntry, DAY_PRICES};
+use crate::prices::PriceHistoryEntry;
 use crate::utils;
 
 /// Most decimals a manual price keeps (fund NAVs often quote six).
@@ -109,14 +109,13 @@ fn ensure_security(conn: &Connection, commodity_guid: &str) -> Result<(), AppErr
 /// price uses, else the report currency.
 fn quote_currency_guid(conn: &Connection, commodity_guid: &str) -> Result<String, AppError> {
     let latest: Option<String> = conn
-        .query_row(
-            &format!(
-                "SELECT p.currency_guid FROM {DAY_PRICES} p
-                 WHERE p.commodity_guid = ?1 ORDER BY p.date DESC LIMIT 1"
-            ),
-            [commodity_guid],
-            |row| row.get(0),
-        )
+        .prepare_cached(
+            "SELECT currency_guid FROM prices
+             WHERE commodity_guid = ?1
+             ORDER BY substr(date, 1, 10) DESC, (source IS 'manual') DESC, date DESC, guid DESC
+             LIMIT 1",
+        )?
+        .query_row([commodity_guid], |row| row.get(0))
         .optional()?;
     match latest {
         Some(guid) => Ok(guid),
@@ -303,7 +302,7 @@ pub async fn set_manual_prices_only(
 mod tests {
     use super::*;
     use crate::db::init_db;
-    use crate::prices::{get_cached_price_maps, get_cached_prices_map, PriceHistory};
+    use crate::prices::{get_cached_price_maps, get_cached_prices_map, PriceHistory, DAY_PRICES};
 
     /// A EUR book with a listed security (AAPL) and an unlisted one (a
     /// pension fund).

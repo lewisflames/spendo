@@ -145,19 +145,21 @@ type TxGroups = HashMap<
 >;
 
 /// Per-request currency context shared by the balance, summary, and ledger
-/// passes so FX data is loaded lazily and at most once per IPC call.
+/// passes so FX data is loaded lazily and strictly per encountered currency.
 struct FxCtx {
     report_currency: String,
+    report_guid: Option<Option<String>>,
     fx_map: Option<HashMap<String, f64>>,
-    fx_history: Option<fx::FxHistory>,
+    fx_history: fx::FxHistory,
 }
 
 impl FxCtx {
     fn load(conn: &Connection) -> Result<Self, AppError> {
         Ok(Self {
             report_currency: fx::report_currency_or_empty(conn)?,
+            report_guid: None,
             fx_map: None,
-            fx_history: None,
+            fx_history: fx::FxHistory::empty(),
         })
     }
 
@@ -196,14 +198,29 @@ impl FxCtx {
         if !needs_fx {
             return Ok(effects.iter().map(|(_, v)| *v).sum());
         }
-        let history = match self.fx_history {
-            Some(ref h) => h,
-            None => self.fx_history.insert(fx::FxHistory::load(conn)?),
+        let report_guid = match self.report_guid {
+            Some(ref cached) => cached.as_deref(),
+            None => self
+                .report_guid
+                .insert(fx::get_report_currency_guid(conn)?)
+                .as_deref(),
         };
+        if let Some(rg) = report_guid {
+            for (mn, v) in effects {
+                if !v.is_zero() {
+                    if let Some(m) = mn.as_deref().filter(|m| *m != self.report_currency) {
+                        self.fx_history.ensure_currency(conn, rg, m)?;
+                    }
+                }
+            }
+        }
         Ok(effects
             .iter()
             .map(|(mn, v)| match mn.as_deref() {
-                Some(m) => history.convert_units_on_date(*v, m, &self.report_currency, post_date),
+                Some(m) => {
+                    self.fx_history
+                        .convert_units_on_date(*v, m, &self.report_currency, post_date)
+                }
                 None => *v,
             })
             .sum())
@@ -1033,7 +1050,8 @@ pub(crate) fn fetch_account_balance_trend_inner(
     } else {
         get_cached_prices_map(conn)?
     };
-    let mut fx_history: Option<fx::FxHistory> = None;
+    let mut fx_history = fx::FxHistory::empty();
+    let mut report_guid: Option<Option<String>> = None;
 
     let mut cash_running: HashMap<Option<String>, f64> = HashMap::new();
     let mut shares_running: HashMap<String, f64> = HashMap::new();
@@ -1055,14 +1073,25 @@ pub(crate) fn fetch_account_balance_trend_inner(
                 .iter()
                 .any(|(mn, v)| *v != 0.0 && mn.as_deref().is_some_and(|m| m != report_currency));
         let cash_total: f64 = if needs_fx {
-            let hist = match fx_history {
-                Some(ref h) => h,
-                None => fx_history.insert(fx::FxHistory::load(conn)?),
+            let rg = match report_guid {
+                Some(ref cached) => cached.as_deref(),
+                None => report_guid
+                    .insert(fx::get_report_currency_guid(conn)?)
+                    .as_deref(),
             };
+            if let Some(rg) = rg {
+                for (mn, v) in &cash_running {
+                    if *v != 0.0 {
+                        if let Some(m) = mn.as_deref().filter(|m| *m != report_currency) {
+                            fx_history.ensure_currency(conn, rg, m)?;
+                        }
+                    }
+                }
+            }
             cash_running
                 .iter()
                 .map(|(mn, v)| match mn.as_deref() {
-                    Some(m) => hist.convert_on_date(*v, m, &report_currency, &day),
+                    Some(m) => fx_history.convert_on_date(*v, m, &report_currency, &day),
                     None => *v,
                 })
                 .sum()
@@ -1185,8 +1214,9 @@ mod tests {
 
         let mut ctx = FxCtx {
             report_currency: "EUR".into(),
+            report_guid: None,
             fx_map: None,
-            fx_history: None,
+            fx_history: fx::FxHistory::empty(),
         };
         let subtree = accounts::get_subaccount_guids(&conn, "groceries").unwrap();
         let (month_in, month_out) =
@@ -1212,8 +1242,9 @@ mod tests {
         let conn = setup();
         let mut ctx = FxCtx {
             report_currency: "EUR".into(),
+            report_guid: None,
             fx_map: None,
-            fx_history: None,
+            fx_history: fx::FxHistory::empty(),
         };
         let subtree = accounts::get_subaccount_guids(&conn, "checking").unwrap();
         // t1 (+100, 2024-01-10) is before February; t2 (-30, 2024-02-05) is in it.
@@ -1408,8 +1439,9 @@ mod tests {
         let conn = setup();
         let mut ctx = FxCtx {
             report_currency: "EUR".into(),
+            report_guid: None,
             fx_map: None,
-            fx_history: None,
+            fx_history: fx::FxHistory::empty(),
         };
 
         let page = load_tx_page(
@@ -1491,8 +1523,9 @@ mod tests {
         let conn = setup();
         let mut ctx = FxCtx {
             report_currency: "EUR".into(),
+            report_guid: None,
             fx_map: None,
-            fx_history: None,
+            fx_history: fx::FxHistory::empty(),
         };
 
         let page = load_tx_page(

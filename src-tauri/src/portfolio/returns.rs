@@ -7,12 +7,13 @@ use crate::db::AppError;
 use crate::dividends;
 use crate::fx;
 use crate::lots;
+use crate::prices;
 use crate::settings;
 use crate::sql;
 use crate::utils;
 
 use super::xirr::{xirr_percent, XIRR_DUST};
-use super::{PortfolioContext, PortfolioHolding, SplitEvent};
+use super::{load_netted_tx_events, PortfolioContext, PortfolioHolding, SplitEvent};
 
 /// Net share moves below this don't count as a trade when sharing out fees
 /// or computing average cost.
@@ -114,17 +115,18 @@ fn load_tx_fees(conn: &Connection, tx_guids: &[&str]) -> Result<HashMap<String, 
     Ok(fees)
 }
 
-/// Build fee-allocated return events and dividend events reusing the shared
-/// `PortfolioContext`'s already-loaded netted splits, FX history, and quote
-/// currencies. Fees need every commodity in a transaction, so fee allocation
-/// runs over all netted splits before optional commodity filtering.
-pub(super) fn load_return_inputs<'a>(
-    conn: &Connection,
-    ctx: &'a PortfolioContext,
-    filter: Option<&str>,
-) -> Result<ReturnInputs<'a>, AppError> {
-    let rows = &ctx.netted_tx_events;
+type ReturnMaps = (
+    HashMap<String, Vec<SplitEvent>>,
+    HashMap<String, Vec<dividends::DividendEvent>>,
+);
 
+/// Allocate fees and detect dividends from netted investment events, grouping
+/// both by `commodity_guid`.
+fn build_return_maps(
+    conn: &Connection,
+    rows: &[(String, SplitEvent)],
+    filter: Option<&str>,
+) -> Result<ReturnMaps, AppError> {
     // `rows` is ordered by `(post_date ASC, tx_guid ASC)` so equal `tx_guid`s
     // are contiguous; deduplicate without hashing.
     let mut tx_guids: Vec<&str> = Vec::with_capacity(rows.len());
@@ -172,6 +174,21 @@ pub(super) fn load_return_inputs<'a>(
             .or_default()
             .push(e);
     }
+
+    Ok((events_by_commodity, dividends_by_commodity))
+}
+
+/// Build fee-allocated return events and dividend events reusing the shared
+/// `PortfolioContext`'s already-loaded netted splits, FX history, and quote
+/// currencies. Fees need every commodity in a transaction, so fee allocation
+/// runs over all netted splits before optional commodity filtering.
+pub(super) fn load_return_inputs<'a>(
+    conn: &Connection,
+    ctx: &'a PortfolioContext,
+    filter: Option<&str>,
+) -> Result<ReturnInputs<'a>, AppError> {
+    let (events_by_commodity, dividends_by_commodity) =
+        build_return_maps(conn, &ctx.netted_tx_events, filter)?;
 
     Ok(ReturnInputs {
         events_by_commodity,
@@ -408,13 +425,70 @@ pub(crate) fn realized_gains_inner(
     conn: &Connection,
     year: i32,
 ) -> Result<RealizedGainsReport, AppError> {
+    realized_gains_with_fx(conn, year, None)
+}
+
+/// [`realized_gains_inner`] skipping unused latest/previous security prices and
+/// `holding_splits`, and reusing a caller's `FxHistory` when provided (e.g.
+/// `tax.rs`) while lazily loading only foreign quote currencies of traded or
+/// dividend-paying holdings.
+pub(crate) fn realized_gains_with_fx(
+    conn: &Connection,
+    year: i32,
+    shared_fx: Option<&mut fx::FxHistory>,
+) -> Result<RealizedGainsReport, AppError> {
     if !(1900..=2200).contains(&year) {
         return Err(AppError::Validation(format!(
             "That year doesn't look right: {year}"
         )));
     }
-    let ctx = PortfolioContext::load(conn)?;
-    let inputs = load_return_inputs(conn, &ctx, None)?;
+    let report_currency = fx::report_currency_or_empty(conn)?;
+    let netted_tx_events = load_netted_tx_events(conn)?;
+    let (events_by_commodity, dividends_by_commodity) =
+        build_return_maps(conn, &netted_tx_events, None)?;
+
+    let mut relevant_guids: Vec<&str> = events_by_commodity
+        .keys()
+        .chain(dividends_by_commodity.keys())
+        .map(String::as_str)
+        .collect();
+    relevant_guids.sort_unstable();
+    relevant_guids.dedup();
+
+    let guid_to_quote = prices::latest_quote_currencies(conn, &relevant_guids)?;
+    let mut foreign: Vec<&str> = if report_currency.is_empty() {
+        Vec::new()
+    } else {
+        guid_to_quote
+            .values()
+            .map(String::as_str)
+            .filter(|q| *q != report_currency)
+            .collect()
+    };
+    foreign.sort_unstable();
+    foreign.dedup();
+
+    let owned_fx;
+    let fx_history: &fx::FxHistory = match shared_fx {
+        Some(fx_h) => {
+            if !foreign.is_empty() {
+                fx_h.ensure_currencies(conn, &foreign)?;
+            }
+            fx_h
+        }
+        None => {
+            owned_fx = fx::FxHistory::load_for_currencies(conn, &foreign)?;
+            &owned_fx
+        }
+    };
+
+    let inputs = ReturnInputs {
+        events_by_commodity,
+        dividends_by_commodity,
+        fx_history,
+        report_currency: &report_currency,
+        guid_to_quote: &guid_to_quote,
+    };
     let method = settings::cost_basis_method(conn)?;
     let year_of = |date: &str| date.get(..4).and_then(|y| y.parse::<i32>().ok());
 

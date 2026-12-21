@@ -410,12 +410,11 @@ fn compare(
     }
 }
 
-/// Read a conflict copy without writing to it: a Spendo stamp check, then a
-/// `SQLITE_OPEN_READ_ONLY` connection (no migration, no journal change).
+/// Read a conflict copy without writing to it: a Spendo stamp check and
+/// snapshot read on one `SQLITE_OPEN_READ_ONLY` connection (no migration, no
+/// journal change).
 fn read_copy(path: &Path) -> Result<HashMap<String, TxSnap>, AppError> {
-    crate::books::validate_spendo_db(path)?;
-    let conn = db::connect_read_only(path)
-        .map_err(|e| AppError::Io(format!("We couldn't open that copy: {e}")))?;
+    let conn = crate::books::open_validated_read_only(path)?;
     read_snapshot(&conn)
 }
 

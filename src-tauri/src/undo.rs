@@ -8,11 +8,13 @@
 //! to one connection and empties whenever `book_generation` moves (open,
 //! reload, Save As, close, restore, Clear all data).
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rusqlite::session::{ConflictAction, ConflictType, Session};
+use rusqlite::fallible_streaming_iterator::FallibleStreamingIterator;
+use rusqlite::hooks::Action;
+use rusqlite::session::{ChangesetIter, ConflictAction, ConflictType, Session};
 use rusqlite::Connection;
 use serde::Serialize;
 use tauri::State;
@@ -294,18 +296,125 @@ pub(crate) fn undo_inner(
     }
 }
 
+/// Determine which tables could possibly gain a foreign-key violation when
+/// `inverse` is applied:
+/// - Any table with an `INSERT` or `UPDATE` in `inverse` that has outgoing FKs
+///   (e.g. a restored split whose `account_guid` was deleted since).
+/// - Any child table whose FK references a table with a `DELETE` in `inverse`
+///   (e.g. `transaction_tags` linked to a transaction whose insert is being
+///   undone), or references a non-PK column of an `UPDATE`d table.
+///
+/// Discovering FKs from `sqlite_master` + `pragma_foreign_key_list` keeps this
+/// future-proof across schema versions while skipping huge unaffected tables
+/// like `prices` on every transaction/split undo.
+fn fk_tables_for_changeset(conn: &Connection, inverse: &[u8]) -> Result<Vec<String>, AppError> {
+    let mut outgoing_touched: HashSet<String> = HashSet::new();
+    let mut deleted_parents: HashSet<String> = HashSet::new();
+
+    {
+        let mut cursor = inverse;
+        let reader: &mut dyn std::io::Read = &mut cursor;
+        let mut iter = ChangesetIter::start_strm(&reader)?;
+        while let Some(item) = iter.next()? {
+            let op = item.op()?;
+            let table = op.table_name().to_ascii_lowercase();
+            match op.code() {
+                Action::SQLITE_INSERT | Action::SQLITE_UPDATE => {
+                    outgoing_touched.insert(table);
+                }
+                Action::SQLITE_DELETE => {
+                    deleted_parents.insert(table);
+                }
+                _ => {
+                    outgoing_touched.insert(table.clone());
+                    deleted_parents.insert(table);
+                }
+            }
+        }
+    }
+
+    if outgoing_touched.is_empty() && deleted_parents.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Collect primary-key column names for `UPDATE`/`INSERT`ed tables so a
+    // child FK referencing a non-PK column is still checked conservatively.
+    let mut pk_cols: std::collections::HashMap<String, HashSet<String>> =
+        std::collections::HashMap::new();
+    {
+        let mut pk_stmt =
+            conn.prepare_cached("SELECT name FROM pragma_table_info(?1) WHERE pk > 0")?;
+        for table in &outgoing_touched {
+            let cols: HashSet<String> = pk_stmt
+                .query_map([table], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            pk_cols.insert(table.clone(), cols);
+        }
+    }
+
+    let all_tables: Vec<String> = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT name FROM sqlite_master
+             WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+        )?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+
+    let mut fk_stmt =
+        conn.prepare_cached("SELECT \"table\", \"to\" FROM pragma_foreign_key_list(?1)")?;
+    let mut check: Vec<String> = Vec::new();
+    for table in all_tables {
+        let lower = table.to_ascii_lowercase();
+        let fks: Vec<(String, Option<String>)> = fk_stmt
+            .query_map([&table], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if fks.is_empty() {
+            continue;
+        }
+        let own_outgoing = outgoing_touched.contains(&lower);
+        let parent_affected = fks.iter().any(|(parent, to_col)| {
+            let parent_lower = parent.to_ascii_lowercase();
+            if deleted_parents.contains(&parent_lower) {
+                return true;
+            }
+            if let (Some(col), Some(pks)) = (to_col.as_deref(), pk_cols.get(&parent_lower)) {
+                return !pks.contains(&col.to_ascii_lowercase());
+            }
+            false
+        });
+        if own_outgoing || parent_affected {
+            check.push(table);
+        }
+    }
+    check.sort_unstable();
+    Ok(check)
+}
+
 /// Apply `inverse` in one transaction, or nothing. Foreign keys are off while
 /// it runs: with them on, deleting a row would cascade to children the
 /// changeset also deletes, which then look "already gone" and abort a clean
-/// undo. Links are checked afterwards instead, like a migration: any new
-/// violation (a row since linked to one the undo removes, an account since
-/// deleted that a restored split needs) refuses the undo.
+/// undo. Links are checked afterwards instead, scoped to tables touched by the
+/// changeset and their FK children: any new violation (a row since linked to
+/// one the undo removes, an account since deleted that a restored split needs)
+/// refuses the undo.
 fn apply_inverse(conn: &Connection, inverse: &[u8]) -> Result<Result<(), Refused>, AppError> {
+    let tables = fk_tables_for_changeset(conn, inverse)?;
+    let table_refs: Vec<&str> = tables.iter().map(String::as_str).collect();
     // `foreign_keys` can't change inside a transaction, so it is switched off
     // around it and restored on every path (including unwind).
     let fk = db::ForeignKeysGuard::disable(conn)?;
     let result = db::with_tx_err(conn, || {
-        let violations_before = crate::migrations::foreign_key_violations(conn)?;
+        let violations_before = if table_refs.is_empty() {
+            0
+        } else {
+            crate::migrations::foreign_key_violations_in(conn, &table_refs)?
+        };
         let applied = conn.apply_strm(
             &mut &inverse[..],
             None::<fn(&str) -> bool>,
@@ -320,7 +429,9 @@ fn apply_inverse(conn: &Connection, inverse: &[u8]) -> Result<Result<(), Refused
             }
             Err(e) => return Err(Undo::Failed(e.into())),
         }
-        if crate::migrations::foreign_key_violations(conn)? > violations_before {
+        if !table_refs.is_empty()
+            && crate::migrations::foreign_key_violations_in(conn, &table_refs)? > violations_before
+        {
             return Err(Undo::Refused(Refused::Linked));
         }
         Ok(())
@@ -782,5 +893,52 @@ mod tests {
         .unwrap();
         assert!(undo_inner(&conn, &stack, None, None).is_err());
         assert_eq!(fk_on(&conn), 1, "FK restored after FK check refusal");
+    }
+
+    #[test]
+    fn scoped_fk_check_skips_prices_for_tx_and_split_undos() {
+        let (conn, stack, _) = setup();
+        // Transaction update: only checks `transactions` itself, skipping `splits` and `prices`.
+        rec(
+            &conn,
+            &stack,
+            "Edit tx",
+            "UPDATE transactions SET description = 'Updated' WHERE guid = 't1'",
+        )
+        .unwrap();
+        let inv = Arc::clone(&stack.current().entries.back().unwrap().inverse);
+        let tables = fk_tables_for_changeset(&conn, &inv).unwrap();
+        assert_eq!(tables, vec!["transactions"]);
+        assert!(!tables.iter().any(|t| t == "prices"));
+
+        // Transaction delete (inverse inserts tx + splits + transaction_tags): skips `prices`.
+        rec(
+            &conn,
+            &stack,
+            "Delete tx",
+            "DELETE FROM transactions WHERE guid = 't1'",
+        )
+        .unwrap();
+        let inv = Arc::clone(&stack.current().entries.back().unwrap().inverse);
+        let tables = fk_tables_for_changeset(&conn, &inv).unwrap();
+        assert!(tables.iter().any(|t| t == "transactions"));
+        assert!(tables.iter().any(|t| t == "splits"));
+        assert!(tables.iter().any(|t| t == "transaction_tags"));
+        assert!(!tables.iter().any(|t| t == "prices"));
+
+        // Transaction insert (inverse deletes tx): checks FK children of `transactions`, skips `prices`.
+        rec(
+            &conn,
+            &stack,
+            "Add tx",
+            "INSERT INTO transactions (guid, post_date) VALUES ('t9', '2026-01-08')",
+        )
+        .unwrap();
+        let inv = Arc::clone(&stack.current().entries.back().unwrap().inverse);
+        let tables = fk_tables_for_changeset(&conn, &inv).unwrap();
+        assert!(tables.iter().any(|t| t == "splits"));
+        assert!(tables.iter().any(|t| t == "attachments"));
+        assert!(tables.iter().any(|t| t == "transaction_tags"));
+        assert!(!tables.iter().any(|t| t == "prices"));
     }
 }

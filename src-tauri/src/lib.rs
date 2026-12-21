@@ -22,6 +22,8 @@ mod manual_prices;
 mod migrations;
 mod nav;
 mod payees;
+#[cfg(test)]
+mod perf_bench;
 mod portfolio;
 mod presence;
 mod price_source;

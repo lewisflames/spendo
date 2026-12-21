@@ -157,12 +157,76 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// `BookChanged` stays quiet: the frontend reloads the whole book for it.
 /// Commands a refetch runs must therefore never write, or pages refetch in a
 /// loop (`visibility_tests::read_commands_write_nothing`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProfileMode {
+    Off,
+    Slow,
+    All,
+}
+
+fn profile_mode() -> ProfileMode {
+    static MODE: std::sync::OnceLock<ProfileMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("SPENDO_PROFILE").as_deref() {
+        Ok("all") | Ok("ALL") => ProfileMode::All,
+        Ok("1") => ProfileMode::Slow,
+        _ => ProfileMode::Off,
+    })
+}
+
+/// Optional zero-overhead-when-off command profiler gated on `SPENDO_PROFILE`
+/// (`1` logs commands >= 5 ms, `all` logs every command).
+struct ProfileGuard<'a> {
+    command: &'a str,
+    mode: ProfileMode,
+    start: std::time::Instant,
+    locked: Option<std::time::Instant>,
+}
+
+impl<'a> ProfileGuard<'a> {
+    fn enter(command: &'a str) -> Option<Self> {
+        let mode = profile_mode();
+        (mode != ProfileMode::Off).then(|| Self {
+            command,
+            mode,
+            start: std::time::Instant::now(),
+            locked: None,
+        })
+    }
+
+    fn mark_locked(&mut self) {
+        self.locked = Some(std::time::Instant::now());
+    }
+}
+
+impl Drop for ProfileGuard<'_> {
+    fn drop(&mut self) {
+        let now = std::time::Instant::now();
+        let (lock_wait_ms, exec_ms) = match self.locked {
+            Some(locked) => (
+                locked.duration_since(self.start).as_secs_f64() * 1000.0,
+                now.duration_since(locked).as_secs_f64() * 1000.0,
+            ),
+            None => (now.duration_since(self.start).as_secs_f64() * 1000.0, 0.0),
+        };
+        if self.mode == ProfileMode::All || (lock_wait_ms + exec_ms) >= 5.0 {
+            log::debug!(
+                "profile {}: lock_wait_ms={lock_wait_ms:.2} exec_ms={exec_ms:.2}",
+                self.command
+            );
+        }
+    }
+}
+
 pub(crate) fn with_conn<T>(
     db: &Database,
     command: &str,
     f: impl FnOnce(&mut Connection) -> Result<T, AppError>,
 ) -> Result<T, AppError> {
+    let mut prof = ProfileGuard::enter(command);
     let mut conn = lock(&db.conn);
+    if let Some(p) = prof.as_mut() {
+        p.mark_locked();
+    }
     crate::book_file::ensure_unchanged(&conn)?;
     let changes_before = conn.total_changes();
     let result = guarded(&mut conn, command, f);
@@ -176,6 +240,7 @@ pub(crate) fn with_conn<T>(
     // Swaps bump it under the same lock, so this is the book written to.
     let generation = db.generation.load(Ordering::SeqCst);
     drop(conn);
+    drop(prof);
     if wrote && !matches!(result, Err(AppError::BookChanged(_))) {
         (db.on_write)(generation);
     }
@@ -191,11 +256,17 @@ fn with_swap_conn<T>(
     command: &str,
     f: impl FnOnce(&mut Connection) -> Result<T, AppError>,
 ) -> Result<T, AppError> {
+    let mut prof = ProfileGuard::enter(command);
     let mut conn = lock(&db.conn);
+    if let Some(p) = prof.as_mut() {
+        p.mark_locked();
+    }
     let result = guarded(&mut conn, command, f);
     if result.is_ok() {
         crate::book_file::watch(&conn);
     }
+    drop(conn);
+    drop(prof);
     result
 }
 
@@ -522,7 +593,7 @@ fn configure_connection(conn: &Connection, file_backed: bool) -> Result<()> {
          PRAGMA cache_size = -32000;
          PRAGMA temp_store = MEMORY;",
     )?;
-    conn.set_prepared_statement_cache_capacity(64);
+    conn.set_prepared_statement_cache_capacity(128);
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     if file_backed {
         use_rollback_journal(conn)?;
@@ -572,12 +643,26 @@ pub fn connect_read_only(db_path: &Path) -> Result<Connection> {
     Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
 }
 
+/// Apply [`connect_book_read_only`]'s settings to an already-open read-only
+/// connection (e.g. promoting a validation probe into the active connection
+/// without reopening the file).
+pub(crate) fn configure_read_only_connection(conn: &Connection) -> Result<()> {
+    configure_connection(conn, false)
+}
+
 /// Open a book as the active one, read-only: [`connect_read_only`] plus the
 /// connection settings of [`connect_db`], keeping the file's journal mode.
 /// SQLite then refuses every write (`AppError::ReadOnly`).
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "read-only opens promote the validation probe directly; kept for tests and reader pool"
+    )
+)]
 pub fn connect_book_read_only(db_path: &Path) -> Result<Connection> {
     let conn = connect_read_only(db_path)?;
-    configure_connection(&conn, false)?;
+    configure_read_only_connection(&conn)?;
     Ok(conn)
 }
 

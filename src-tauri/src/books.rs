@@ -29,13 +29,10 @@ pub struct ActiveBook {
     pub path: Option<String>,
 }
 
-/// Check that `path` is an openable Spendo book: a Spendo `application_id`
-/// stamp. Other SQLite databases and random files are rejected.
-pub(crate) fn validate_spendo_db(path: &Path) -> Result<(), AppError> {
-    validate_spendo_db_inner(path)
-}
-
-fn validate_spendo_db_inner(path: &Path) -> Result<(), AppError> {
+/// Open `path` strictly read-only and verify its Spendo `application_id` stamp
+/// on that same connection so callers (book open, conflict-copy review) never
+/// pay for a second open just to validate the file.
+pub(crate) fn open_validated_read_only(path: &Path) -> Result<rusqlite::Connection, AppError> {
     if !path.is_file() {
         return Err(AppError::Validation(format!(
             "File not found. We couldn't find it: {}",
@@ -47,25 +44,31 @@ fn validate_spendo_db_inner(path: &Path) -> Result<(), AppError> {
 
     let app_id: Result<i32, _> = probe.query_row("PRAGMA application_id", [], |row| row.get(0));
     match app_id {
-        Ok(id) if id == db::SPENDO_APP_ID => return Ok(()),
+        Ok(id) if id == db::SPENDO_APP_ID => Ok(probe),
         // Not a SQLite database at all.
-        Err(_) => {
-            return Err(AppError::Validation(format!(
-                "Not a Spendo database. That isn't a Spendo book: {}",
-                path.display()
-            )))
-        }
-        Ok(_) => {}
+        Err(_) => Err(AppError::Validation(format!(
+            "Not a Spendo database. That isn't a Spendo book: {}",
+            path.display()
+        ))),
+        Ok(_) => Err(AppError::Validation(format!(
+            "Not a Spendo database: {}",
+            path.display()
+        ))),
     }
-
-    Err(AppError::Validation(format!(
-        "Not a Spendo database: {}",
-        path.display()
-    )))
 }
 
-/// Validate + [`connect_book_checked`]. File I/O happens here, before the shared
-/// lock is touched.
+/// Check that `path` is an openable Spendo book: a Spendo `application_id`
+/// stamp. Other SQLite databases and random files are rejected.
+pub(crate) fn validate_spendo_db(path: &Path) -> Result<(), AppError> {
+    validate_spendo_db_inner(path)
+}
+
+fn validate_spendo_db_inner(path: &Path) -> Result<(), AppError> {
+    open_validated_read_only(path).map(|_| ())
+}
+
+/// Validate + [`connect_book_with_probe`]. File I/O happens here, before the
+/// shared lock is touched.
 pub(crate) fn open_book_inner(
     path: &Path,
     app_data_dir: &Path,
@@ -81,8 +84,16 @@ fn open_book_checked(
     presence: &Presence,
     claim: Claim,
 ) -> Result<(rusqlite::Connection, Access, Option<FileIdentity>), AppError> {
-    validate_spendo_db_inner(path)?;
-    connect_book_checked(path, Some(app_data_dir), presence, claim)
+    let before_probe = FileIdentity::read(path);
+    let probe = open_validated_read_only(path)?;
+    connect_book_with_probe(
+        path,
+        probe,
+        before_probe,
+        Some(app_data_dir),
+        presence,
+        claim,
+    )
 }
 
 /// Connect to a Spendo book file as the active book. One saved by a newer
@@ -109,29 +120,40 @@ fn connect_book_checked(
     presence: &Presence,
     claim: Claim,
 ) -> Result<(rusqlite::Connection, Access, Option<FileIdentity>), AppError> {
+    let before_probe = FileIdentity::read(path);
+    let probe = db::connect_read_only(path)
+        .map_err(|e| AppError::Io(format!("Failed to open book: {}", e)))?;
+    connect_book_with_probe(path, probe, before_probe, app_data_dir, presence, claim)
+}
+
+/// Complete a book open starting from an already-open read-only `probe`
+/// connection: inspects schema version, book access and `device_presence` on
+/// `probe`, promotes `probe` directly when opening read-only (1 SQLite open),
+/// or drops it and opens writable (2 SQLite opens total).
+fn connect_book_with_probe(
+    path: &Path,
+    probe: rusqlite::Connection,
+    before_probe: Option<FileIdentity>,
+    app_data_dir: Option<&Path>,
+    presence: &Presence,
+    claim: Claim,
+) -> Result<(rusqlite::Connection, Access, Option<FileIdentity>), AppError> {
     let open_err = |e: rusqlite::Error| AppError::Io(format!("Failed to open book: {}", e));
-    let (version, book_access, presence_on) = {
-        let probe = db::connect_read_only(path).map_err(open_err)?;
-        let version = migrations::schema_version(&probe).map_err(open_err)?;
-        let book_access = migrations::book_access(&probe).map_err(open_err)?;
-        (
-            version,
-            book_access,
-            crate::settings::device_presence_enabled(&probe)?,
-        )
-    };
+    let version = migrations::schema_version(&probe).map_err(open_err)?;
+    let book_access = migrations::book_access(&probe).map_err(open_err)?;
+    let presence_on = crate::settings::device_presence_enabled(&probe)?;
+
     match book_access {
         BookAccess::ReadWrite => {}
         BookAccess::ReadOnly { min_writer } => {
-            let before = FileIdentity::read(path);
-            let conn = db::connect_book_read_only(path).map_err(open_err)?;
-            let identity = book_file::verify_opened(&conn, before.as_ref(), false)?;
+            db::configure_read_only_connection(&probe).map_err(open_err)?;
+            let identity = book_file::verify_opened(&probe, before_probe.as_ref(), false)?;
             log::info!(
                 "opened {} read-only: schema v{version} needs v{min_writer} to write, this is v{}",
                 path.display(),
                 migrations::CURRENT_VERSION
             );
-            return Ok((conn, Access::Untracked, identity));
+            return Ok((probe, Access::Untracked, identity));
         }
         BookAccess::Refused { min_reader } => {
             log::info!(
@@ -146,15 +168,15 @@ fn connect_book_checked(
     }
     let access = presence.decide(path, presence_on, claim);
     if matches!(access, Access::Elsewhere(_)) {
-        let before = FileIdentity::read(path);
-        let conn = db::connect_book_read_only(path).map_err(open_err)?;
-        let identity = book_file::verify_opened(&conn, before.as_ref(), false)?;
+        db::configure_read_only_connection(&probe).map_err(open_err)?;
+        let identity = book_file::verify_opened(&probe, before_probe.as_ref(), false)?;
         log::info!(
             "opened {} read-only: another device holds it",
             path.display()
         );
-        return Ok((conn, access, identity));
+        return Ok((probe, access, identity));
     }
+    drop(probe);
     let before = FileIdentity::read(path);
     let conn = db::connect_db(&path.to_path_buf()).map_err(open_err)?;
     migrations::migrate(&conn, app_data_dir)?;

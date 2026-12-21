@@ -67,8 +67,8 @@ struct IncomeTx {
 /// Every dividend in the book, oldest first. `legs` are the investment
 /// events netted per (transaction, commodity), as the portfolio loads them.
 pub fn detect(conn: &Connection, legs: &[TradeLeg]) -> Result<Vec<DividendEvent>, AppError> {
-    let income = load_income_txs(conn)?;
     let links = load_links(conn)?;
+    let income = load_income_txs(conn, legs, &links)?;
 
     let mut legs_by_tx: HashMap<&str, Vec<&TradeLeg>> = HashMap::new();
     for leg in legs {
@@ -165,39 +165,82 @@ pub fn detect(conn: &Connection, legs: &[TradeLeg]) -> Result<Vec<DividendEvent>
     Ok(out)
 }
 
-fn load_income_txs(conn: &Connection) -> Result<HashMap<String, IncomeTx>, AppError> {
-    let sql = format!(
-        "SELECT s.tx_guid, t.post_date, t.description, s.account_guid, -SUM({})
-		 FROM splits s
-		 JOIN accounts a ON a.guid = s.account_guid
-		 JOIN transactions t ON t.guid = s.tx_guid
-		 WHERE a.account_type = 'INCOME'
-		   AND {}
-		 GROUP BY s.tx_guid, s.account_guid",
-        utils::RAW_AMOUNT,
-        utils::VISIBLE_TX_FILTER
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, Option<String>>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, f64>(4)?,
-        ))
-    })?;
+/// Load INCOME splits strictly for candidate transactions: investment
+/// transactions from `legs`, plus visible transactions touching any account in
+/// `dividend_links`. Fetching all INCOME splits of those transactions preserves
+/// exact withholding proration when a transaction mixes linked and unlinked
+/// income accounts, while skipping unrelated income across the rest of the book.
+fn load_income_txs(
+    conn: &Connection,
+    legs: &[TradeLeg],
+    links: &HashMap<String, String>,
+) -> Result<HashMap<String, IncomeTx>, AppError> {
+    let mut candidate_set: HashSet<String> = legs.iter().map(|l| l.tx_guid.clone()).collect();
+
+    if !links.is_empty() {
+        let linked_accounts: Vec<&str> = links.keys().map(String::as_str).collect();
+        for chunk in linked_accounts.chunks(sql::MAX_IN_PARAMS) {
+            let placeholders = sql::in_clause(chunk.len());
+            let query = format!(
+                "SELECT DISTINCT s.tx_guid
+                 FROM splits s
+                 JOIN transactions t ON t.guid = s.tx_guid
+                 WHERE s.account_guid IN ({placeholders})
+                   AND {}",
+                utils::VISIBLE_TX_FILTER
+            );
+            let mut stmt = conn.prepare(&query)?;
+            let params: Vec<&dyn rusqlite::ToSql> =
+                chunk.iter().map(|g| g as &dyn rusqlite::ToSql).collect();
+            for row in stmt.query_map(params.as_slice(), |row| row.get::<_, String>(0))? {
+                candidate_set.insert(row?);
+            }
+        }
+    }
+
+    if candidate_set.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let mut tx_guids: Vec<String> = candidate_set.into_iter().collect();
+    tx_guids.sort_unstable();
+
     let mut out: HashMap<String, IncomeTx> = HashMap::new();
-    for row in rows {
-        let (tx_guid, post_date, description, account_guid, amount) = row?;
-        out.entry(tx_guid)
-            .or_insert_with(|| IncomeTx {
-                post_date: post_date.get(..10).unwrap_or(&post_date).to_string(),
-                description,
-                by_account: vec![],
-            })
-            .by_account
-            .push((account_guid, amount));
+    for chunk in tx_guids.chunks(sql::MAX_IN_PARAMS) {
+        let placeholders = sql::in_clause(chunk.len());
+        let query = format!(
+            "SELECT s.tx_guid, t.post_date, t.description, s.account_guid, -SUM({})
+             FROM splits s
+             JOIN accounts a ON a.guid = s.account_guid
+             JOIN transactions t ON t.guid = s.tx_guid
+             WHERE s.tx_guid IN ({placeholders})
+               AND a.account_type = 'INCOME'
+               AND {}
+             GROUP BY s.tx_guid, s.account_guid",
+            utils::RAW_AMOUNT,
+            utils::VISIBLE_TX_FILTER
+        );
+        let mut stmt = conn.prepare(&query)?;
+        let params = sql::string_param_refs(chunk);
+        for row in stmt.query_map(params.as_slice(), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, f64>(4)?,
+            ))
+        })? {
+            let (tx_guid, post_date, description, account_guid, amount) = row?;
+            out.entry(tx_guid)
+                .or_insert_with(|| IncomeTx {
+                    post_date: post_date.get(..10).unwrap_or(&post_date).to_string(),
+                    description,
+                    by_account: vec![],
+                })
+                .by_account
+                .push((account_guid, amount));
+        }
     }
     Ok(out)
 }

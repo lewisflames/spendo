@@ -1,13 +1,11 @@
-use chrono::{Local, NaiveDate};
+use chrono::{Datelike, Local, NaiveDate};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::collections::HashMap;
 
 use crate::db::AppError;
 use crate::fx;
-use crate::prices::{PriceHistoryEntry, DAY_PRICES};
-use crate::sql;
-use crate::utils;
+use crate::prices::{load_security_price_events, PriceHistoryEntry, SecurityPriceEvents};
 
 use super::{PortfolioContext, SplitEvent};
 
@@ -22,20 +20,41 @@ pub struct PortfolioValuePoint {
     pub cost_basis: f64,
 }
 
-pub(super) struct PriceEvent {
-    pub(super) commodity_guid: String,
-    pub(super) date: String,
-    pub(super) price: f64,
-    pub(super) quote: String,
+fn preloaded_to_events(guid: &str, entries: &[PriceHistoryEntry]) -> SecurityPriceEvents {
+    let mut quotes: Vec<String> = Vec::new();
+    let mut quote_idx_map: HashMap<&str, u16> = HashMap::new();
+    let mut events: Vec<(i32, u16, f64, u16)> = Vec::with_capacity(entries.len());
+    for e in entries {
+        let Some(day_key) = fx::parse_day_key(&e.date) else {
+            continue;
+        };
+        let q_idx = match quote_idx_map.get(e.currency.as_str()) {
+            Some(&idx) => idx,
+            None => {
+                let Ok(idx) = u16::try_from(quotes.len()) else {
+                    continue;
+                };
+                quotes.push(e.currency.clone());
+                quote_idx_map.insert(e.currency.as_str(), idx);
+                idx
+            }
+        };
+        events.push((day_key, 0, e.price, q_idx));
+    }
+    SecurityPriceEvents {
+        commodities: vec![guid.to_string()],
+        quotes,
+        events,
+    }
 }
 
 /// Build the portfolio (or single-holding) value trend reusing the request's
 /// already-loaded splits, FX history, and quote currencies. When
 /// `preloaded_prices` is provided (single-holding detail already loaded
-/// `price_history`), no extra `DAY_PRICES` query is run.
+/// `price_history`), no extra price query is run.
 pub(super) fn build_value_trend(
     conn: &Connection,
-    ctx: &PortfolioContext,
+    ctx: &mut PortfolioContext,
     filter: Option<&str>,
     preloaded_prices: Option<&[PriceHistoryEntry]>,
 ) -> Result<Vec<PortfolioValuePoint>, AppError> {
@@ -57,17 +76,29 @@ pub(super) fn build_value_trend(
     let end_date = Local::now().date_naive();
 
     let price_events = match (filter, preloaded_prices) {
-        (Some(guid), Some(entries)) => entries
-            .iter()
-            .map(|e| PriceEvent {
-                commodity_guid: guid.to_string(),
-                date: e.date.clone(),
-                price: e.price,
-                quote: e.currency.clone(),
-            })
-            .collect(),
-        _ => load_price_events(conn, filter)?,
+        (Some(guid), Some(entries)) => preloaded_to_events(guid, entries),
+        (Some(guid), None) => load_security_price_events(conn, Some(&[guid]))?,
+        (None, _) => {
+            let mut held_guids: Vec<&str> =
+                events.iter().map(|e| e.commodity_guid.as_str()).collect();
+            held_guids.sort_unstable();
+            held_guids.dedup();
+            load_security_price_events(conn, Some(&held_guids))?
+        }
     };
+
+    // Ensure FX history covers any historical quote currency present in price_events.
+    if !ctx.report_currency.is_empty() && !price_events.quotes.is_empty() {
+        let extra: Vec<&str> = price_events
+            .quotes
+            .iter()
+            .map(String::as_str)
+            .filter(|q| !q.is_empty() && *q != ctx.report_currency)
+            .collect();
+        if !extra.is_empty() {
+            ctx.fx_history.ensure_currencies(conn, &extra)?;
+        }
+    }
 
     accumulate_trend(
         &events,
@@ -77,42 +108,6 @@ pub(super) fn build_value_trend(
         &ctx.guid_to_quote,
         sample_trend_dates(first_date, end_date),
     )
-}
-
-/// Load daily security prices ordered by date (with their quote currency), one
-/// per day (`DAY_PRICES`), keyed by commodity GUID so same-ticker commodities
-/// never collapse onto one price.
-fn load_price_events(conn: &Connection, filter: Option<&str>) -> Result<Vec<PriceEvent>, AppError> {
-    let mut prices_sql = format!(
-        "SELECT p.commodity_guid, p.date,
-                {} as price,
-                cur.mnemonic as quote
-         FROM {} p
-         JOIN commodities c ON c.guid = p.commodity_guid
-         JOIN commodities cur ON cur.guid = p.currency_guid
-         WHERE c.namespace != 'CURRENCY'",
-        utils::PRICE_AMOUNT,
-        DAY_PRICES
-    );
-    let mut price_params: Vec<Box<dyn rusqlite::ToSql>> = vec![];
-    if let Some(g) = filter {
-        prices_sql.push_str(" AND p.commodity_guid = ?1");
-        price_params.push(Box::new(g.to_string()));
-    }
-    prices_sql.push_str(" ORDER BY p.date ASC");
-
-    let mut price_stmt = conn.prepare(&prices_sql)?;
-    let price_events: Vec<PriceEvent> = price_stmt
-        .query_map(sql::param_refs(&price_params).as_slice(), |row| {
-            Ok(PriceEvent {
-                commodity_guid: row.get(0)?,
-                date: row.get(1)?,
-                price: row.get(2)?,
-                quote: row.get(3)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(price_events)
 }
 
 /// Sample long histories instead of emitting one point per day: the per-day
@@ -144,7 +139,7 @@ fn sample_trend_dates(first: NaiveDate, end: NaiveDate) -> Vec<NaiveDate> {
 /// sample day's FX rate.
 fn accumulate_trend(
     events: &[&SplitEvent],
-    price_events: &[PriceEvent],
+    price_events: &SecurityPriceEvents,
     fx_history: &fx::FxHistory,
     report_currency: &str,
     guid_to_quote: &HashMap<String, String>,
@@ -158,6 +153,7 @@ fn accumulate_trend(
     let mut trend: Vec<PortfolioValuePoint> = Vec::with_capacity(sample_dates.len());
 
     for day in sample_dates {
+        let day_key = day.year() * 10_000 + (day.month() as i32) * 100 + (day.day() as i32);
         let date_str = day.format("%Y-%m-%d").to_string();
 
         // Advance splits on or before this date (cost accumulates in the
@@ -180,15 +176,15 @@ fn accumulate_trend(
             event_idx += 1;
         }
 
-        // Advance native prices on or before this date. Compare day prefixes:
-        // stored price dates may carry a time.
-        while price_idx < price_events.len() {
-            let p = &price_events[price_idx];
-            let price_day = p.date.get(..10).unwrap_or(p.date.as_str());
-            if price_day > date_str.as_str() {
+        // Advance native prices on or before this date.
+        while price_idx < price_events.events.len() {
+            let (p_day, c_idx, price, q_idx) = price_events.events[price_idx];
+            if p_day > day_key {
                 break;
             }
-            running_prices.insert(p.commodity_guid.as_str(), (p.price, p.quote.as_str()));
+            let commodity_guid = price_events.commodities[c_idx as usize].as_str();
+            let quote = price_events.quotes[q_idx as usize].as_str();
+            running_prices.insert(commodity_guid, (price, quote));
             price_idx += 1;
         }
 
@@ -196,7 +192,7 @@ fn accumulate_trend(
             if report_currency.is_empty() || quote.is_empty() || quote == report_currency {
                 1.0
             } else {
-                fx_history.rate_for_date(quote, &date_str).unwrap_or(1.0)
+                fx_history.rate_for_day_key(quote, day_key).unwrap_or(1.0)
             }
         };
 
@@ -271,8 +267,8 @@ mod tests {
         )
         .unwrap();
 
-        let ctx = PortfolioContext::load(&conn).unwrap();
-        let trend = build_value_trend(&conn, &ctx, None, None).unwrap();
+        let mut ctx = PortfolioContext::load(&conn).unwrap();
+        let trend = build_value_trend(&conn, &mut ctx, None, None).unwrap();
         let last = trend.last().unwrap();
         // 10 × c-aapl @ 150 + 2 × c-aapl-2 @ 20; XYZ stays unpriced.
         assert!(
@@ -310,7 +306,7 @@ mod tests {
 
         let ctx = PortfolioContext::load(&conn).unwrap();
         let events: Vec<&SplitEvent> = ctx.netted_tx_events.iter().map(|(_, e)| e).collect();
-        let price_events = load_price_events(&conn, None).unwrap();
+        let price_events = load_security_price_events(&conn, None).unwrap();
         let sample_dates = vec![
             NaiveDate::from_ymd_opt(2024, 3, 1).unwrap(),
             NaiveDate::from_ymd_opt(2024, 3, 2).unwrap(),

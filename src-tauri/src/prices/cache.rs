@@ -15,6 +15,7 @@ use crate::utils;
 /// (`<commodity>-<date>-manual`) also sort after the fetched one
 /// (`<commodity>-<date>`), so an older Spendo reading the book by guid alone
 /// picks the same price.
+#[cfg(test)]
 pub(crate) const DAY_PRICES: &str = "(SELECT * FROM (
         SELECT *, ROW_NUMBER() OVER (
             PARTITION BY commodity_guid, substr(date, 1, 10)
@@ -203,48 +204,68 @@ pub fn get_last_refresh_timestamp(conn: &Connection) -> Result<Option<String>, A
     Ok(result)
 }
 
-/// Commodity GUIDs that have at least one stored price row, of any source.
-pub(super) fn priced_commodity_guids(conn: &Connection) -> Result<HashSet<String>, AppError> {
-    let mut stmt = conn.prepare("SELECT DISTINCT commodity_guid FROM prices")?;
-    let rows = stmt
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<Result<HashSet<_>, _>>()?;
-    Ok(rows)
+/// Subset of `commodity_guids` that have at least one stored price row of any
+/// source, via per-commodity indexed `LIMIT 1` probes instead of scanning all
+/// rows of `prices`.
+pub(super) fn priced_commodity_guids_for(
+    conn: &Connection,
+    commodity_guids: &[&str],
+) -> Result<HashSet<String>, AppError> {
+    if commodity_guids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut stmt = conn.prepare_cached("SELECT 1 FROM prices WHERE commodity_guid = ?1 LIMIT 1")?;
+    let mut priced = HashSet::new();
+    for guid in commodity_guids {
+        if stmt.exists([guid])? {
+            priced.insert((*guid).to_string());
+        }
+    }
+    Ok(priced)
 }
 
 /// One commodity's prices, oldest first: the price that counts for each day
-/// (a manual one over a fetched one, see [`DAY_PRICES`]).
+/// (a manual one over a fetched one, else later time, then later guid).
+/// Streams directly from `idx_prices_day_rank_desc` with zero temp B-tree sort.
 pub fn get_price_history(
     conn: &Connection,
     commodity_guid: &str,
 ) -> Result<Vec<PriceHistoryEntry>, AppError> {
-    let mut stmt = conn.prepare(&format!(
+    let sql = format!(
         "SELECT p.guid,
-                    p.date,
-                    {} as price,
-                    cur.mnemonic as currency,
-                    p.source
-             FROM {DAY_PRICES} p
-             JOIN commodities cur ON cur.guid = p.currency_guid
-             WHERE p.commodity_guid = ?1
-             ORDER BY p.date ASC",
+                p.date,
+                {} as price,
+                cur.mnemonic as currency,
+                p.source
+         FROM prices p
+         JOIN commodities cur ON cur.guid = p.currency_guid
+         WHERE p.commodity_guid = ?1
+         ORDER BY substr(p.date, 1, 10) DESC, (p.source IS 'manual') DESC, p.date DESC, p.guid DESC",
         utils::PRICE_AMOUNT
-    ))?;
-
-    let rows = stmt
-        .query_map([commodity_guid], |row| {
-            let source: Option<String> = row.get(4)?;
-            Ok(PriceHistoryEntry {
-                guid: row.get(0)?,
-                date: row.get(1)?,
-                price: row.get(2)?,
-                currency: row.get(3)?,
-                source: source.as_deref().and_then(PriceOrigin::from_stored),
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-
-    Ok(rows)
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut rows = stmt.query([commodity_guid])?;
+    let mut out: Vec<PriceHistoryEntry> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let date: String = row.get(1)?;
+        let day = date.get(..10).unwrap_or(&date);
+        if out
+            .last()
+            .is_some_and(|prev| prev.date.get(..10).unwrap_or(&prev.date) == day)
+        {
+            continue;
+        }
+        let source: Option<String> = row.get(4)?;
+        out.push(PriceHistoryEntry {
+            guid: row.get(0)?,
+            date,
+            price: row.get(2)?,
+            currency: row.get(3)?,
+            source: source.as_deref().and_then(PriceOrigin::from_stored),
+        });
+    }
+    out.reverse();
+    Ok(out)
 }
 
 fn normalize_raw_price(
@@ -261,22 +282,68 @@ fn normalize_raw_price(
     p.price * rate
 }
 
+/// Normalize a single `(price, quote, date)` using a request-local cache of
+/// targeted `LIMIT 1` FX lookups (`rate_on_date_direct`), avoiding loading full
+/// FX history for 1- or 2-date callers.
+fn normalize_price_direct(
+    conn: &Connection,
+    price: f64,
+    quote: &str,
+    date: &str,
+    report_currency: &str,
+    report_guid: Option<&str>,
+    fx_cache: &mut HashMap<(String, String), Option<f64>>,
+) -> Result<f64, AppError> {
+    if report_currency.is_empty() || quote == report_currency {
+        return Ok(price);
+    }
+    let Some(rg) = report_guid else {
+        return Ok(price);
+    };
+    let day = date.get(..10).unwrap_or(date);
+    let key = (quote.to_string(), day.to_string());
+    let rate = match fx_cache.get(&key) {
+        Some(cached) => *cached,
+        None => {
+            let fetched = fx::FxHistory::rate_on_date_direct(conn, rg, quote, Some(day))?;
+            fx_cache.insert(key, fetched);
+            fetched
+        }
+    };
+    Ok(price * rate.unwrap_or(1.0))
+}
+
 /// Latest and previous security prices normalized to `report_currency`, plus
-/// each commodity's latest raw quote currency, in one pass reusing a
-/// caller-loaded `FxHistory`.
-pub fn get_cached_security_prices_with_fx(
+/// the currency-scoped `FxHistory` loaded strictly for the foreign quote
+/// currencies actually encountered.
+pub fn get_cached_security_prices_and_fx(
     conn: &Connection,
     report_currency: &str,
-    fx_history: &fx::FxHistory,
-) -> Result<HashMap<String, CachedSecurityPrice>, AppError> {
+) -> Result<(HashMap<String, CachedSecurityPrice>, fx::FxHistory), AppError> {
     let rows = fetch_raw_security_prices(conn, true)?;
-    Ok(rows
+    let mut foreign: Vec<&str> = Vec::new();
+    if !report_currency.is_empty() {
+        for (latest, prev) in &rows {
+            if latest.quote != report_currency {
+                foreign.push(latest.quote.as_str());
+            }
+            if let Some(p) = prev {
+                if p.quote != report_currency {
+                    foreign.push(p.quote.as_str());
+                }
+            }
+        }
+        foreign.sort_unstable();
+        foreign.dedup();
+    }
+    let fx_history = fx::FxHistory::load_for_currencies(conn, &foreign)?;
+    let prices = rows
         .into_iter()
         .map(|(latest, prev)| {
-            let price = normalize_raw_price(&latest, report_currency, Some(fx_history));
+            let price = normalize_raw_price(&latest, report_currency, Some(&fx_history));
             let prev_price = prev
                 .as_ref()
-                .map(|p| normalize_raw_price(p, report_currency, Some(fx_history)));
+                .map(|p| normalize_raw_price(p, report_currency, Some(&fx_history)));
             (
                 latest.commodity_guid,
                 CachedSecurityPrice {
@@ -287,10 +354,148 @@ pub fn get_cached_security_prices_with_fx(
                 },
             )
         })
-        .collect())
+        .collect();
+    Ok((prices, fx_history))
 }
 
-/// Latest price per commodity GUID, normalized to the report currency.
+/// Latest quote currency mnemonic per requested security commodity GUID, via
+/// indexed `LIMIT 1` seeks (no prev price or FX conversion).
+pub fn latest_quote_currencies(
+    conn: &Connection,
+    commodity_guids: &[&str],
+) -> Result<HashMap<String, String>, AppError> {
+    if commodity_guids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT cur.mnemonic
+         FROM prices p
+         JOIN commodities cur ON cur.guid = p.currency_guid
+         WHERE p.commodity_guid = ?1
+         ORDER BY substr(p.date, 1, 10) DESC, (p.source IS 'manual') DESC, p.date DESC, p.guid DESC
+         LIMIT 1",
+    )?;
+    let mut out = HashMap::with_capacity(commodity_guids.len());
+    for guid in commodity_guids {
+        if out.contains_key(*guid) {
+            continue;
+        }
+        if let Some(mnemonic) = stmt
+            .query_row([guid], |row| row.get::<_, String>(0))
+            .optional()?
+        {
+            out.insert((*guid).to_string(), mnemonic);
+        }
+    }
+    Ok(out)
+}
+
+/// Report-currency prices for the given security `commodity_guids` as of
+/// `as_of` (`None` = latest), matching [`PriceHistory::price_as_of`] semantics:
+/// latest price on or before `as_of`, else earliest known price when no price
+/// exists on or before `as_of`. Uses indexed `LIMIT 1` seeks and targeted
+/// `LIMIT 1` FX lookups instead of loading full price/FX histories.
+pub fn get_security_prices_as_of(
+    conn: &Connection,
+    commodity_guids: &[&str],
+    as_of: Option<&str>,
+    report_currency: &str,
+) -> Result<HashMap<String, f64>, AppError> {
+    if commodity_guids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let latest_sql = format!(
+        "SELECT {} AS price, substr(p.date, 1, 10), cur.mnemonic
+         FROM prices p
+         JOIN commodities cur ON cur.guid = p.currency_guid
+         WHERE p.commodity_guid = ?1
+         ORDER BY substr(p.date, 1, 10) DESC, (p.source IS 'manual') DESC, p.date DESC, p.guid DESC
+         LIMIT 1",
+        utils::PRICE_AMOUNT
+    );
+    let as_of_sql = format!(
+        "SELECT {} AS price, substr(p.date, 1, 10), cur.mnemonic
+         FROM prices p
+         JOIN commodities cur ON cur.guid = p.currency_guid
+         WHERE p.commodity_guid = ?1
+           AND substr(p.date, 1, 10) <= ?2
+         ORDER BY substr(p.date, 1, 10) DESC, (p.source IS 'manual') DESC, p.date DESC, p.guid DESC
+         LIMIT 1",
+        utils::PRICE_AMOUNT
+    );
+    let earliest_day_sql = "SELECT substr(date, 1, 10)
+         FROM prices
+         WHERE commodity_guid = ?1
+         ORDER BY substr(date, 1, 10) ASC
+         LIMIT 1";
+
+    let mut latest_stmt = conn.prepare_cached(&latest_sql)?;
+    let mut as_of_stmt = conn.prepare_cached(&as_of_sql)?;
+    let mut earliest_stmt = conn.prepare_cached(earliest_day_sql)?;
+
+    let mut report_guid: Option<Option<String>> = None;
+    let mut fx_cache: HashMap<(String, String), Option<f64>> = HashMap::new();
+    let mut out = HashMap::with_capacity(commodity_guids.len());
+    let as_of_day = as_of.map(|d| d.get(..10).unwrap_or(d));
+
+    for guid in commodity_guids {
+        if out.contains_key(*guid) {
+            continue;
+        }
+        let raw: Option<(f64, String, String)> = match as_of_day {
+            None => latest_stmt
+                .query_row([guid], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .optional()?,
+            Some(day) => match as_of_stmt
+                .query_row(rusqlite::params![guid, day], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .optional()?
+            {
+                Some(hit) => Some(hit),
+                None => match earliest_stmt
+                    .query_row([guid], |row| row.get::<_, String>(0))
+                    .optional()?
+                {
+                    Some(earliest_day) => as_of_stmt
+                        .query_row(rusqlite::params![guid, earliest_day], |row| {
+                            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                        })
+                        .optional()?,
+                    None => None,
+                },
+            },
+        };
+        let Some((price, price_day, quote)) = raw else {
+            continue;
+        };
+        let rg = if !report_currency.is_empty() && quote != report_currency {
+            match report_guid {
+                Some(ref cached) => cached.as_deref(),
+                None => report_guid
+                    .insert(fx::get_report_currency_guid(conn)?)
+                    .as_deref(),
+            }
+        } else {
+            None
+        };
+        let normalized = normalize_price_direct(
+            conn,
+            price,
+            &quote,
+            &price_day,
+            report_currency,
+            rg,
+            &mut fx_cache,
+        )?;
+        out.insert((*guid).to_string(), normalized);
+    }
+
+    Ok(out)
+}
+
+/// Latest price per commodity GUID, normalized to the report currency using
+/// targeted `LIMIT 1` FX lookups at each latest price's date.
 pub fn get_cached_prices_map(conn: &Connection) -> Result<HashMap<String, f64>, AppError> {
     let rows = fetch_raw_security_prices(conn, false)?;
     if rows.is_empty() {
@@ -301,18 +506,26 @@ pub fn get_cached_prices_map(conn: &Connection) -> Result<HashMap<String, f64>, 
         && rows
             .iter()
             .any(|(latest, _)| latest.quote != report_mnemonic);
-    let fx_history = if needs_fx {
-        Some(fx::FxHistory::load(conn)?)
+    let report_guid = if needs_fx {
+        fx::get_report_currency_guid(conn)?
     } else {
         None
     };
-    Ok(rows
-        .into_iter()
-        .map(|(latest, _)| {
-            let price = normalize_raw_price(&latest, &report_mnemonic, fx_history.as_ref());
-            (latest.commodity_guid, price)
-        })
-        .collect())
+    let mut fx_cache: HashMap<(String, String), Option<f64>> = HashMap::new();
+    let mut out = HashMap::with_capacity(rows.len());
+    for (latest, _) in rows {
+        let price = normalize_price_direct(
+            conn,
+            latest.price,
+            &latest.quote,
+            &latest.date,
+            &report_mnemonic,
+            report_guid.as_deref(),
+            &mut fx_cache,
+        )?;
+        out.insert(latest.commodity_guid, price);
+    }
+    Ok(out)
 }
 
 /// Price map keyed by commodity GUID: (price, price date).
@@ -320,7 +533,7 @@ pub fn get_cached_prices_map(conn: &Connection) -> Result<HashMap<String, f64>, 
 type PriceDateMap = HashMap<String, (f64, String)>;
 
 /// Latest and second-latest price maps in one pass, using indexed per-commodity
-/// lookups and zero-allocation FX lookups.
+/// lookups and targeted `LIMIT 1` FX lookups.
 #[cfg(test)]
 pub fn get_cached_price_maps(conn: &Connection) -> Result<(PriceDateMap, PriceDateMap), AppError> {
     let rows = fetch_raw_security_prices(conn, true)?;
@@ -333,62 +546,264 @@ pub fn get_cached_price_maps(conn: &Connection) -> Result<(PriceDateMap, PriceDa
             latest.quote != report_mnemonic
                 || prev.as_ref().is_some_and(|p| p.quote != report_mnemonic)
         });
-    let fx_history = if needs_fx {
-        Some(fx::FxHistory::load(conn)?)
+    let report_guid = if needs_fx {
+        fx::get_report_currency_guid(conn)?
     } else {
         None
     };
+    let mut fx_cache: HashMap<(String, String), Option<f64>> = HashMap::new();
     let mut latest_map = HashMap::with_capacity(rows.len());
     let mut prev_map = HashMap::with_capacity(rows.len());
     for (latest, prev) in rows {
-        let price = normalize_raw_price(&latest, &report_mnemonic, fx_history.as_ref());
+        let price = normalize_price_direct(
+            conn,
+            latest.price,
+            &latest.quote,
+            &latest.date,
+            &report_mnemonic,
+            report_guid.as_deref(),
+            &mut fx_cache,
+        )?;
         latest_map.insert(latest.commodity_guid.clone(), (price, latest.date));
         if let Some(p) = prev {
-            let prev_price = normalize_raw_price(&p, &report_mnemonic, fx_history.as_ref());
+            let prev_price = normalize_price_direct(
+                conn,
+                p.price,
+                &p.quote,
+                &p.date,
+                &report_mnemonic,
+                report_guid.as_deref(),
+                &mut fx_cache,
+            )?;
             prev_map.insert(p.commodity_guid, (prev_price, p.date));
         }
     }
     Ok((latest_map, prev_map))
 }
 
+/// Load `commodity_guid -> mnemonic` for all commodities once so per-security
+/// price scans can resolve `currency_guid` in memory without joining
+/// `commodities` on every price row.
+fn load_commodity_mnemonics(conn: &Connection) -> Result<HashMap<String, String>, AppError> {
+    let mut stmt = conn.prepare_cached("SELECT guid, mnemonic FROM commodities")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    rows.collect::<Result<HashMap<_, _>, _>>()
+        .map_err(AppError::from)
+}
+
+/// Security commodity GUIDs (`namespace != 'CURRENCY'`), optionally filtered to
+/// `filter_guids`.
+fn security_commodity_guids(
+    conn: &Connection,
+    filter_guids: Option<&[&str]>,
+) -> Result<Vec<String>, AppError> {
+    if matches!(filter_guids, Some([])) {
+        return Ok(vec![]);
+    }
+    let mut stmt =
+        conn.prepare_cached("SELECT guid FROM commodities WHERE namespace != 'CURRENCY'")?;
+    let all: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    match filter_guids {
+        None => Ok(all),
+        Some(wanted) => {
+            let set: HashSet<&str> = wanted.iter().copied().collect();
+            Ok(all
+                .into_iter()
+                .filter(|g| set.contains(g.as_str()))
+                .collect())
+        }
+    }
+}
+
+/// Intern `currency_guid`'s mnemonic into `quotes`, caching `currency_guid -> idx`.
+fn intern_quote(
+    currency_guid: &str,
+    guid_to_mnemonic: &HashMap<String, String>,
+    quote_cache: &mut HashMap<String, u16>,
+    quotes: &mut Vec<String>,
+) -> Option<u16> {
+    if let Some(&idx) = quote_cache.get(currency_guid) {
+        return Some(idx);
+    }
+    let mnemonic = guid_to_mnemonic.get(currency_guid)?;
+    let idx = u16::try_from(quotes.len()).ok()?;
+    quotes.push(mnemonic.clone());
+    quote_cache.insert(currency_guid.to_string(), idx);
+    Some(idx)
+}
+
+/// Compact daily security price events for the portfolio value trend:
+/// interned commodity GUIDs and quote mnemonics plus ascending `(day_key,
+/// commodity_idx, price, quote_idx)` tuples.
+pub struct SecurityPriceEvents {
+    pub commodities: Vec<String>,
+    pub quotes: Vec<String>,
+    /// Sorted ascending by `day_key`: `(YYYYMMDD, commodity_idx, price, quote_idx)`.
+    pub events: Vec<(i32, u16, f64, u16)>,
+}
+
+/// Load daily security price events (one per commodity and day, preserving
+/// manual-over-fetched `DAY_PRICES` tie-breaking) by streaming each requested
+/// security commodity via `idx_prices_day_rank_desc` with zero temp B-tree sort.
+pub fn load_security_price_events(
+    conn: &Connection,
+    filter_guids: Option<&[&str]>,
+) -> Result<SecurityPriceEvents, AppError> {
+    let target_guids = security_commodity_guids(conn, filter_guids)?;
+    if target_guids.is_empty() {
+        return Ok(SecurityPriceEvents {
+            commodities: Vec::new(),
+            quotes: Vec::new(),
+            events: Vec::new(),
+        });
+    }
+    let guid_to_mnemonic = load_commodity_mnemonics(conn)?;
+    let sql = format!(
+        "SELECT substr(p.date, 1, 10), {}, p.currency_guid
+         FROM prices p
+         WHERE p.commodity_guid = ?1
+         ORDER BY substr(p.date, 1, 10) DESC, (p.source IS 'manual') DESC, p.date DESC, p.guid DESC",
+        utils::PRICE_AMOUNT
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+
+    let mut commodities: Vec<String> = Vec::with_capacity(target_guids.len());
+    let mut quotes: Vec<String> = Vec::new();
+    let mut quote_cache: HashMap<String, u16> = HashMap::new();
+    let mut events: Vec<(i32, u16, f64, u16)> = Vec::new();
+
+    for guid in target_guids {
+        let Ok(c_idx) = u16::try_from(commodities.len()) else {
+            break;
+        };
+        let start = events.len();
+        let mut rows = stmt.query([&guid])?;
+        let mut last_day: Option<i32> = None;
+        while let Some(row) = rows.next()? {
+            let day_str = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+            let Some(day_key) = fx::parse_day_key(day_str) else {
+                continue;
+            };
+            if last_day == Some(day_key) {
+                continue;
+            }
+            let cur_guid = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
+            let Some(q_idx) =
+                intern_quote(cur_guid, &guid_to_mnemonic, &mut quote_cache, &mut quotes)
+            else {
+                continue;
+            };
+            let price: f64 = row.get(1)?;
+            last_day = Some(day_key);
+            events.push((day_key, c_idx, price, q_idx));
+        }
+        if events.len() > start {
+            events[start..].reverse();
+            commodities.push(guid);
+        }
+    }
+
+    if commodities.len() > 1 {
+        events.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    }
+
+    Ok(SecurityPriceEvents {
+        commodities,
+        quotes,
+        events,
+    })
+}
+
 /// Date-ordered price history per commodity GUID, loaded once per request for
-/// as-of valuations (e.g. the net worth trend). Lookups normalize to the
-/// report currency at the price's own date, like `get_cached_prices_map`.
+/// as-of valuations (e.g. the net worth trend). Stores compact `i32`
+/// (`YYYYMMDD`) dates and interned quote currency indices.
 pub struct PriceHistory {
-    /// Commodity GUID → ascending [(day, price, quote mnemonic)], one entry
-    /// per day (`YYYY-MM-DD`, truncated from any stored timestamp).
-    by_commodity: HashMap<String, Vec<(String, f64, String)>>,
+    quotes: Vec<String>,
+    /// Commodity GUID → ascending `[(YYYYMMDD, price, quote_idx)]`, one entry
+    /// per day.
+    by_commodity: HashMap<String, Vec<(i32, f64, u16)>>,
 }
 
 impl PriceHistory {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "kept alongside commodity-scoped load_for and used by tests"
+        )
+    )]
     pub fn load(conn: &Connection) -> Result<PriceHistory, AppError> {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT c.guid, substr(p.date, 1, 10) AS day, {} as price, cur.mnemonic
-             FROM {DAY_PRICES} p
-             JOIN commodities c ON c.guid = p.commodity_guid
-             JOIN commodities cur ON cur.guid = p.currency_guid
-             WHERE c.namespace != 'CURRENCY'
-             ORDER BY c.guid ASC, day ASC",
-            utils::PRICE_AMOUNT
-        ))?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, f64>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })?;
-        let mut by_commodity: HashMap<String, Vec<(String, f64, String)>> = HashMap::new();
-        for row in rows {
-            let (guid, day, price, quote) = row?;
-            // One row per day already (`DAY_PRICES`), normalized to YYYY-MM-DD.
-            by_commodity
-                .entry(guid)
-                .or_default()
-                .push((day, price, quote));
+        Self::load_for(conn, None)
+    }
+
+    /// Load price history for all security commodities (`None`) or a specific
+    /// subset (`Some(guids)`), streaming per commodity via
+    /// `idx_prices_day_rank_desc` with zero temp B-tree sort.
+    pub fn load_for(
+        conn: &Connection,
+        filter_guids: Option<&[&str]>,
+    ) -> Result<PriceHistory, AppError> {
+        let target_guids = security_commodity_guids(conn, filter_guids)?;
+        if target_guids.is_empty() {
+            return Ok(PriceHistory {
+                quotes: Vec::new(),
+                by_commodity: HashMap::new(),
+            });
         }
-        Ok(PriceHistory { by_commodity })
+        let guid_to_mnemonic = load_commodity_mnemonics(conn)?;
+        let sql = format!(
+            "SELECT substr(p.date, 1, 10), {}, p.currency_guid
+             FROM prices p
+             WHERE p.commodity_guid = ?1
+             ORDER BY substr(p.date, 1, 10) DESC, (p.source IS 'manual') DESC, p.date DESC, p.guid DESC",
+            utils::PRICE_AMOUNT
+        );
+        let mut stmt = conn.prepare_cached(&sql)?;
+
+        let mut quotes: Vec<String> = Vec::new();
+        let mut quote_cache: HashMap<String, u16> = HashMap::new();
+        let mut by_commodity: HashMap<String, Vec<(i32, f64, u16)>> =
+            HashMap::with_capacity(target_guids.len());
+
+        for guid in target_guids {
+            let mut evs: Vec<(i32, f64, u16)> = Vec::new();
+            let mut rows = stmt.query([&guid])?;
+            while let Some(row) = rows.next()? {
+                let day_str = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+                let Some(day_key) = fx::parse_day_key(day_str) else {
+                    continue;
+                };
+                if evs.last().is_some_and(|(d, _, _)| *d == day_key) {
+                    continue;
+                }
+                let cur_guid = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
+                let Some(q_idx) =
+                    intern_quote(cur_guid, &guid_to_mnemonic, &mut quote_cache, &mut quotes)
+                else {
+                    continue;
+                };
+                let price: f64 = row.get(1)?;
+                evs.push((day_key, price, q_idx));
+            }
+            if !evs.is_empty() {
+                evs.reverse();
+                by_commodity.insert(guid, evs);
+            }
+        }
+        Ok(PriceHistory {
+            quotes,
+            by_commodity,
+        })
+    }
+
+    /// Distinct quote currency mnemonics referenced by the loaded security
+    /// prices (used by callers to scope `FxHistory::load_for_currencies`).
+    pub fn quote_currencies(&self) -> &[String] {
+        &self.quotes
     }
 
     /// Report-currency price as of `date`: the latest price on or before it,
@@ -402,13 +817,18 @@ impl PriceHistory {
         fx_history: &fx::FxHistory,
     ) -> Option<f64> {
         let evs = self.by_commodity.get(commodity_guid)?;
-        let day = date.get(..10).unwrap_or(date);
-        let idx = evs.partition_point(|(d, _, _)| d.as_str() <= day);
-        let (price_date, price, quote) = &evs[idx.saturating_sub(1)];
+        let day_key = match fx::parse_day_key(date) {
+            Some(k) => k,
+            None if date > "9999-99-99" => i32::MAX,
+            None => return None,
+        };
+        let idx = evs.partition_point(|(d, _, _)| *d <= day_key);
+        let &(price_day, price, quote_idx) = &evs[idx.saturating_sub(1)];
+        let quote = self.quotes[quote_idx as usize].as_str();
         if report_currency.is_empty() || quote == report_currency {
-            return Some(*price);
+            return Some(price);
         }
-        let rate = fx_history.rate_for_date(quote, price_date).unwrap_or(1.0);
+        let rate = fx_history.rate_for_day_key(quote, price_day).unwrap_or(1.0);
         Some(price * rate)
     }
 }

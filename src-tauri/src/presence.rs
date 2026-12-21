@@ -18,12 +18,16 @@ use chrono::{DateTime, Utc};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::db;
 
 /// How often the open book's marker is refreshed.
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2 * 60);
+
+/// Minimum interval between focus-triggered marker rewrites in [`Presence::needs_reopen`].
+/// Peer markers are still read on every focus check to detect takeovers immediately.
+const FOCUS_HEARTBEAT_MIN_INTERVAL: Duration = Duration::from_secs(45);
 
 /// A heartbeat older than this no longer holds the book: several missed
 /// heartbeats, plus room for the sync tool's delay.
@@ -141,10 +145,11 @@ pub enum Claim {
 pub struct Presence {
     device: Device,
     /// Serializes marker disk operations (`adopt`, `release`, `set_enabled`,
-    /// `needs_reopen`, `heartbeat`) so concurrent transitions never interleave
-    /// marker writes and removals, while keeping `state` free of disk I/O.
+    /// `needs_reopen`, `heartbeat`) and remembers when our own marker was last
+    /// written so rapid focus checks don't churn the synced marker file while
+    /// keeping `state` free of disk I/O.
     /// Lock ordering: always acquire `io` before `state`.
-    io: Mutex<()>,
+    io: Mutex<Option<Instant>>,
     /// The active book and how we hold it; `None` while book-less.
     /// Never held across filesystem I/O, so [`Self::holder`] never blocks an
     /// async worker on disk activity.
@@ -155,7 +160,7 @@ impl Presence {
     pub fn new(device: Device) -> Presence {
         Presence {
             device,
-            io: Mutex::new(()),
+            io: Mutex::new(None),
             state: Mutex::new(None),
         }
     }
@@ -188,11 +193,16 @@ impl Presence {
     /// writes our marker when holding, and removes the one we left for the
     /// previous book when that claim ended.
     pub fn adopt(&self, book: Option<&Path>, access: Access) {
-        let io = db::lock(&self.io);
-        self.adopt_locked(&io, book, access);
+        let mut io = db::lock(&self.io);
+        self.adopt_locked(&mut io, book, access);
     }
 
-    fn adopt_locked(&self, _io: &MutexGuard<'_, ()>, book: Option<&Path>, access: Access) {
+    fn adopt_locked(
+        &self,
+        last_heartbeat: &mut MutexGuard<'_, Option<Instant>>,
+        book: Option<&Path>,
+        access: Access,
+    ) {
         let previous_held = match &*db::lock(&self.state) {
             Some((previous, Access::Holding { .. })) => Some(previous.clone()),
             _ => None,
@@ -206,6 +216,9 @@ impl Presence {
         }
         if let (Some(book), Access::Holding { since }) = (book, &access) {
             self.write(book, *since);
+            **last_heartbeat = Some(Instant::now());
+        } else {
+            **last_heartbeat = None;
         }
         *db::lock(&self.state) = book.map(|b| (b.to_path_buf(), access));
     }
@@ -220,17 +233,17 @@ impl Presence {
     /// so a concurrent book switch or close can never be clobbered by a stale
     /// path read before the transition.
     pub fn set_enabled(&self, enabled: bool) {
-        let io = db::lock(&self.io);
+        let mut io = db::lock(&self.io);
         let current = db::lock(&self.state).clone();
         let Some((book, access)) = current else {
             return;
         };
         match (enabled, access) {
             (false, Access::Holding { .. }) => {
-                self.adopt_locked(&io, Some(&book), Access::Untracked);
+                self.adopt_locked(&mut io, Some(&book), Access::Untracked);
             }
             (true, Access::Untracked) => {
-                self.adopt_locked(&io, Some(&book), Access::Holding { since: Utc::now() });
+                self.adopt_locked(&mut io, Some(&book), Access::Holding { since: Utc::now() });
             }
             _ => {}
         }
@@ -249,12 +262,13 @@ impl Presence {
         }
     }
 
-    /// Focus check: refresh our heartbeat, and tell whether the active book
+    /// Focus check: refresh our heartbeat (throttled to
+    /// [`FOCUS_HEARTBEAT_MIN_INTERVAL`]), and tell whether the active book
     /// must be reopened because who holds it changed: another device took
     /// it over from us, or the one holding it let go (closed it, or its
     /// marker went stale). A new holder elsewhere only updates the banner.
     pub fn needs_reopen(&self) -> bool {
-        let _io = db::lock(&self.io);
+        let mut last_heartbeat = db::lock(&self.io);
         let Some((book, access)) = db::lock(&self.state).clone() else {
             return false;
         };
@@ -269,7 +283,11 @@ impl Presence {
                 if holder_elsewhere(&markers, &self.device.id, Some(since), now).is_some() {
                     return true;
                 }
-                write_marker(&book, &self.marker(since, now));
+                if last_heartbeat.is_none_or(|prev| prev.elapsed() >= FOCUS_HEARTBEAT_MIN_INTERVAL)
+                {
+                    write_marker(&book, &self.marker(since, now));
+                    *last_heartbeat = Some(Instant::now());
+                }
                 false
             }
             Access::Elsewhere(_) => match holder_elsewhere(&markers, &self.device.id, None, now) {
@@ -283,13 +301,14 @@ impl Presence {
     }
 
     fn heartbeat(&self) {
-        let _io = db::lock(&self.io);
+        let mut last_heartbeat = db::lock(&self.io);
         let held = match &*db::lock(&self.state) {
             Some((book, Access::Holding { since })) => Some((book.clone(), *since)),
             _ => None,
         };
         if let Some((book, since)) = held {
             write_marker(&book, &self.marker(since, Utc::now()));
+            *last_heartbeat = Some(Instant::now());
         }
     }
 
@@ -660,13 +679,13 @@ mod tests {
         // Hold `io` to model an in-flight transition (close), start `set_enabled(true)`
         // on another thread, complete the close, and release `io`. `set_enabled`
         // must observe the closed state and must not write a marker for `first`.
-        let io = db::lock(&me.io);
+        let mut io = db::lock(&me.io);
         let me_bg = me.clone();
         let handle = std::thread::spawn(move || {
             me_bg.set_enabled(true);
         });
         std::thread::sleep(Duration::from_millis(20));
-        me.adopt_locked(&io, None, Access::Untracked);
+        me.adopt_locked(&mut io, None, Access::Untracked);
         drop(io);
         handle.join().unwrap();
 
@@ -676,13 +695,17 @@ mod tests {
         // Same check for a switch from `first` (untracked) to `second` (holding):
         // a racing `set_enabled(false)` must operate on `second`, never `first`.
         me.adopt(Some(&first), Access::Untracked);
-        let io = db::lock(&me.io);
+        let mut io = db::lock(&me.io);
         let me_bg = me.clone();
         let handle = std::thread::spawn(move || {
             me_bg.set_enabled(false);
         });
         std::thread::sleep(Duration::from_millis(20));
-        me.adopt_locked(&io, Some(&second), Access::Holding { since: Utc::now() });
+        me.adopt_locked(
+            &mut io,
+            Some(&second),
+            Access::Holding { since: Utc::now() },
+        );
         drop(io);
         handle.join().unwrap();
 
@@ -695,5 +718,35 @@ mod tests {
 
         cleanup(&first);
         cleanup(&second);
+    }
+
+    #[test]
+    fn needs_reopen_throttles_marker_rewrites_while_still_detecting_takeover() {
+        let book = tmp_book("throttle");
+        let a = device("aaaa", "laptop");
+        let access = a.decide(&book, true, Claim::Open);
+        a.adopt(Some(&book), access);
+
+        let path = marker_path(&book, "aaaa");
+        let first_body = std::fs::read_to_string(&path).unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+        // Within FOCUS_HEARTBEAT_MIN_INTERVAL, focus check does not rewrite our marker.
+        assert!(!a.needs_reopen());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), first_body);
+
+        // Once the throttle window has elapsed, focus check refreshes the marker.
+        *db::lock(&a.io) =
+            Some(Instant::now() - FOCUS_HEARTBEAT_MIN_INTERVAL - Duration::from_secs(1));
+        assert!(!a.needs_reopen());
+        let refreshed_body = std::fs::read_to_string(&path).unwrap();
+        assert_ne!(refreshed_body, first_body);
+
+        // Even right after a write, another device taking over is detected immediately.
+        let b = device("bbbb", "desktop");
+        std::thread::sleep(Duration::from_millis(5));
+        b.adopt(Some(&book), b.decide(&book, true, Claim::TakeOver));
+        assert!(a.needs_reopen());
+
+        cleanup(&book);
     }
 }

@@ -122,14 +122,18 @@ pub fn get_summary(conn: &Connection) -> Result<DataSummary, AppError> {
         rows.collect::<Result<Vec<_>, _>>()?
     };
 
-    let needs_fx = cash_rows.iter().any(|b| {
-        (b.cash_assets != 0.0 || b.liabilities != 0.0)
-            && b.mnemonic.as_deref().is_some_and(|m| m != currency)
-    });
-    let fx_map = if needs_fx {
-        fx::get_fx_map(conn, None)?
-    } else {
+    let mut needed_fx: Vec<&str> = cash_rows
+        .iter()
+        .filter(|b| b.cash_assets != 0.0 || b.liabilities != 0.0)
+        .filter_map(|b| b.mnemonic.as_deref())
+        .filter(|m| *m != currency)
+        .collect();
+    needed_fx.sort_unstable();
+    needed_fx.dedup();
+    let fx_map = if needed_fx.is_empty() {
         HashMap::new()
+    } else {
+        fx::get_fx_map_for(conn, None, Some(&needed_fx))?
     };
 
     let needs_prices = cash_rows.iter().any(|b| b.shares != 0.0);
@@ -250,21 +254,39 @@ pub(crate) fn fetch_net_worth_trend_inner(
     let first_month = utils::month_number(&first.ym)?;
     let last_month = utils::month_number(&today)?;
     let report_currency = fx::report_currency_or_empty(conn)?;
-    let has_shares = rows.iter().any(|r| r.shares != 0.0);
-    let needs_fx = has_shares
-        || rows
-            .iter()
-            .any(|r| r.mnemonic.as_deref().is_some_and(|m| m != report_currency));
-    let fx_history = if needs_fx {
-        Some(fx::FxHistory::load(conn)?)
-    } else {
+    let mut held_sec_guids: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.shares != 0.0)
+        .filter_map(|r| r.guid.as_deref())
+        .collect();
+    held_sec_guids.sort_unstable();
+    held_sec_guids.dedup();
+    let price_history = if held_sec_guids.is_empty() {
         None
-    };
-    let price_history = if has_shares {
-        Some(PriceHistory::load(conn)?)
     } else {
-        None
+        Some(PriceHistory::load_for(conn, Some(&held_sec_guids))?)
     };
+
+    let mut needed_fx: Vec<&str> = Vec::new();
+    if !report_currency.is_empty() {
+        for r in &rows {
+            if r.cash != 0.0 || r.liabilities != 0.0 {
+                if let Some(m) = r.mnemonic.as_deref().filter(|m| *m != report_currency) {
+                    needed_fx.push(m);
+                }
+            }
+        }
+        if let Some(ref ph) = price_history {
+            for q in ph.quote_currencies() {
+                if q != &report_currency {
+                    needed_fx.push(q.as_str());
+                }
+            }
+        }
+        needed_fx.sort_unstable();
+        needed_fx.dedup();
+    }
+    let fx_history = fx::FxHistory::load_for_currencies(conn, &needed_fx)?;
 
     let mut positions: HashMap<Option<String>, Position> = HashMap::new();
     let mut rows = rows.into_iter().peekable();
@@ -288,27 +310,13 @@ pub(crate) fn fetch_net_worth_trend_inner(
         };
         let (mut assets, mut liabilities) = (0.0, 0.0);
         for (guid, pos) in &positions {
-            match &fx_history {
-                Some(fxh) => {
-                    assets += fxh.convert_on_date(pos.cash, &pos.mnemonic, &report_currency, &date);
-                    liabilities -= fxh.convert_on_date(
-                        pos.liabilities,
-                        &pos.mnemonic,
-                        &report_currency,
-                        &date,
-                    );
-                }
-                None => {
-                    assets += pos.cash;
-                    liabilities -= pos.liabilities;
-                }
-            }
+            assets += fx_history.convert_on_date(pos.cash, &pos.mnemonic, &report_currency, &date);
+            liabilities -=
+                fx_history.convert_on_date(pos.liabilities, &pos.mnemonic, &report_currency, &date);
             if pos.shares != 0.0 {
-                if let (Some(g), Some(ph), Some(fxh)) =
-                    (guid.as_deref(), &price_history, &fx_history)
-                {
+                if let (Some(g), Some(ph)) = (guid.as_deref(), &price_history) {
                     let price = ph
-                        .price_as_of(g, &date, &report_currency, fxh)
+                        .price_as_of(g, &date, &report_currency, &fx_history)
                         .unwrap_or(0.0);
                     assets += price * pos.shares;
                 }

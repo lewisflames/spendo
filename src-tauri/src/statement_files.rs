@@ -295,7 +295,7 @@ pub(crate) fn statement_file_bytes(conn: &Connection) -> Result<u64, AppError> {
         return Ok(0);
     }
     let bytes: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(length(data)), 0) FROM reconcile_statement_files",
+        "SELECT COALESCE(SUM(byte_size), 0) FROM reconcile_statement_files",
         [],
         |row| row.get(0),
     )?;

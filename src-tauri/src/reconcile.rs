@@ -531,6 +531,12 @@ fn attach_counter_accounts(
     Ok(())
 }
 
+pub(crate) fn batch_split_count(conn: &Connection, batch_guid: &str) -> Result<i64, AppError> {
+    Ok(conn
+        .prepare_cached("SELECT COUNT(*) FROM reconcile_batch_splits WHERE batch_guid = ?1")?
+        .query_row([batch_guid], |row| row.get(0))?)
+}
+
 pub(crate) fn fetch_reconcile_info_inner(
     conn: &Connection,
     account_guid: &str,
@@ -573,10 +579,7 @@ pub(crate) fn fetch_reconcile_info_inner(
 
     let (last_reconciled_date, last_reconciled_count) = match latest_batch_row(conn, account_guid)?
     {
-        Some((batch_guid, through, _)) => (
-            Some(through),
-            batch_split_guids(conn, &batch_guid)?.len() as i64,
-        ),
+        Some((batch_guid, through, _)) => (Some(through), batch_split_count(conn, &batch_guid)?),
         // Nothing to reopen, so the count stays 0 and the UI hides Undo.
         None => (unbatched_last_reconciled_date(conn, account_guid)?, 0),
     };

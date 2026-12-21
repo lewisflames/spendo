@@ -258,21 +258,14 @@ struct YearActivity {
     missing_fx: Vec<String>,
 }
 
-/// [`YearActivity`] from the cash-flow buckets (month-end FX).
-fn year_activity(
-    conn: &Connection,
-    year: i32,
+/// Convert raw monthly buckets into [`YearActivity`].
+fn convert_year_activity(
+    buckets: &[reports::MonthlyBucket],
     report_currency: &str,
     fx_history: &fx::FxHistory,
 ) -> Result<YearActivity, AppError> {
-    let from = format!("{year:04}-01-01");
-    let to = format!("{year:04}-12-31");
-    // Roles only live on income and expense accounts. Filtering in SQL skips
-    // balance-sheet splits and prevents securities (which have no FX rate)
-    // from warning about rates that can never exist.
-    let buckets = reports::fetch_monthly_buckets(conn, &from, &to, reports::PNL_ACCOUNT_TYPES)?;
     let (converted, missing) =
-        reports::convert_buckets_with_fx(&buckets, report_currency, fx_history)?;
+        reports::convert_buckets_with_fx(buckets, report_currency, fx_history)?;
     let mut by_account: HashMap<String, Units> = HashMap::new();
     for b in converted {
         *by_account.entry(b.guid).or_default() += b.amount;
@@ -325,7 +318,7 @@ fn deductible_totals(
     tag_guid: &str,
     year: i32,
     report: &str,
-    history: &fx::FxHistory,
+    history: &mut fx::FxHistory,
     missing: &mut HashSet<String>,
 ) -> Result<(Units, i64), AppError> {
     let from = format!("{year:04}-01-01");
@@ -337,13 +330,13 @@ fn deductible_totals(
         "EXISTS(SELECT 1 FROM transaction_tags tt WHERE tt.tx_guid = t.guid AND tt.tag_guid = ?1)";
 
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT c.mnemonic, strftime('%Y-%m', t.post_date), SUM({amount})
+        "SELECT c.mnemonic, substr(t.post_date, 1, 7) AS month, SUM({amount})
          FROM splits s
          JOIN transactions t ON t.guid = s.tx_guid
          JOIN accounts a ON a.guid = s.account_guid
          LEFT JOIN commodities c ON c.guid = a.commodity_guid
          WHERE a.account_type = 'EXPENSE' AND {window} AND {tagged}
-         GROUP BY c.mnemonic, strftime('%Y-%m', t.post_date)",
+         GROUP BY c.mnemonic, month",
         amount = utils::signed_amount_expr(VALUE_UNITS, "a.account_type"),
     ))?;
     let rows = stmt
@@ -355,6 +348,18 @@ fn deductible_totals(
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
+
+    if !report.is_empty() {
+        let extra: Vec<&str> = rows
+            .iter()
+            .filter(|(_, _, raw)| !raw.is_zero())
+            .filter_map(|(c, _, _)| c.as_deref())
+            .filter(|m| *m != report)
+            .collect();
+        if !extra.is_empty() {
+            history.ensure_currencies(conn, &extra)?;
+        }
+    }
 
     let mut month_ends: HashMap<String, String> = HashMap::new();
     let mut total = Units::ZERO;
@@ -415,7 +420,7 @@ fn activity_years(
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
-            "SELECT DISTINCT s.account_guid, CAST(strftime('%Y', t.post_date) AS INTEGER)
+            "SELECT DISTINCT s.account_guid, CAST(substr(t.post_date, 1, 4) AS INTEGER)
              FROM splits s JOIN transactions t ON t.guid = s.tx_guid
              WHERE {} AND s.account_guid IN ({placeholders})",
             utils::VISIBLE_TX_FILTER
@@ -454,10 +459,22 @@ pub(crate) fn fetch_tax_summary_inner(
     let roles = load_roles(conn)?;
     let settlement_year = year + SETTLEMENT_LAG_YEARS;
     let report_currency = fx::report_currency_or_empty(conn)?;
-    let fx_history = fx::FxHistory::load(conn)?;
+    let cur_from = format!("{year:04}-01-01");
+    let cur_to = format!("{year:04}-12-31");
+    let set_from = format!("{settlement_year:04}-01-01");
+    let set_to = format!("{settlement_year:04}-12-31");
+    let current_buckets =
+        reports::fetch_monthly_buckets(conn, &cur_from, &cur_to, reports::PNL_ACCOUNT_TYPES)?;
+    let settling_buckets =
+        reports::fetch_monthly_buckets(conn, &set_from, &set_to, reports::PNL_ACCOUNT_TYPES)?;
+    let foreign = reports::foreign_bucket_currencies(
+        current_buckets.iter().chain(settling_buckets.iter()),
+        &report_currency,
+    );
+    let mut fx_history = fx::FxHistory::load_for_currencies(conn, &foreign)?;
 
-    let current = year_activity(conn, year, &report_currency, &fx_history)?;
-    let settling = year_activity(conn, settlement_year, &report_currency, &fx_history)?;
+    let current = convert_year_activity(&current_buckets, &report_currency, &fx_history)?;
+    let settling = convert_year_activity(&settling_buckets, &report_currency, &fx_history)?;
     let mut missing: HashSet<String> = current
         .missing_fx
         .into_iter()
@@ -499,7 +516,7 @@ pub(crate) fn fetch_tax_summary_inner(
     sort_lines(&mut untagged);
     let mut take = |role: TaxRole| section(by_role.remove(&role).unwrap_or_default());
 
-    let gains = portfolio::realized_gains_inner(conn, year)?;
+    let gains = portfolio::realized_gains_with_fx(conn, year, Some(&mut fx_history))?;
     // Lot gains are market estimates: round each total to the nearest unit
     // and derive the net from the rounded parts, so it adds up exactly.
     let realized_gains = Units::from_f64(gains.total_gains);
@@ -521,7 +538,7 @@ pub(crate) fn fetch_tax_summary_inner(
                     guid,
                     year,
                     &report_currency,
-                    &fx_history,
+                    &mut fx_history,
                     &mut missing,
                 )?;
                 Some(DeductibleTotals {

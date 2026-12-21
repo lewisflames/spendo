@@ -13,7 +13,7 @@ use crate::yahoo::{
 };
 
 use super::cache::{
-    get_latest_live_prices, list_commodities, priced_commodity_guids, CommodityInfo, PriceEntry,
+    get_latest_live_prices, list_commodities, priced_commodity_guids_for, CommodityInfo, PriceEntry,
 };
 use super::overrides::symbol_override_map;
 
@@ -109,30 +109,54 @@ pub(super) fn read_price_data(conn: &Connection) -> Result<PriceFetchPlan, AppEr
         .filter(|c| !manual_only.contains(&c.guid))
         .collect();
 
-    let already_fetched = priced_commodity_guids(conn)?;
+    let commodity_guids: Vec<&str> = commodities.iter().map(|c| c.guid.as_str()).collect();
+    let already_fetched = priced_commodity_guids_for(conn, &commodity_guids)?;
+
+    let currencies = fx::list_book_currencies(conn)?;
+    let report_currency_guid = fx::get_report_currency_guid(conn)?;
+    let report_currency = report_currency_guid.as_deref().and_then(|rg| {
+        currencies
+            .iter()
+            .find(|(g, _)| g == rg)
+            .map(|(_, m)| m.clone())
+    });
+    let currency_guid_map: HashMap<String, String> = currencies
+        .iter()
+        .map(|(guid, mnemonic)| (mnemonic.clone(), guid.clone()))
+        .collect();
 
     // Latest fetched date per commodity drives incremental fetching (period1).
     // Only what a refresh fetches counts: a manual price dated today must not
-    // move the start past days that were never fetched. Failures here must
-    // propagate: silently degrading to empty dates turns an incremental
-    // refresh into a full 10-year refetch for every symbol.
+    // move the start past days that were never fetched. Per-commodity indexed
+    // `ORDER BY date DESC LIMIT 1` probes use `idx_prices_commodity_guid_date`
+    // instead of scanning all historical rows. Failures here must propagate:
+    // silently degrading to empty dates turns an incremental refresh into a
+    // full 10-year refetch for every symbol.
     let latest_dates: HashMap<String, String> = {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT commodity_guid, MAX(date) FROM prices WHERE {} GROUP BY commodity_guid",
+        use rusqlite::OptionalExtension;
+        let sql = format!(
+            "SELECT date FROM prices
+             WHERE commodity_guid = ?1 AND {}
+             ORDER BY date DESC
+             LIMIT 1",
             fetched_sources_sql()
-        ))?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<Result<HashMap<_, _>, _>>()?;
-        rows
+        );
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let mut map = HashMap::with_capacity(commodities.len() + currencies.len());
+        let fx_guids = currencies
+            .iter()
+            .filter(|(g, _)| report_currency_guid.as_deref() != Some(g.as_str()))
+            .map(|(g, _)| g.as_str());
+        for guid in commodity_guids.iter().copied().chain(fx_guids) {
+            if let Some(date) = stmt
+                .query_row([guid], |row| row.get::<_, String>(0))
+                .optional()?
+            {
+                map.insert(guid.to_string(), date);
+            }
+        }
+        map
     };
-
-    let report_currency_guid = fx::get_report_currency_guid(conn)?;
-    let report_currency = fx::get_report_currency_mnemonic(conn)?;
-    let currencies = fx::list_book_currencies(conn)?;
-    let currency_guid_map = fx::currency_guid_map(conn)?;
 
     let existing_live_prices = get_latest_live_prices(conn)?;
     let overrides = symbol_override_map(conn)?;

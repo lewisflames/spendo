@@ -170,7 +170,20 @@ pub(crate) fn fetch_monthly_buckets(
     date_to: &str,
     account_types: &[&str],
 ) -> Result<Vec<MonthlyBucket>, AppError> {
-    if account_types.is_empty() {
+    fetch_monthly_buckets_for_accounts(conn, date_from, date_to, account_types, None)
+}
+
+/// [`fetch_monthly_buckets`] optionally restricted to `account_guids` (chunked
+/// by `sql::MAX_IN_PARAMS`) so drill-down views (e.g. spending with a
+/// `parent_guid`) skip splits outside the chosen subtree in SQL.
+pub(crate) fn fetch_monthly_buckets_for_accounts(
+    conn: &Connection,
+    date_from: &str,
+    date_to: &str,
+    account_types: &[&str],
+    account_guids: Option<&[String]>,
+) -> Result<Vec<MonthlyBucket>, AppError> {
+    if account_types.is_empty() || matches!(account_guids, Some([])) {
         return Ok(vec![]);
     }
     let types_sql = account_types
@@ -180,9 +193,26 @@ pub(crate) fn fetch_monthly_buckets(
         .join(", ");
     let amount = utils::signed_amount_expr(VALUE_UNITS, "a.account_type");
     let visible_now = utils::VISIBLE_NOW_EXPR;
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT a.guid, a.name, a.description, a.code, a.account_type, a.parent_guid,
-                    a.placeholder, c.mnemonic as commodity, strftime('%Y-%m', t.post_date) as month,
+
+    let read_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<MonthlyBucket> {
+        Ok(MonthlyBucket {
+            guid: row.get(0)?,
+            name: row.get(1)?,
+            description: row.get(2)?,
+            code: row.get(3)?,
+            account_type: row.get(4)?,
+            parent_guid: row.get(5)?,
+            placeholder: row.get::<_, i64>(6)? != 0,
+            commodity: row.get(7)?,
+            month: row.get(8)?,
+            raw: row.get(9)?,
+        })
+    };
+
+    let Some(guids) = account_guids else {
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT a.guid, a.name, a.description, a.code, a.account_type, a.parent_guid,
+                    a.placeholder, c.mnemonic as commodity, substr(t.post_date, 1, 7) as month,
                     SUM({amount}) as total
              FROM splits s
              JOIN transactions t ON t.guid = s.tx_guid
@@ -194,24 +224,71 @@ pub(crate) fn fetch_monthly_buckets(
              GROUP BY a.guid, a.name, a.description, a.code, a.account_type, a.parent_guid,
                       a.placeholder, c.mnemonic, month
              ORDER BY month, a.name"
-    ))?;
-    let rows = stmt
-        .query_map([date_from, date_to], |row| {
-            Ok(MonthlyBucket {
-                guid: row.get(0)?,
-                name: row.get(1)?,
-                description: row.get(2)?,
-                code: row.get(3)?,
-                account_type: row.get(4)?,
-                parent_guid: row.get(5)?,
-                placeholder: row.get::<_, i64>(6)? != 0,
-                commodity: row.get(7)?,
-                month: row.get(8)?,
-                raw: row.get(9)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
+        ))?;
+        let rows = stmt
+            .query_map([date_from, date_to], read_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(rows);
+    };
+
+    let mut out = Vec::new();
+    for chunk in guids.chunks(crate::sql::MAX_IN_PARAMS) {
+        let placeholders = (3..3 + chunk.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT a.guid, a.name, a.description, a.code, a.account_type, a.parent_guid,
+                    a.placeholder, c.mnemonic as commodity, substr(t.post_date, 1, 7) as month,
+                    SUM({amount}) as total
+             FROM splits s
+             JOIN transactions t ON t.guid = s.tx_guid
+             JOIN accounts a ON a.guid = s.account_guid
+             LEFT JOIN commodities c ON c.guid = a.commodity_guid
+             WHERE a.account_type IN ({types_sql})
+               AND s.account_guid IN ({placeholders})
+               AND t.post_date >= ?1
+               AND t.post_date < min(date(?2, '+1 day'), {visible_now})
+             GROUP BY a.guid, a.name, a.description, a.code, a.account_type, a.parent_guid,
+                      a.placeholder, c.mnemonic, month
+             ORDER BY month, a.name"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let from_p: &dyn rusqlite::ToSql = &date_from;
+        let to_p: &dyn rusqlite::ToSql = &date_to;
+        let params: Vec<&dyn rusqlite::ToSql> = std::iter::once(from_p)
+            .chain(std::iter::once(to_p))
+            .chain(chunk.iter().map(|g| g as &dyn rusqlite::ToSql))
+            .collect();
+        for row in stmt.query_map(params.as_slice(), read_row)? {
+            out.push(row?);
+        }
+    }
+    if guids.len() > crate::sql::MAX_IN_PARAMS {
+        out.sort_by(|a, b| a.month.cmp(&b.month).then_with(|| a.name.cmp(&b.name)));
+    }
+    Ok(out)
+}
+
+/// Distinct non-zero foreign currency mnemonics referenced across `buckets`,
+/// ready for [`fx::FxHistory::load_for_currencies`] (empty for single-currency
+/// books, avoiding any `prices` query).
+pub(crate) fn foreign_bucket_currencies<'a>(
+    buckets: impl IntoIterator<Item = &'a MonthlyBucket>,
+    report_currency: &str,
+) -> Vec<&'a str> {
+    if report_currency.is_empty() {
+        return Vec::new();
+    }
+    let mut foreign: Vec<&'a str> = buckets
+        .into_iter()
+        .filter(|b| !b.raw.is_zero())
+        .filter_map(|b| b.commodity.as_deref())
+        .filter(|m| *m != report_currency)
+        .collect();
+    foreign.sort_unstable();
+    foreign.dedup();
+    foreign
 }
 
 /// A monthly bucket converted to report currency at its month-end rate.
@@ -401,17 +478,13 @@ struct PnlWindow {
     missing: Vec<String>,
 }
 
-/// Load one P&L window: monthly buckets, month-end conversion and the
-/// per-account rollup consumed by the tree walker.
-fn fetch_pnl_window(
-    conn: &Connection,
-    date_from: &str,
-    date_to: &str,
+/// Convert raw monthly buckets into one P&L window in report currency.
+fn build_pnl_window(
+    buckets: &[MonthlyBucket],
     report_currency: &str,
     fx_history: &fx::FxHistory,
 ) -> Result<PnlWindow, AppError> {
-    let buckets = fetch_monthly_buckets(conn, date_from, date_to, PNL_ACCOUNT_TYPES)?;
-    let (converted, missing) = convert_buckets_with_fx(&buckets, report_currency, fx_history)?;
+    let (converted, missing) = convert_buckets_with_fx(buckets, report_currency, fx_history)?;
     let rows = roll_up_buckets(&converted);
     Ok(PnlWindow {
         rows,
@@ -488,9 +561,20 @@ pub(crate) fn fetch_pnl_report_inner(
         prev_date_to.as_deref(),
     )?;
     let report_currency = fx::report_currency_or_empty(conn)?;
-    let fx_history = fx::FxHistory::load(conn)?;
+    let current_buckets = fetch_monthly_buckets(conn, &date_from, &date_to, PNL_ACCOUNT_TYPES)?;
+    let prev_buckets = fetch_monthly_buckets(
+        conn,
+        &prev_date_from_owned,
+        &prev_date_to_owned,
+        PNL_ACCOUNT_TYPES,
+    )?;
+    let foreign = foreign_bucket_currencies(
+        current_buckets.iter().chain(prev_buckets.iter()),
+        &report_currency,
+    );
+    let fx_history = fx::FxHistory::load_for_currencies(conn, &foreign)?;
 
-    let current = fetch_pnl_window(conn, &date_from, &date_to, &report_currency, &fx_history)?;
+    let current = build_pnl_window(&current_buckets, &report_currency, &fx_history)?;
 
     let push_pnl = |r: &RawAccountBalance, indent: i32, total: Units| -> ProfitLossRow {
         ProfitLossRow {
@@ -505,13 +589,7 @@ pub(crate) fn fetch_pnl_report_inner(
         }
     };
 
-    let prev = fetch_pnl_window(
-        conn,
-        &prev_date_from_owned,
-        &prev_date_to_owned,
-        &report_currency,
-        &fx_history,
-    )?;
+    let prev = build_pnl_window(&prev_buckets, &report_currency, &fx_history)?;
 
     // Re-attach inactive placeholder parents (and union prev-only accounts)
     // so the trees keep their hierarchy instead of promoting children to
@@ -625,7 +703,8 @@ pub(crate) fn fetch_pnl_trend_inner(
     }
     let buckets = fetch_monthly_buckets(conn, &date_from, &date_to, PNL_ACCOUNT_TYPES)?;
     let report_currency = fx::report_currency_or_empty(conn)?;
-    let fx_history = fx::FxHistory::load(conn)?;
+    let foreign = foreign_bucket_currencies(buckets.iter(), &report_currency);
+    let fx_history = fx::FxHistory::load_for_currencies(conn, &foreign)?;
     let (converted, _) = convert_buckets_with_fx(&buckets, &report_currency, &fx_history)?;
     let mut per_month: HashMap<String, (Units, Units)> = HashMap::new();
     for b in &converted {

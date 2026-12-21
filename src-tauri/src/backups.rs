@@ -29,6 +29,9 @@ const KEEP_SAFETY: usize = 10;
 const DAILY_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 /// Delay before the first background check after launch.
 const STARTUP_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
+/// Delay before running a daily backup check after `open_book`, so it never
+/// contends with Overview's initial queries for `db.conn`.
+const OPEN_BACKUP_DELAY: std::time::Duration = std::time::Duration::from_secs(20);
 
 const EXTENSION: &str = "spendo";
 /// UTC timestamp at the start of every snapshot file name.
@@ -235,7 +238,7 @@ fn folder_bytes(dir: &Path) -> Result<u64, AppError> {
 /// attachments plus statement files kept with finished reconciliations.
 pub(crate) fn attachment_bytes(conn: &Connection) -> Result<u64, AppError> {
     let total: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(length(data)), 0) FROM attachments",
+        "SELECT COALESCE(SUM(byte_size), 0) FROM attachments",
         [],
         |r| r.get(0),
     )?;
@@ -520,9 +523,14 @@ fn run_daily_check_inner(
     finalize_snapshot(prep, None).map(Some)
 }
 
-/// Daily check for a book that was just opened, off the command's thread.
+/// Daily check for a book that was just opened, deferred by
+/// [`OPEN_BACKUP_DELAY`] so Overview's initial reads run uncontested.
 pub(crate) fn spawn_daily_check(db: Arc<Database>, app_data_dir: PathBuf) {
-    tauri::async_runtime::spawn_blocking(move || run_daily_check(&db, &app_data_dir));
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(OPEN_BACKUP_DELAY).await;
+        let _ =
+            tauri::async_runtime::spawn_blocking(move || run_daily_check(&db, &app_data_dir)).await;
+    });
 }
 
 /// Background thread: check shortly after startup (so the copy doesn't hold

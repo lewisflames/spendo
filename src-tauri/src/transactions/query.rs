@@ -133,19 +133,22 @@ pub(super) fn build_filter_conditions(
 /// Per-transaction split rows plus the FX-converted transaction total.
 type SplitMaps = (HashMap<String, Vec<SplitData>>, HashMap<String, Units>);
 
-/// Report currency + lazily loaded FX history shared by one list/detail
-/// command. Single-currency books (and pages touching only the report
-/// currency) never scan `prices` or allocate per-row rate maps.
+/// Report currency + lazily loaded per-currency FX history shared by one
+/// list/detail command. Single-currency books (and pages touching only the
+/// report currency) never query `prices`, and foreign-currency rows load only
+/// the specific currencies encountered.
 struct FxContext {
     report_currency: String,
-    history: Option<fx::FxHistory>,
+    report_guid: Option<Option<String>>,
+    history: fx::FxHistory,
 }
 
 impl FxContext {
     fn load(conn: &Connection) -> Result<Self, AppError> {
         Ok(Self {
             report_currency: fx::report_currency_or_empty(conn)?,
-            history: None,
+            report_guid: None,
+            history: fx::FxHistory::empty(),
         })
     }
 
@@ -165,11 +168,20 @@ impl FxContext {
         if currency == self.report_currency {
             return Ok(amount);
         }
-        let history = match self.history {
-            Some(ref h) => h,
-            None => self.history.insert(fx::FxHistory::load(conn)?),
+        let report_guid = match self.report_guid {
+            Some(ref cached) => cached.as_deref(),
+            None => self
+                .report_guid
+                .insert(fx::get_report_currency_guid(conn)?)
+                .as_deref(),
         };
-        Ok(history.convert_units_on_date(amount, currency, &self.report_currency, post_date))
+        let Some(rg) = report_guid else {
+            return Ok(amount);
+        };
+        self.history.ensure_currency(conn, rg, currency)?;
+        Ok(self
+            .history
+            .convert_units_on_date(amount, currency, &self.report_currency, post_date))
     }
 }
 

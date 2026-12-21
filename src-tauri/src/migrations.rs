@@ -845,6 +845,21 @@ pub(crate) fn foreign_key_violations(conn: &Connection) -> rusqlite::Result<i64>
     })
 }
 
+/// Count foreign-key violations strictly in `tables`, avoiding scanning huge
+/// unaffected tables (such as `prices`) on every single-row undo.
+pub(crate) fn foreign_key_violations_in(
+    conn: &Connection,
+    tables: &[&str],
+) -> rusqlite::Result<i64> {
+    let mut stmt = conn.prepare_cached("SELECT COUNT(*) FROM pragma_foreign_key_check(?1)")?;
+    let mut total = 0i64;
+    for table in tables {
+        let count: i64 = stmt.query_row([table], |r| r.get(0))?;
+        total += count;
+    }
+    Ok(total)
+}
+
 fn ensure_v1_tables(conn: &Connection) -> Result<(), AppError> {
     let mut stmt =
         conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?;

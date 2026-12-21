@@ -9,10 +9,13 @@ use crate::db::{self, AppError, AppState};
 
 #[cfg(test)]
 pub use cache::get_cached_price_maps;
+#[cfg(test)]
 pub(crate) use cache::DAY_PRICES;
 pub use cache::{
-    get_cached_prices_map, get_cached_security_prices_with_fx, get_last_refresh_timestamp,
-    get_price_history, list_commodities, CachedSecurityPrice, PriceHistory, PriceHistoryEntry,
+    get_cached_prices_map, get_cached_security_prices_and_fx, get_last_refresh_timestamp,
+    get_price_history, get_security_prices_as_of, latest_quote_currencies, list_commodities,
+    load_security_price_events, CachedSecurityPrice, PriceHistory, PriceHistoryEntry,
+    SecurityPriceEvents,
 };
 pub(crate) use overrides::fetch_symbol_overrides_inner;
 pub use overrides::SymbolOverride;

@@ -366,114 +366,6 @@ fn fetch_monthly_actual_raw_rows(
     Ok(out)
 }
 
-/// Cumulative carryover into `year` for accounts budgeted in `year`: the
-/// `(budget − actual)` per year from each account's first budget year up to
-/// `year − 1`. Only years with a budget row count — years without one are
-/// skipped entirely. Carryover is always applied — there is no opt-out. An
-/// empty or inverted window yields 0.
-fn compute_cumulative_carryovers(
-    conn: &Connection,
-    year: i32,
-    report_currency: &str,
-) -> Result<HashMap<String, Units>, AppError> {
-    let yearly = prior_yearly_budgets_map(conn, year)?;
-    let Some(start_year) = yearly
-        .values()
-        .flat_map(|years| years.keys().copied())
-        .min()
-    else {
-        return Ok(HashMap::new());
-    };
-    if start_year >= year {
-        return Ok(HashMap::new());
-    }
-
-    let period_start = format!("{year:04}-01-01");
-    let sql = format!(
-        "{}
-         SELECT d.budget_account_guid, substr(t.post_date, 1, 4), c.mnemonic,
-                COALESCE(SUM({}), 0)
-         FROM descendants d
-         JOIN splits s ON s.account_guid = d.descendant_guid
-         JOIN transactions t ON t.guid = s.tx_guid
-         JOIN accounts a2 ON a2.guid = s.account_guid
-         LEFT JOIN commodities c ON c.guid = a2.commodity_guid
-         WHERE t.post_date >= ?1 AND t.post_date < ?2 AND {}
-         GROUP BY d.budget_account_guid, 2, 3",
-        descendants_cte(
-            "WHERE b.year < ?3 AND b.account_guid IN (SELECT account_guid FROM budgets WHERE year = ?3)"
-        ),
-        utils::signed_amount_expr(VALUE_UNITS, "a2.account_type"),
-        utils::VISIBLE_TX_FILTER
-    );
-    let mut stmt = conn.prepare_cached(&sql)?;
-    let start = format!("{start_year:04}-01-01");
-    let rows: Vec<(String, String, Option<String>, Units)> = stmt
-        .query_map(rusqlite::params![start, period_start, year], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, Units>(3)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-
-    let needs_fx = !report_currency.is_empty()
-        && rows
-            .iter()
-            .any(|(_, _, commodity, _)| commodity.as_deref().is_some_and(|m| m != report_currency));
-    let fx_map = if needs_fx {
-        let fx_carry_end = format!("{:04}-12-31", year - 1);
-        fx::get_fx_map(conn, Some(&fx_carry_end))?
-    } else {
-        HashMap::new()
-    };
-    let mut yearly_actuals: HashMap<String, HashMap<i32, Units>> = HashMap::new();
-    for (account_guid, y, commodity, total) in rows {
-        let converted =
-            fx::convert_units_optional(total, commodity.as_deref(), report_currency, &fx_map);
-        if let Ok(yi) = y.parse::<i32>() {
-            *yearly_actuals
-                .entry(account_guid)
-                .or_default()
-                .entry(yi)
-                .or_default() += converted;
-        }
-    }
-
-    let mut carryovers: HashMap<String, Units> = HashMap::new();
-    for (guid, years) in &yearly {
-        let first = match years.keys().copied().min() {
-            Some(f) if f < year => f,
-            _ => continue,
-        };
-        let ya = yearly_actuals.get(guid);
-        let mut total = Units::ZERO;
-        for y in first..year {
-            if let Some(budget) = years.get(&y) {
-                let actual = ya.and_then(|m| m.get(&y).copied()).unwrap_or_default();
-                total += *budget - actual;
-            }
-        }
-        carryovers.insert(guid.clone(), total);
-    }
-    Ok(carryovers)
-}
-
-/// (guid, account_guid, name, description, code, type, budget, commodity, actual)
-type RawBudgetRow = (
-    String,
-    String,
-    String,
-    Option<String>,
-    Option<String>,
-    String,
-    Units,
-    Option<String>,
-    Units,
-);
-
 #[derive(Clone)]
 struct BudgetAgg {
     guid: String,
@@ -484,110 +376,6 @@ struct BudgetAgg {
     account_type: String,
     budget_amount: Units,
     actual_amount: Units,
-}
-
-/// Fetch one raw row per budget/commodity with its in-window, unconverted
-/// actual amount.
-fn fetch_budget_actual_raw_rows(
-    conn: &Connection,
-    period_start: &str,
-    period_end: &str,
-    year: i32,
-) -> Result<Vec<RawBudgetRow>, AppError> {
-    let mut stmt = conn.prepare_cached(&format!(
-        "{}
-			 SELECT b.guid, b.account_guid, a.name, a.description, a.code, a.account_type,
-			        b.amount_cents * 100,
-			        c.mnemonic,
-			        COALESCE(SUM(ps.value), 0) as actual_amount
-			  FROM budgets b
-			  JOIN accounts a ON a.guid = b.account_guid
-			  LEFT JOIN descendants d ON d.budget_account_guid = b.account_guid
-			  LEFT JOIN (
-			      SELECT s.account_guid, a2.commodity_guid,
-			             COALESCE(SUM({}), 0) as value
-			      FROM splits s
-			      JOIN accounts a2 ON a2.guid = s.account_guid
-			      JOIN transactions t ON t.guid = s.tx_guid
-			      WHERE s.account_guid IN (SELECT descendant_guid FROM descendants)
-			        AND t.post_date >= ?1 AND t.post_date < ?2 AND {}
-			      GROUP BY s.account_guid, a2.commodity_guid
-			  ) ps ON ps.account_guid = d.descendant_guid
-			  LEFT JOIN commodities c ON c.guid = ps.commodity_guid
-			  WHERE a.account_type = 'EXPENSE' AND b.year = ?3
-			  GROUP BY b.guid, c.mnemonic
-			  ORDER BY a.name",
-        descendants_cte("WHERE b.year = ?3"),
-        VALUE_UNITS,
-        utils::VISIBLE_TX_FILTER
-    ))?;
-
-    let raw_rows: Vec<RawBudgetRow> = stmt
-        .query_map(rusqlite::params![period_start, period_end, year], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, Option<String>>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, Units>(6)?,
-                row.get::<_, Option<String>>(7)?,
-                row.get::<_, Units>(8)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(raw_rows)
-}
-
-/// Aggregate actuals per budget, converting each currency to the report
-/// currency.
-fn aggregate_budget_actuals(
-    raw_rows: Vec<RawBudgetRow>,
-    report_currency: &str,
-    fx_map: &HashMap<String, f64>,
-) -> (HashMap<String, BudgetAgg>, Vec<String>) {
-    let mut aggs: HashMap<String, BudgetAgg> = HashMap::new();
-    let mut agg_order: Vec<String> = vec![];
-    for (
-        guid,
-        account_guid,
-        account_name,
-        account_description,
-        account_code,
-        account_type,
-        budget_amount,
-        commodity,
-        actual_amount,
-    ) in raw_rows
-    {
-        let converted = fx::convert_units_optional(
-            actual_amount,
-            commodity.as_deref(),
-            report_currency,
-            fx_map,
-        );
-        match aggs.get_mut(&account_guid) {
-            Some(agg) => agg.actual_amount += converted,
-            None => {
-                agg_order.push(account_guid.clone());
-                aggs.insert(
-                    account_guid.clone(),
-                    BudgetAgg {
-                        guid,
-                        account_guid,
-                        account_name,
-                        account_description,
-                        account_code,
-                        account_type,
-                        budget_amount,
-                        actual_amount: converted,
-                    },
-                );
-            }
-        }
-    }
-    (aggs, agg_order)
 }
 
 /// Assemble the per-budget rows with carryover and pacing applied.
@@ -633,33 +421,160 @@ fn build_budget_actual_rows(
     rows
 }
 
+/// Single-pass `fetch_budget_vs_actual_inner`: scans `splits` once across
+/// `[earliest_prior_budget_year, year + 1)` covering both current-year actuals
+/// and prior-year carryovers, and runs currency-scoped indexed `LIMIT 1` FX
+/// lookups for year-end and carry-end rates.
 pub(crate) fn fetch_budget_vs_actual_inner(
     conn: &Connection,
     year: i32,
 ) -> Result<Vec<BudgetActualRow>, AppError> {
     validate_year(year)?;
-    let period_start = format!("{year:04}-01-01");
+
+    // 1. Load this year's budgeted expense accounts.
+    let mut aggs: HashMap<String, BudgetAgg> = HashMap::new();
+    let mut agg_order: Vec<String> = Vec::new();
+    {
+        let mut stmt = conn.prepare_cached(
+            "SELECT b.guid, b.account_guid, a.name, a.description, a.code, a.account_type,
+                    b.amount_cents * 100
+             FROM budgets b
+             JOIN accounts a ON a.guid = b.account_guid
+             WHERE a.account_type = 'EXPENSE' AND b.year = ?1
+             ORDER BY a.name",
+        )?;
+        let rows = stmt.query_map([year], |row| {
+            Ok(BudgetAgg {
+                guid: row.get(0)?,
+                account_guid: row.get(1)?,
+                account_name: row.get(2)?,
+                account_description: row.get(3)?,
+                account_code: row.get(4)?,
+                account_type: row.get(5)?,
+                budget_amount: row.get(6)?,
+                actual_amount: Units::ZERO,
+            })
+        })?;
+        for row in rows {
+            let agg = row?;
+            agg_order.push(agg.account_guid.clone());
+            aggs.insert(agg.account_guid.clone(), agg);
+        }
+    }
+    if aggs.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // 2. Load prior yearly budgets for carryover bounds.
+    let prior_yearly = prior_yearly_budgets_map(conn, year)?;
+    let start_year = prior_yearly
+        .values()
+        .flat_map(|years| years.keys().copied())
+        .min()
+        .filter(|&fy| fy < year)
+        .unwrap_or(year);
+
+    // 3. Single pass over splits for `[start_year, year + 1)`.
+    let range_start = format!("{start_year:04}-01-01");
     let period_end = format!("{:04}-01-01", year + 1);
-    let fx_end = format!("{year:04}-12-31");
+    let sql = format!(
+        "{}
+         SELECT d.budget_account_guid, CAST(substr(t.post_date, 1, 4) AS INTEGER), c.mnemonic,
+                COALESCE(SUM({}), 0)
+         FROM descendants d
+         JOIN splits s ON s.account_guid = d.descendant_guid
+         JOIN transactions t ON t.guid = s.tx_guid
+         JOIN accounts a2 ON a2.guid = s.account_guid
+         LEFT JOIN commodities c ON c.guid = a2.commodity_guid
+         WHERE t.post_date >= ?1 AND t.post_date < ?2 AND {}
+         GROUP BY d.budget_account_guid, 2, 3",
+        descendants_cte("WHERE b.year = ?3"),
+        utils::signed_amount_expr(VALUE_UNITS, "a2.account_type"),
+        utils::VISIBLE_TX_FILTER
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let split_rows: Vec<(String, i32, Option<String>, Units)> = stmt
+        .query_map(rusqlite::params![range_start, period_end, year], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
 
-    let raw_rows = fetch_budget_actual_raw_rows(conn, &period_start, &period_end, year)?;
-
+    // 4. Scoped year-end and carryover-end FX lookups (zero queries for single-currency books).
     let report_currency = fx::report_currency_or_empty(conn)?;
-    let needs_fx = !report_currency.is_empty()
-        && raw_rows
-            .iter()
-            .any(|row| row.7.as_deref().is_some_and(|m| m != report_currency));
-    let fx_map = if needs_fx {
-        fx::get_fx_map(conn, Some(&fx_end))?
-    } else {
+    let mut year_foreign: Vec<&str> = Vec::new();
+    let mut carry_foreign: Vec<&str> = Vec::new();
+    if !report_currency.is_empty() {
+        for (account_guid, row_year, commodity, _) in &split_rows {
+            let Some(m) = commodity.as_deref().filter(|m| *m != report_currency) else {
+                continue;
+            };
+            if *row_year == year {
+                year_foreign.push(m);
+            } else if *row_year < year && prior_yearly.contains_key(account_guid) {
+                carry_foreign.push(m);
+            }
+        }
+        year_foreign.sort_unstable();
+        year_foreign.dedup();
+        carry_foreign.sort_unstable();
+        carry_foreign.dedup();
+    }
+
+    let fx_year = if year_foreign.is_empty() {
         HashMap::new()
+    } else {
+        let fx_end = format!("{year:04}-12-31");
+        fx::get_fx_map_for(conn, Some(&fx_end), Some(&year_foreign))?
+    };
+    let fx_carry = if carry_foreign.is_empty() {
+        HashMap::new()
+    } else {
+        let fx_carry_end = format!("{:04}-12-31", year - 1);
+        fx::get_fx_map_for(conn, Some(&fx_carry_end), Some(&carry_foreign))?
     };
 
-    let (aggs, agg_order) = aggregate_budget_actuals(raw_rows, &report_currency, &fx_map);
+    // 5. Partition into current-year actuals and prior-year carryovers.
+    let mut yearly_actuals: HashMap<String, HashMap<i32, Units>> = HashMap::new();
+    for (account_guid, row_year, commodity, total) in split_rows {
+        if row_year == year {
+            let converted =
+                fx::convert_units_optional(total, commodity.as_deref(), &report_currency, &fx_year);
+            if let Some(agg) = aggs.get_mut(&account_guid) {
+                agg.actual_amount += converted;
+            }
+        } else if row_year < year && prior_yearly.contains_key(&account_guid) {
+            let converted = fx::convert_units_optional(
+                total,
+                commodity.as_deref(),
+                &report_currency,
+                &fx_carry,
+            );
+            *yearly_actuals
+                .entry(account_guid)
+                .or_default()
+                .entry(row_year)
+                .or_default() += converted;
+        }
+    }
 
-    let carryovers = compute_cumulative_carryovers(conn, year, &report_currency)?;
+    let mut carryovers: HashMap<String, Units> = HashMap::new();
+    for (guid, years) in &prior_yearly {
+        let first = match years.keys().copied().min() {
+            Some(f) if f < year => f,
+            _ => continue,
+        };
+        let ya = yearly_actuals.get(guid);
+        let mut total = Units::ZERO;
+        for y in first..year {
+            if let Some(budget) = years.get(&y) {
+                let actual = ya.and_then(|m| m.get(&y).copied()).unwrap_or_default();
+                total += *budget - actual;
+            }
+        }
+        carryovers.insert(guid.clone(), total);
+    }
+
     let elapsed = elapsed_months_for_year(year);
-
     Ok(build_budget_actual_rows(
         &aggs,
         &agg_order,
@@ -707,26 +622,35 @@ pub(crate) fn fetch_budget_detail_inner(
     )?;
 
     let report_currency = fx::report_currency_or_empty(conn)?;
-    let needs_fx_carry = has_carry_years
-        && !report_currency.is_empty()
-        && raw_monthly.iter().any(|(n, c, _)| {
-            *n < year_start_n && c.as_deref().is_some_and(|m| m != report_currency)
-        });
-    let fx_carry = if needs_fx_carry {
+    let mut carry_foreign: Vec<&str> = Vec::new();
+    let mut year_foreign: Vec<&str> = Vec::new();
+    if !report_currency.is_empty() {
+        for (n, c, _) in &raw_monthly {
+            let Some(m) = c.as_deref().filter(|m| *m != report_currency) else {
+                continue;
+            };
+            if *n < year_start_n && has_carry_years {
+                carry_foreign.push(m);
+            } else if *n >= year_start_n {
+                year_foreign.push(m);
+            }
+        }
+        carry_foreign.sort_unstable();
+        carry_foreign.dedup();
+        year_foreign.sort_unstable();
+        year_foreign.dedup();
+    }
+    let fx_carry = if carry_foreign.is_empty() {
+        HashMap::new()
+    } else {
         let fx_carry_end = format!("{:04}-12-31", year - 1);
-        fx::get_fx_map(conn, Some(&fx_carry_end))?
-    } else {
-        HashMap::new()
+        fx::get_fx_map_for(conn, Some(&fx_carry_end), Some(&carry_foreign))?
     };
-    let needs_fx_year = !report_currency.is_empty()
-        && raw_monthly.iter().any(|(n, c, _)| {
-            *n >= year_start_n && c.as_deref().is_some_and(|m| m != report_currency)
-        });
-    let fx_year = if needs_fx_year {
-        let fx_year_end = format!("{year:04}-12-31");
-        fx::get_fx_map(conn, Some(&fx_year_end))?
-    } else {
+    let fx_year = if year_foreign.is_empty() {
         HashMap::new()
+    } else {
+        let fx_year_end = format!("{year:04}-12-31");
+        fx::get_fx_map_for(conn, Some(&fx_year_end), Some(&year_foreign))?
     };
 
     let mut carry_actuals_by_year: HashMap<i32, Units> = HashMap::new();

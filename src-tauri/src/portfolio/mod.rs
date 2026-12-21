@@ -15,14 +15,14 @@ use crate::fx;
 use crate::lots;
 use crate::manual_prices;
 use crate::prices::{
-    get_cached_security_prices_with_fx, get_last_refresh_timestamp, get_price_history,
+    get_cached_security_prices_and_fx, get_last_refresh_timestamp, get_price_history,
     list_commodities, CachedSecurityPrice, PriceHistoryEntry,
 };
 use crate::settings;
 use crate::sql;
 use crate::utils;
 
-pub(crate) use returns::realized_gains_inner;
+pub(crate) use returns::{realized_gains_inner, realized_gains_with_fx};
 pub use returns::{HoldingDividend, RealizedGainRow, RealizedGainsReport};
 pub(crate) use targets::fetch_allocation_targets_inner;
 pub use targets::{AllocationTarget, AllocationTargetInput};
@@ -186,12 +186,98 @@ pub(super) struct PortfolioContext {
     pub(super) netted_tx_events: Vec<(String, SplitEvent)>,
 }
 
+/// Load visible investment splits netted per `(tx_guid, commodity_guid)` in
+/// `(post_date ASC, tx_guid ASC)` order, without loading latest prices or
+/// per-account `holding_splits` metadata. Used by `realized_gains_with_fx`.
+pub(super) fn load_netted_tx_events(
+    conn: &Connection,
+) -> Result<Vec<(String, SplitEvent)>, AppError> {
+    let splits_sql = format!(
+        "SELECT a.commodity_guid, t.guid, t.post_date,
+                {} AS shares_delta,
+                {} AS cost_delta
+         FROM splits s
+         JOIN accounts a ON a.guid = s.account_guid
+         JOIN transactions t ON t.guid = s.tx_guid
+         WHERE a.account_type IN ({})
+           AND a.placeholder = 0
+           AND {}
+         ORDER BY t.post_date ASC, t.guid ASC",
+        utils::QUANTITY_AMOUNT,
+        utils::RAW_AMOUNT,
+        utils::investment_types_sql(),
+        utils::VISIBLE_TX_FILTER
+    );
+    let mut stmt = conn.prepare_cached(&splits_sql)?;
+    let mut netted_tx_events: Vec<(String, SplitEvent)> = Vec::new();
+    let mut current_tx: Option<(String, String)> = None;
+    let mut tx_by_commodity: HashMap<String, (f64, f64)> = HashMap::new();
+
+    let flush_tx = |tx_guid: String,
+                    post_date: String,
+                    by_commodity: &mut HashMap<String, (f64, f64)>,
+                    out: &mut Vec<(String, SplitEvent)>| {
+        let mut entries: Vec<(String, (f64, f64))> = by_commodity.drain().collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (commodity_guid, (shares_delta, cost_delta)) in entries {
+            out.push((
+                tx_guid.clone(),
+                SplitEvent {
+                    commodity_guid,
+                    post_date: post_date.clone(),
+                    shares_delta,
+                    cost_delta,
+                },
+            ));
+        }
+    };
+
+    for row in stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, f64>(3)?,
+            row.get::<_, f64>(4)?,
+        ))
+    })? {
+        let (commodity_guid, tx_guid, post_date, shares_delta, cost_delta) = row?;
+        if current_tx
+            .as_ref()
+            .is_some_and(|(cur_tx, _)| cur_tx != &tx_guid)
+        {
+            if let Some((prev_tx, prev_date)) = current_tx.take() {
+                flush_tx(
+                    prev_tx,
+                    prev_date,
+                    &mut tx_by_commodity,
+                    &mut netted_tx_events,
+                );
+            }
+        }
+        if current_tx.is_none() {
+            current_tx = Some((tx_guid, post_date));
+        }
+        let net = tx_by_commodity.entry(commodity_guid).or_insert((0.0, 0.0));
+        net.0 += shares_delta;
+        net.1 += cost_delta;
+    }
+    if let Some((prev_tx, prev_date)) = current_tx {
+        flush_tx(
+            prev_tx,
+            prev_date,
+            &mut tx_by_commodity,
+            &mut netted_tx_events,
+        );
+    }
+    Ok(netted_tx_events)
+}
+
 impl PortfolioContext {
     pub(super) fn load(conn: &Connection) -> Result<Self, AppError> {
         let report_currency = fx::report_currency_or_empty(conn)?;
-        let fx_history = fx::FxHistory::load(conn)?;
-        let cached_prices =
-            get_cached_security_prices_with_fx(conn, &report_currency, &fx_history)?;
+        let (cached_prices, fx_history) =
+            get_cached_security_prices_and_fx(conn, &report_currency)?;
 
         // Load investment account metadata once (typically a few dozen rows).
         let inv_accounts_sql = format!(
@@ -543,7 +629,7 @@ fn finalize_totals(mut holdings: Vec<PortfolioHolding>) -> (f64, f64, f64, Vec<P
 }
 
 pub(crate) fn fetch_portfolio_data_inner(conn: &Connection) -> Result<PortfolioData, AppError> {
-    let ctx = PortfolioContext::load(conn)?;
+    let mut ctx = PortfolioContext::load(conn)?;
     let mut holdings = build_holdings(conn, &ctx)?;
     let inputs = returns::load_return_inputs(conn, &ctx, None)?;
     let method = settings::cost_basis_method(conn)?;
@@ -558,7 +644,8 @@ pub(crate) fn fetch_portfolio_data_inner(conn: &Connection) -> Result<PortfolioD
     let total_unrealized_gain: f64 = holdings.iter().filter_map(|h| h.unrealized_gain).sum();
     let total_realized_gain: f64 = holdings.iter().map(|h| h.realized_gain).sum();
     let total_dividends: f64 = holdings.iter().map(|h| h.dividends).sum();
-    let value_trend = trend::build_value_trend(conn, &ctx, None, None)?;
+    drop(inputs);
+    let value_trend = trend::build_value_trend(conn, &mut ctx, None, None)?;
     let last_refreshed = get_last_refresh_timestamp(conn)?;
 
     Ok(PortfolioData {
@@ -749,7 +836,7 @@ pub(crate) fn fetch_holding_detail_inner(
     page_size: i64,
     search: Option<&str>,
 ) -> Result<HoldingDetail, AppError> {
-    let ctx = PortfolioContext::load(conn)?;
+    let mut ctx = PortfolioContext::load(conn)?;
     // Allocation is relative to the whole portfolio, so it is derived from the
     // unfiltered holdings rather than the single-commodity aggregation.
     let all_holdings = build_holdings(conn, &ctx)?;
@@ -766,19 +853,23 @@ pub(crate) fn fetch_holding_detail_inner(
     };
     // Same returns as the overview table (dated events plus terminal market
     // value, not the simple gain/loss ratio).
-    let inputs = returns::load_return_inputs(conn, &ctx, Some(commodity_guid))?;
-    let method = settings::cost_basis_method(conn)?;
-    let lots = returns::attach_returns(&mut holding, &inputs, method, Local::now().date_naive());
-    let open_lots = open_lot_rows(&holding, lots);
-    let mut dividend_history: Vec<HoldingDividend> =
-        returns::holding_dividends(&inputs, commodity_guid).collect();
-    dividend_history.reverse();
+    let (open_lots, dividend_history) = {
+        let inputs = returns::load_return_inputs(conn, &ctx, Some(commodity_guid))?;
+        let method = settings::cost_basis_method(conn)?;
+        let lots =
+            returns::attach_returns(&mut holding, &inputs, method, Local::now().date_naive());
+        let open_lots = open_lot_rows(&holding, lots);
+        let mut dividend_history: Vec<HoldingDividend> =
+            returns::holding_dividends(&inputs, commodity_guid).collect();
+        dividend_history.reverse();
+        (open_lots, dividend_history)
+    };
     let dividend_accounts = dividends::linked_accounts(conn, commodity_guid)?;
 
     let price_history = get_price_history(conn, commodity_guid)?;
     let manual_prices_only = manual_prices::is_manual_only(conn, commodity_guid)?;
     let value_trend =
-        trend::build_value_trend(conn, &ctx, Some(commodity_guid), Some(&price_history))?;
+        trend::build_value_trend(conn, &mut ctx, Some(commodity_guid), Some(&price_history))?;
     let tx_page = fetch_holding_transactions(conn, commodity_guid, page, page_size, search)?;
 
     Ok(HoldingDetail {

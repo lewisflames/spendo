@@ -7,14 +7,11 @@ use tauri::State;
 
 use crate::db::{run_blocking, AppState};
 use crate::fx;
-use crate::prices::{get_cached_prices_map, PriceHistory};
+use crate::prices::get_security_prices_as_of;
 use crate::sql;
 use crate::tree;
 use crate::units::{Units, VALUE_UNITS};
 use crate::utils;
-
-/// Latest possible date string for `PriceHistory`/`FxHistory` "now" lookups.
-const LATEST_DATE: &str = "\u{10ffff}";
 
 /// Lightweight account tree node for pickers and path maps: carries account
 /// metadata and hierarchy only (zero splits, prices, or FX valuation).
@@ -287,22 +284,58 @@ fn load_scoped_account_rows(
     Ok(rows)
 }
 
-fn has_investments(rows: &[AccountRow]) -> bool {
-    rows.iter().any(|r| {
-        utils::INVESTMENT_TYPES.contains(&r.account_type.as_str())
-            && r.commodity_mnemonic.is_some()
-            && r.commodity_guid.is_some()
-    })
+fn investment_commodity_guids(rows: &[AccountRow]) -> Vec<&str> {
+    let mut guids: Vec<&str> = rows
+        .iter()
+        .filter(|r| {
+            utils::INVESTMENT_TYPES.contains(&r.account_type.as_str())
+                && r.commodity_mnemonic.is_some()
+        })
+        .filter_map(|r| r.commodity_guid.as_deref())
+        .collect();
+    guids.sort_unstable();
+    guids.dedup();
+    guids
 }
 
-fn has_foreign_currency(rows: &[AccountRow], report_currency: &str) -> bool {
-    !report_currency.is_empty()
-        && rows.iter().any(|r| {
-            !utils::INVESTMENT_TYPES.contains(&r.account_type.as_str())
-                && r.commodity_mnemonic
-                    .as_deref()
-                    .is_some_and(|m| m != report_currency)
-        })
+fn foreign_mnemonics<'a>(rows: &'a [AccountRow], report_currency: &str) -> Vec<&'a str> {
+    if report_currency.is_empty() {
+        return Vec::new();
+    }
+    let mut foreign: Vec<&'a str> = rows
+        .iter()
+        .filter_map(|r| r.commodity_mnemonic.as_deref())
+        .filter(|m| *m != report_currency)
+        .collect();
+    foreign.sort_unstable();
+    foreign.dedup();
+    foreign
+}
+
+/// Value `rows` as of `as_of` (`None` = latest) using targeted indexed `LIMIT 1`
+/// security-price and FX lookups for the single requested date instead of
+/// loading full `PriceHistory` and `FxHistory`.
+fn value_accounts_for_date(
+    conn: &Connection,
+    rows: &[AccountRow],
+    as_of: Option<&str>,
+    report_currency: &str,
+) -> Result<AccountValuation, AppError> {
+    let inv_guids = investment_commodity_guids(rows);
+    let prices = if inv_guids.is_empty() {
+        HashMap::new()
+    } else {
+        get_security_prices_as_of(conn, &inv_guids, as_of, report_currency)?
+    };
+    let foreign = foreign_mnemonics(rows, report_currency);
+    let fx_map = if foreign.is_empty() {
+        HashMap::new()
+    } else {
+        fx::get_fx_map_for(conn, as_of, Some(&foreign))?
+    };
+    Ok(value_account_rows(rows, &prices, report_currency, |m| {
+        fx_map.get(m).copied()
+    }))
 }
 
 /// Account nodes plus the aggregates accumulated while valuing each row.
@@ -529,34 +562,6 @@ fn assemble_accounts_result(
     }
 }
 
-/// Report-currency price per held commodity as of `date`, with the same
-/// as-of rule as the net worth trend (latest on or before the date, else the
-/// earliest known price), so a month-end balance sheet matches its point.
-fn prices_from_history(
-    rows: &[AccountRow],
-    history: &PriceHistory,
-    fx_history: &fx::FxHistory,
-    date: &str,
-    report_currency: &str,
-) -> HashMap<String, f64> {
-    let mut prices = HashMap::new();
-    for row in rows {
-        if !utils::INVESTMENT_TYPES.contains(&row.account_type.as_str()) {
-            continue;
-        }
-        let Some(guid) = row.commodity_guid.as_deref() else {
-            continue;
-        };
-        if prices.contains_key(guid) {
-            continue;
-        }
-        if let Some(price) = history.price_as_of(guid, date, report_currency, fx_history) {
-            prices.insert(guid.to_string(), price);
-        }
-    }
-    prices
-}
-
 fn build_list_subtree(
     node_map: &HashMap<String, AccountListNode>,
     children: &HashMap<String, Vec<String>>,
@@ -645,42 +650,7 @@ pub(crate) fn accounts_as_of(
 ) -> Result<AccountsResult, AppError> {
     let rows = load_account_rows(conn, as_of)?;
     let report_currency = fx::report_currency_or_empty(conn)?;
-    let has_inv = has_investments(&rows);
-    let needs_fx = has_inv || has_foreign_currency(&rows, &report_currency);
-
-    let valuation = match as_of {
-        None => {
-            let prices = if has_inv {
-                get_cached_prices_map(conn)?
-            } else {
-                HashMap::new()
-            };
-            let fx_map = if needs_fx {
-                fx::get_fx_map(conn, None)?
-            } else {
-                HashMap::new()
-            };
-            value_account_rows(&rows, &prices, &report_currency, |m| fx_map.get(m).copied())
-        }
-        Some(date) => {
-            let fx_history = if needs_fx {
-                Some(fx::FxHistory::load(conn)?)
-            } else {
-                None
-            };
-            let prices = match fx_history.as_ref() {
-                Some(fx_h) if has_inv => {
-                    let history = PriceHistory::load(conn)?;
-                    prices_from_history(&rows, &history, fx_h, date, &report_currency)
-                }
-                _ => HashMap::new(),
-            };
-            value_account_rows(&rows, &prices, &report_currency, |m| {
-                fx_history.as_ref().and_then(|h| h.rate_for_date(m, date))
-            })
-        }
-    };
-
+    let valuation = value_accounts_for_date(conn, &rows, as_of, &report_currency)?;
     let trees = build_account_tree(&rows, &valuation.node_map);
 
     Ok(assemble_accounts_result(
@@ -861,14 +831,14 @@ pub(crate) fn fetch_children_and_subtree_scoped(
     };
 
     let rows = load_scoped_account_rows(conn, &scope_guids)?;
-    let has_inv = has_investments(&rows);
-    let needs_fx = has_inv || has_foreign_currency(&rows, report_currency);
-    let unified_prices = if has_inv {
-        get_cached_prices_map(conn)?
-    } else {
+    let inv_guids = investment_commodity_guids(&rows);
+    let foreign = foreign_mnemonics(&rows, report_currency);
+    let unified_prices = if inv_guids.is_empty() {
         HashMap::new()
+    } else {
+        get_security_prices_as_of(conn, &inv_guids, None, report_currency)?
     };
-    if needs_fx && fx_cache.is_none() {
+    if !foreign.is_empty() && fx_cache.is_none() {
         *fx_cache = Some(fx::get_fx_map(conn, None)?);
     }
 
@@ -949,49 +919,17 @@ pub(crate) fn fetch_balance_sheet_inner(
     let (current, compare) = match compare_to.as_deref() {
         None => (accounts_as_of(conn, as_of.as_deref())?, None),
         Some(cmp_date) => {
-            // Single-pass conditional aggregation over splits, sharing one
-            // PriceHistory and one FxHistory across both valuation dates.
+            // Single-pass conditional aggregation over splits, paired with
+            // targeted `LIMIT 1` price/FX lookups for the two requested dates.
             let (rows1, rows2) = load_account_rows_pair(conn, as_of.as_deref(), cmp_date)?;
             let report_currency = fx::report_currency_or_empty(conn)?;
-            let has_inv = has_investments(&rows1);
-            let needs_fx = has_inv || has_foreign_currency(&rows1, &report_currency);
 
-            let fx_history = if needs_fx {
-                Some(fx::FxHistory::load(conn)?)
-            } else {
-                None
-            };
-            let price_history = if has_inv {
-                Some(PriceHistory::load(conn)?)
-            } else {
-                None
-            };
-
-            let date1 = as_of.as_deref().unwrap_or(LATEST_DATE);
-            let prices1 = match (&price_history, &fx_history) {
-                (Some(ph), Some(fxh)) => {
-                    prices_from_history(&rows1, ph, fxh, date1, &report_currency)
-                }
-                _ => HashMap::new(),
-            };
-            let val1 = value_account_rows(&rows1, &prices1, &report_currency, |m| {
-                fx_history.as_ref().and_then(|h| h.rate_for_date(m, date1))
-            });
+            let val1 = value_accounts_for_date(conn, &rows1, as_of.as_deref(), &report_currency)?;
             let trees1 = build_account_tree(&rows1, &val1.node_map);
             let cur =
                 assemble_accounts_result(rows1.len() as i64, trees1, report_currency.clone(), val1);
 
-            let prices2 = match (&price_history, &fx_history) {
-                (Some(ph), Some(fxh)) => {
-                    prices_from_history(&rows2, ph, fxh, cmp_date, &report_currency)
-                }
-                _ => HashMap::new(),
-            };
-            let val2 = value_account_rows(&rows2, &prices2, &report_currency, |m| {
-                fx_history
-                    .as_ref()
-                    .and_then(|h| h.rate_for_date(m, cmp_date))
-            });
+            let val2 = value_accounts_for_date(conn, &rows2, Some(cmp_date), &report_currency)?;
             let trees2 = build_account_tree(&rows2, &val2.node_map);
             let cmp = assemble_accounts_result(rows2.len() as i64, trees2, report_currency, val2);
 

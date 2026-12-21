@@ -164,18 +164,24 @@ fn group_buckets(
     out
 }
 
-/// One window's expense buckets in report currency, with the missing-FX list.
-/// Filtering to `EXPENSE` in SQL skips balance-sheet/income splits and keeps
-/// securities (which have no FX rate) from raising bogus missing-rate warnings.
-fn expense_buckets(
-    conn: &Connection,
-    date_from: &str,
-    date_to: &str,
-    report_currency: &str,
-    fx_history: &fx::FxHistory,
-) -> Result<(Vec<ConvertedBucket>, Vec<String>), AppError> {
-    let buckets = reports::fetch_monthly_buckets(conn, date_from, date_to, &["EXPENSE"])?;
-    reports::convert_buckets_with_fx(&buckets, report_currency, fx_history)
+/// Collect `root` and all its expense descendants from `index` (cycle-safe) so
+/// drill-down queries filter `splits` to that subtree in SQL.
+fn subtree_expense_guids(root: &str, index: &tree::TreeIndex) -> Vec<String> {
+    let mut visited = HashSet::new();
+    let mut stack = vec![root.to_string()];
+    let mut out = Vec::new();
+    while let Some(guid) = stack.pop() {
+        if !visited.insert(guid.clone()) {
+            continue;
+        }
+        if let Some(children) = index.children.get(&guid) {
+            for child in children {
+                stack.push(child.clone());
+            }
+        }
+        out.push(guid);
+    }
+    out
 }
 
 fn window_months(date_from: &str, date_to: &str) -> Result<Vec<String>, AppError> {
@@ -241,12 +247,34 @@ pub(crate) fn fetch_spending_report_inner(
             .collect();
     }
 
+    let scoped_accounts = input
+        .parent_guid
+        .as_deref()
+        .map(|guid| subtree_expense_guids(guid, &index));
     let report_currency = fx::report_currency_or_empty(conn)?;
-    let fx_history = fx::FxHistory::load(conn)?;
+    let current_raw = reports::fetch_monthly_buckets_for_accounts(
+        conn,
+        &date_from,
+        &date_to,
+        &["EXPENSE"],
+        scoped_accounts.as_deref(),
+    )?;
+    let prev_raw = reports::fetch_monthly_buckets_for_accounts(
+        conn,
+        &prev_from,
+        &prev_to,
+        &["EXPENSE"],
+        scoped_accounts.as_deref(),
+    )?;
+    let foreign = reports::foreign_bucket_currencies(
+        current_raw.iter().chain(prev_raw.iter()),
+        &report_currency,
+    );
+    let fx_history = fx::FxHistory::load_for_currencies(conn, &foreign)?;
     let (current, missing_cur) =
-        expense_buckets(conn, &date_from, &date_to, &report_currency, &fx_history)?;
+        reports::convert_buckets_with_fx(&current_raw, &report_currency, &fx_history)?;
     let (prev, missing_prev) =
-        expense_buckets(conn, &prev_from, &prev_to, &report_currency, &fx_history)?;
+        reports::convert_buckets_with_fx(&prev_raw, &report_currency, &fx_history)?;
 
     let months = window_months(&date_from, &date_to)?;
     let current = group_buckets(&current, &level, &hierarchy);
