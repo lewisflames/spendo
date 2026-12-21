@@ -27,6 +27,7 @@
   import { SearchInput } from '$lib/components/shared/search-input';
   import TableShell from '$lib/components/shared/table-shell.svelte';
   import TableSkeleton from '$lib/components/shared/table-skeleton.svelte';
+  import ToolbarSkeleton from '$lib/components/shared/toolbar-skeleton.svelte';
   import { toast } from '$lib/components/ui/sonner';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import { useDebouncedSearch } from '$lib/hooks/use-debounced-search.svelte';
@@ -207,7 +208,8 @@
     {@render intro?.()}
 
     {#if (res.loading || dbBootstrapping.value) && !res.data}
-      <TableSkeleton />
+      <ToolbarSkeleton withAction={false} />
+      <TableSkeleton cols={dbBootstrapping.value || writable ? 4 : 3} />
     {:else if res.data}
       {#if res.error}
         <ErrorCard message={res.error} onRetry={() => res.reload()} />

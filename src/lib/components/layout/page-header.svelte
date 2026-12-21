@@ -5,9 +5,9 @@
     href?: string;
   }
 
-  /** Context key providing the layout's sticky header host element so every
-   * route's PageHeader sits flush at the top of the inset sheet, even inside
-   * narrowed `page-form` views. */
+  /** Context key providing the layout's pinned header host element above
+   * `#main-content` so every route's PageHeader (and PageHeaderSkeleton) sits
+   * flush at the top of the inset sheet, even inside narrowed `page-form` views. */
   export const PAGE_HEADER_HOST_KEY = Symbol.for('spendo-page-header-host');
 </script>
 
@@ -47,8 +47,8 @@
   bind:this={headerEl}
   data-slot="page-header"
   class={cn(
-    'border-b border-border bg-card/95 backdrop-blur-xs print:border-b-0 print:bg-transparent print:backdrop-blur-none',
-    !getHost && 'sticky top-0 z-20 shrink-0 print:static'
+    !getHost &&
+      'sticky top-0 z-20 shrink-0 border-b border-border bg-card/95 backdrop-blur-xs print:static print:border-b-0 print:bg-transparent print:backdrop-blur-none'
   )}
 >
   <div

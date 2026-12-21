@@ -64,12 +64,14 @@
     label: 'We couldn’t load this budget'
   });
 
-  // Previous data is kept by useAsyncData while refetching: only accept the
-  // detail when it matches the selected account and year, so switching to a
-  // year without a budget falls through to the empty state instead of showing
-  // stale data.
+  // Previous data is kept by useAsyncData while refetching: keep the prior
+  // year visible (dimmed) while stepping years on the same account so the page
+  // doesn't tear down to a skeleton, then once settled only accept a matching
+  // year so years without a budget fall through to EmptyState.
   let detail = $derived(
-    res.data && res.data.budget.accountGuid === accountGuid && res.data.budget.year === by.year
+    res.data &&
+      res.data.budget.accountGuid === accountGuid &&
+      (res.data.budget.year === by.year || res.loading)
       ? res.data
       : null
   );
@@ -80,7 +82,7 @@
   // Treat that as an empty state so a year without a target shows the
   // consistent EmptyState instead of an ErrorCard; genuine failures still
   // use ErrorCard. Uses the shared not-found helper with the other details.
-  let isMissing = $derived(detail === null && res.errorKind === 'notFound');
+  let isMissing = $derived(!res.loading && detail === null && res.errorKind === 'notFound');
 
   let showEditDialog = $state(false);
 
@@ -145,7 +147,7 @@
       <ErrorCard message={res.error} onRetry={() => res.reload()} />
     {/if}
     {#if detail !== null && summary !== null}
-      <DimWrapper active={res.loading} class="flex flex-col gap-6">
+      <DimWrapper active={res.loading} class="flex flex-col gap-(--page-gap)">
         <BudgetSummaryCards {summary} annualTarget={detail.budget.amount} {currency} />
         <BudgetMonthlyTable
           entries={monthlyEntries}
@@ -178,12 +180,13 @@
 </BookGate>
 
 {#if accountGuid}
+  {@const currentYearDetail = detail && detail.budget.year === by.year ? detail : null}
   <BudgetEntryDialog
     bind:open={showEditDialog}
     {accountGuid}
-    year={detail?.budget.year ?? by.year}
-    amount={detail?.budget.amount ?? ZERO_UNITS}
-    exists={detail !== null}
+    year={currentYearDetail?.budget.year ?? by.year}
+    amount={currentYearDetail?.budget.amount ?? ZERO_UNITS}
+    exists={currentYearDetail !== null}
     {currency}
     {accountName}
     onSave={handleSaveSuccess}

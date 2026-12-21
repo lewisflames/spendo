@@ -4,6 +4,8 @@
     FilterToolbar,
     type ToolbarFilter
   } from '$lib/components/shared/filter-toolbar';
+  import { Button } from '$lib/components/ui/button';
+  import ListFilter from '@lucide/svelte/icons/list-filter';
   import type { Snippet } from 'svelte';
   import type { PayeeSummary, TagSummary } from '$lib/tauri';
   import type { PickerAccount } from '$lib/features/accounts/account-picker-utils';
@@ -14,12 +16,12 @@
     dateFrom = $bindable(''),
     dateTo = $bindable(''),
     tagGuid = $bindable(''),
-    tags = [],
+    tags = undefined,
     payeeGuid = $bindable(''),
     payees = [],
     accountGuid = $bindable(''),
     categoryGuid = $bindable(''),
-    accounts = [],
+    accounts = undefined,
     extra = undefined,
     onClear = undefined,
     idPrefix = 'txn'
@@ -49,28 +51,32 @@
     idPrefix?: string;
   } = $props();
 
-  let tagOptions = $derived(tags.map((t) => ({ value: t.guid, label: t.name })));
+  let hasFilterKinds = $derived(tags !== undefined || accounts !== undefined);
+  let tagList = $derived(tags ?? []);
+  let accountList = $derived(accounts ?? []);
+
+  let tagOptions = $derived(tagList.map((t) => ({ value: t.guid, label: t.name })));
 
   const toOption = (a: PickerAccount) => ({ value: a.guid, label: a.label, keywords: [a.display] });
-  let accountOptions = $derived(accounts.filter((a) => !isCategory(a)).map(toOption));
-  let categoryOptions = $derived(accounts.filter(isCategory).map(toOption));
+  let accountOptions = $derived(accountList.filter((a) => !isCategory(a)).map(toOption));
+  let categoryOptions = $derived(accountList.filter(isCategory).map(toOption));
 
   /** The chip's name: the leaf, or the whole path when another account shares it. */
   function accountName(guid: string, unknown: string): string {
-    const account = accounts.find((a) => a.guid === guid);
+    const account = accountList.find((a) => a.guid === guid);
     if (!account) return unknown;
     return account.parentPath ? account.label : account.display;
   }
 
   let filters = $derived.by(() => {
     const list: ToolbarFilter[] = [];
-    if (tags.length > 0 || tagGuid) {
+    if (tagList.length > 0 || tagGuid) {
       list.push({
         key: 'tag',
         label: 'Tag',
-        value: tagGuid ? (tags.find((t) => t.guid === tagGuid)?.name ?? 'Unknown tag') : null,
+        value: tagGuid ? (tagList.find((t) => t.guid === tagGuid)?.name ?? 'Unknown tag') : null,
         clear: () => (tagGuid = ''),
-        picker: tagPicker
+        picker: tagOptions.length > 0 ? tagPicker : undefined
       });
     }
     if (accountOptions.length > 0 || accountGuid) {
@@ -99,6 +105,19 @@
     });
     return list;
   });
+
+  // While the catalog is still loading on pages that offer filters, render a
+  // matching disabled Filter button so SearchInput keeps its final width.
+  let hasOfferedFilters = $derived(filters.some((f) => f.value === null && f.picker));
+  let showDisabledFilter = $derived(
+    hasFilterKinds &&
+      tagList.length === 0 &&
+      accountList.length === 0 &&
+      !hasOfferedFilters &&
+      !tagGuid &&
+      !accountGuid &&
+      !categoryGuid
+  );
 </script>
 
 {#snippet tagPicker(done: () => void)}
@@ -140,6 +159,16 @@
   />
 {/snippet}
 
+{#snippet toolbarExtra()}
+  {#if showDisabledFilter}
+    <Button variant="outline" disabled class="bg-card text-xs font-medium">
+      <ListFilter aria-hidden="true" class="size-3.5 text-muted-foreground" />
+      Filter
+    </Button>
+  {/if}
+  {@render extra?.()}
+{/snippet}
+
 <FilterToolbar
   label="Filter transactions"
   bind:search
@@ -148,7 +177,7 @@
   bind:dateFrom
   bind:dateTo
   {filters}
-  {extra}
+  extra={showDisabledFilter || extra ? toolbarExtra : undefined}
   {onClear}
   {idPrefix}
 />

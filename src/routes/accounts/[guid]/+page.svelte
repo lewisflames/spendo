@@ -39,11 +39,13 @@
   import { useResetPageOnChange } from '$lib/hooks/use-page-reset.svelte';
   import { useTableSort } from '$lib/hooks/use-table-sort.svelte';
   import PageHeaderSkeleton from '$lib/components/shared/page-header-skeleton.svelte';
+  import ChartSkeleton from '$lib/components/shared/chart-skeleton.svelte';
+  import TableSkeleton from '$lib/components/shared/table-skeleton.svelte';
+  import ToolbarSkeleton from '$lib/components/shared/toolbar-skeleton.svelte';
+  import KpiCard from '$lib/components/shared/kpi-card.svelte';
+  import { KPI_GRID_SHORT_4 } from '$lib/components/shared/kpi-grid';
   import * as Card from '$lib/components/ui/card';
   import { Skeleton } from '$lib/components/ui/skeleton';
-  import KpiCardRow from '$lib/components/shared/kpi-card-row.svelte';
-  import BalanceTrendChart from '$lib/features/accounts/balance-trend-chart.svelte';
-  import BalancePie from '$lib/features/accounts/balance-pie.svelte';
   import AccountTable from '$lib/features/accounts/account-table.svelte';
   import AccountDetailHeader from '$lib/features/accounts/account-detail-header.svelte';
   import AccountKpiCards from '$lib/features/accounts/account-kpi-cards.svelte';
@@ -192,11 +194,8 @@
       subtreeNode.children.some((c) => Math.abs(clampZero(fromUnits(c.balance))) >= 0.005)
   );
 
-  // Charts loading gate: while the detail payload hasn’t arrived we reserve
-  // both chart slots (assuming the pie exists) so the trend chart settling
-  // before/after the pie data never changes the grid shape mid-paint.
-  let chartsLoading = $derived((res.loading || dbBootstrapping.value) && !res.data);
-  let showPie = $derived(!chartsLoading && hasPieData);
+  let loadingInitial = $derived((res.loading || dbBootstrapping.value) && !res.data);
+  let showPie = $derived(!loadingInitial && hasPieData);
 
   let breadcrumbs = $derived([
     { label: PAGE_META.accounts.title, href: resolve('/accounts') },
@@ -259,6 +258,30 @@
     {#key inlineAccount.guid}
       <RegisterEntryRow account={inlineAccount} />
     {/key}
+  {:else if (dbBootstrapping.value || writable) && loadingInitial}
+    <div
+      aria-hidden="true"
+      class="flex flex-col gap-2 rounded-xl border border-border bg-card p-3 shadow-2xs"
+    >
+      <div
+        class="grid grid-cols-2 gap-2 @3xl:grid-cols-[9.5rem_minmax(0,1fr)_minmax(0,1fr)_9rem_auto]"
+      >
+        {#each [0, 1, 2, 3] as i (i)}
+          <div class="flex flex-col gap-1">
+            <Skeleton class="h-4 w-16" />
+            <Skeleton class="h-8 w-full" />
+          </div>
+        {/each}
+        <div class="col-span-2 flex items-end gap-2 @3xl:col-span-1">
+          <Skeleton class="h-8 w-14" />
+          <Skeleton class="h-8 w-16" />
+        </div>
+      </div>
+      <div class="flex items-center justify-between gap-4">
+        <Skeleton class="h-4 w-24" />
+        <Skeleton class="h-4 w-56" />
+      </div>
+    </div>
   {/if}
 {/snippet}
 
@@ -334,83 +357,103 @@
       {/if}
     {/if}
 
-    {#if (res.loading || dbBootstrapping.value) && !res.data}
-      <KpiCardRow />
-    {:else if res.data}
-      <AccountKpiCards guid={res.data.account.guid} summary={res.data.summary} {currentBalance} />
-    {/if}
+    {#if loadingInitial}
+      <div class={KPI_GRID_SHORT_4}>
+        <KpiCard loading />
+        <KpiCard loading reserveChange />
+        <KpiCard loading />
+        <KpiCard loading />
+      </div>
+      {#if guid && chartsCollapsed.value}
+        <Card.Root class="gap-0 py-3">
+          <Card.Header>
+            <Skeleton class="h-5 w-36" />
+            <div
+              data-slot="card-action"
+              class="col-start-2 row-span-2 row-start-1 self-start justify-self-end"
+            >
+              <Skeleton class="size-8 rounded-md" />
+            </div>
+          </Card.Header>
+        </Card.Root>
+      {:else if guid}
+        <ChartSkeleton withFilters />
+      {/if}
+      <ToolbarSkeleton withAction={false} />
+      {@render entryRow()}
+      <TableSkeleton cols={7} rows={5} />
+    {:else}
+      {#if res.data}
+        <AccountKpiCards guid={res.data.account.guid} summary={res.data.summary} {currentBalance} />
+      {/if}
 
-    {#if isTransit}
-      <TransitCheckCard />
-    {/if}
+      {#if isTransit}
+        <TransitCheckCard />
+      {/if}
 
-    <!-- Balance over time + composition. The grid keeps its shape across the
-      detail fetch: the pie slot is reserved with a skeleton while loading,
-      and the trend chart instance is never remounted by the loading/settle
-      transition, so independent fetch timing can’t shift layout. -->
-    {#if guid && chartsCollapsed.value}
-      <Card.Root class="gap-0 py-3">
-        <Card.Header>
-          <Card.Title>Balance over time</Card.Title>
-          <div
-            data-slot="card-action"
-            class="col-start-2 row-span-2 row-start-1 self-start justify-self-end"
-          >
-            {@render chartsToggle()}
+      <!-- Balance over time + composition (charts are dynamically imported only when expanded). -->
+      {#if guid && chartsCollapsed.value}
+        <Card.Root class="gap-0 py-3">
+          <Card.Header>
+            <Card.Title>Balance over time</Card.Title>
+            <div
+              data-slot="card-action"
+              class="col-start-2 row-span-2 row-start-1 self-start justify-self-end"
+            >
+              {@render chartsToggle()}
+            </div>
+          </Card.Header>
+        </Card.Root>
+      {:else if guid}
+        <div class="grid grid-cols-1 gap-(--page-gap) @3xl:grid-cols-3">
+          <div class={showPie ? '@3xl:col-span-2' : '@3xl:col-span-3'}>
+            {#if dbSession.value}
+              {#await import('$lib/features/accounts/balance-trend-chart.svelte')}
+                <ChartSkeleton withFilters />
+              {:then { default: BalanceTrendChart }}
+                <BalanceTrendChart
+                  {guid}
+                  accountType={res.data?.account.accountType}
+                  action={chartsToggle}
+                />
+              {/await}
+            {:else}
+              <ChartSkeleton withFilters />
+            {/if}
           </div>
-        </Card.Header>
-      </Card.Root>
-    {:else if guid}
-      <div class="grid grid-cols-1 gap-6 @3xl:grid-cols-3">
-        <div class={showPie || chartsLoading ? '@3xl:col-span-2' : '@3xl:col-span-3'}>
-          {#if dbSession.value}
-            <BalanceTrendChart
-              {guid}
-              accountType={res.data?.account.accountType}
-              action={chartsToggle}
-            />
-          {:else}
-            <Card.Root>
-              <Card.Header>
-                <Skeleton class="h-6 w-40" />
-                <Skeleton class="h-4 w-56" />
-              </Card.Header>
-              <Card.Content>
-                <Skeleton class="h-72 w-full" />
-              </Card.Content>
-            </Card.Root>
+          {#if showPie}
+            {#await import('$lib/features/accounts/balance-pie.svelte')}
+              <ChartSkeleton withLegend />
+            {:then { default: BalancePie }}
+              <BalancePie node={subtreeNode} parent={parentInfo} {currency} loading={res.loading} />
+            {/await}
           {/if}
         </div>
-        {#if showPie}
-          <BalancePie node={subtreeNode} parent={parentInfo} {currency} loading={res.loading} />
-        {:else if chartsLoading}
-          <BalancePie node={null} parent={null} {currency} loading={true} />
-        {/if}
-      </div>
-    {/if}
+      {/if}
 
-    <!-- Sub-accounts -->
-    {#if subAccounts.length > 0}
-      <AccountTable rows={subAccounts} showType nameHeader="Subaccount" />
-    {/if}
+      <!-- Sub-accounts -->
+      {#if subAccounts.length > 0}
+        <AccountTable rows={subAccounts} showType nameHeader="Subaccount" />
+      {/if}
 
-    <AccountLedger
-      data={res.data}
-      loading={res.loading}
-      error={res.error}
-      bind:searchInput
-      bind:dateFrom
-      bind:dateTo
-      searchText={search.value}
-      {sortBy}
-      {sortDir}
-      onSort={(key) => sort.toggle(key)}
-      {currency}
-      bind:page={() => pg, setPage}
-      onPageSizeChange={(size) => applyPageSize(size, setPage)}
-      onRetry={() => res.reload()}
-      onClear={clearFilters}
-      entry={inlineAccount ? entryRow : undefined}
-    />
+      <AccountLedger
+        data={res.data}
+        loading={res.loading}
+        error={res.error}
+        bind:searchInput
+        bind:dateFrom
+        bind:dateTo
+        searchText={search.value}
+        {sortBy}
+        {sortDir}
+        onSort={(key) => sort.toggle(key)}
+        {currency}
+        bind:page={() => pg, setPage}
+        onPageSizeChange={(size) => applyPageSize(size, setPage)}
+        onRetry={() => res.reload()}
+        onClear={clearFilters}
+        entry={inlineAccount ? entryRow : undefined}
+      />
+    {/if}
   </div>
 </BookGate>

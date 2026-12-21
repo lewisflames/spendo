@@ -39,15 +39,21 @@
 
   let {
     txGuid = null,
+    attachmentCount = undefined,
     pendingPaths = $bindable<string[]>([])
   }: {
     txGuid?: string | null;
+    /** Known attachment count from the parent detail; `0` skips the initial fetch until a file is added. */
+    attachmentCount?: number;
     /** Create mode: files held locally until the form saves the transaction. */
     pendingPaths?: string[];
   } = $props();
 
+  let addedForGuid = $state<string | null>(null);
+  let hasAddedForTx = $derived(addedForGuid !== null && addedForGuid === txGuid);
+
   const res = useAsyncData({
-    enabled: () => !!txGuid,
+    enabled: () => !!txGuid && (attachmentCount !== 0 || hasAddedForTx),
     fetch: () => fetchAttachments(txGuid ?? ''),
     label: 'We couldn’t load the attachments'
   });
@@ -66,7 +72,7 @@
     if (writable) handlePicked(paths);
   });
 
-  let files = $derived(res.data ?? []);
+  let files = $derived(attachmentCount === 0 && !hasAddedForTx ? [] : (res.data ?? []));
 
   function isImage(item: AttachmentInfo): boolean {
     return item.mimeType.startsWith('image/');
@@ -124,6 +130,7 @@
     adding = true;
     try {
       const added = await addAttachments({ txGuid, paths });
+      addedForGuid = txGuid;
       toast.success(
         added.length === 1 ? 'Attached' : `${added.length} files tucked into your book`
       );
@@ -243,7 +250,11 @@
         </div>
       {/if}
     {:else if res.loading && !res.data}
-      <p class="py-2 text-sm text-muted-foreground">Loading attachments…</p>
+      <div
+        class="flex min-h-[70px] items-center justify-center rounded-lg border border-dashed px-4 py-6 text-center"
+      >
+        <p class="text-sm text-muted-foreground">Loading attachments…</p>
+      </div>
     {:else if res.error}
       <ErrorCard message={res.error} onRetry={() => res.reload()} />
     {:else if files.length > 0}

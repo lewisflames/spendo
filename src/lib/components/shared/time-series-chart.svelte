@@ -17,7 +17,7 @@
   import * as Chart from '$lib/components/ui/chart';
   import ChartTooltipRow from '$lib/components/ui/chart/chart-tooltip-row.svelte';
   import { Skeleton } from '$lib/components/ui/skeleton';
-  import { Area, AreaChart, BarChart, LinearGradient } from 'layerchart';
+  import { Area, AreaChart, BarChart, LinearGradient } from 'layerchart/svg';
   import {
     formatCurrency,
     formatDate,
@@ -268,10 +268,10 @@
               <button
                 type="button"
                 class={cn(
-                  'rounded-md px-2.5 py-0.5 text-xs transition-all focus-visible:outline-2 focus-visible:outline-ring',
+                  'rounded-md px-2.5 py-0.5 text-xs font-medium transition-all focus-visible:outline-2 focus-visible:outline-ring',
                   dateRange === opt.value
-                    ? 'bg-card font-medium text-foreground shadow-2xs'
-                    : 'font-normal text-muted-foreground hover:text-foreground'
+                    ? 'bg-card text-foreground shadow-2xs'
+                    : 'text-muted-foreground hover:text-foreground'
                 )}
                 aria-pressed={dateRange === opt.value}
                 aria-label={opt.value === 'All' ? 'Show all dates' : `Show last ${opt.value}`}
@@ -291,6 +291,7 @@
       <div class="flex items-center justify-center">
         <Skeleton class="h-64 w-full" />
       </div>
+      {@render footer?.()}
     {:else if filteredData.length === 0}
       <div
         class="flex min-h-64 items-center justify-center py-6 text-center text-sm text-muted-foreground"

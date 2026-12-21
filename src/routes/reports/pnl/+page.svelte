@@ -2,7 +2,7 @@
   import { KPI_GRID } from '$lib/components/shared/kpi-grid';
   import { PAGE_META } from '$lib/features/nav/page-meta';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
-  import { bookSettings } from '$lib/stores/book-settings.svelte';
+  import { bookSettings, bookSettingsLoaded } from '$lib/stores/book-settings.svelte';
   import { fetchPnlReport, fetchPnlTrend } from '$lib/tauri';
   import { formatSessionCurrency, formatAllocPct, EMPTY_DASH } from '$lib/utils/format.svelte';
   import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
@@ -57,6 +57,9 @@
   let trendData = $derived(trend.data);
   let trendLoading = $derived(trend.loading);
   let trendError = $derived(trend.error);
+  let waitingPeriod = $derived(
+    !!dbSession.value && !bookSettingsLoaded.value && (!range.dateFrom || !range.dateTo)
+  );
 
   const fmt = formatSessionCurrency;
 
@@ -92,7 +95,7 @@
         message="Start date must not be after end date. Adjust the period to generate the report."
       />
     {/if}
-    {#if !pnlData && (res.loading || dbBootstrapping.value) && range.rangeValid && !res.error}
+    {#if !pnlData && (res.loading || dbBootstrapping.value || waitingPeriod) && range.rangeValid && !res.error}
       <PageSkeleton variant="pnl" />
     {:else}
       <!-- Net income KPI summary cards -->
@@ -160,8 +163,8 @@
         </DimWrapper>
       {:else if trendError}
         <ErrorCard message={trendError} onRetry={() => trend.reload()} />
-      {:else if trendData || trendLoading}
-        <PnlTrend data={trendData ?? []} loading={trendLoading} />
+      {:else}
+        <PnlTrend data={[]} loading />
       {/if}
 
       <PnlTreetable
@@ -173,10 +176,12 @@
         {visibleExpenseRows}
       />
 
-      {#if pnlData && !res.loading && !res.error}
-        <p class="text-xs text-muted-foreground">
-          Amounts converted to {pnlData.reportCurrency || 'report currency'} at month-end rates.
-        </p>
+      {#if pnlData && !res.error}
+        <DimWrapper active={res.loading}>
+          <p class="text-xs text-muted-foreground">
+            Amounts converted to {pnlData.reportCurrency || 'report currency'} at month-end rates.
+          </p>
+        </DimWrapper>
       {/if}
     {/if}
   </div>

@@ -49,9 +49,15 @@
     </IconCardHeader>
     <Card.Content class="flex-1 p-0 text-sm">
       {#if !res.data}
-        <div class="flex flex-col gap-3 p-4" aria-hidden="true">
+        <div class="min-h-40 divide-y divide-border-subtle" aria-hidden="true">
           {#each [0, 1, 2] as row (row)}
-            <Skeleton class="h-4 w-full" />
+            <div class="flex items-center justify-between gap-3 px-4 py-2.5">
+              <div class="flex flex-col gap-1">
+                <Skeleton class="h-4 w-28" />
+                <Skeleton class="h-3.5 w-36" />
+              </div>
+              <Skeleton class="h-3 w-28" />
+            </div>
           {/each}
         </div>
       {:else if res.data.length === 0}

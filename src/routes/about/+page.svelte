@@ -44,9 +44,9 @@
         <code>.spendo</code> books on this machine: transactions, accounts, budgets, schedules, reports
         and investment prices. Bank CSVs can be imported into the open book.
       </p>
-      {#if appVersion}
-        <p class="font-mono text-xs text-muted-foreground">Version {appVersion}</p>
-      {/if}
+      <p class="min-h-4 font-mono text-xs leading-4 text-muted-foreground">
+        {appVersion ? `Version ${appVersion}` : ''}
+      </p>
     </Card.Content>
   </Card.Root>
 

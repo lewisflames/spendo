@@ -3,6 +3,7 @@
   import { tooltip } from '$lib/attachments/tooltip';
   import * as Card from '$lib/components/ui/card';
   import { Button } from '$lib/components/ui/button';
+  import { Skeleton } from '$lib/components/ui/skeleton';
   import { Switch } from '$lib/components/ui/switch';
   import * as Dialog from '$lib/components/ui/dialog';
   import IconCardHeader from '$lib/components/shared/icon-card-header.svelte';
@@ -146,6 +147,25 @@
 
     {#if !bookOpen}
       <p class="text-xs text-muted-foreground">Open a book to see its backups.</p>
+    {:else if list.loading && !list.data}
+      <div class="flex flex-col divide-y rounded-md border" aria-hidden="true">
+        {#each [0, 1] as i (i)}
+          <div class="flex items-center justify-between gap-3 px-3 py-2">
+            <div class="flex flex-col gap-1">
+              <Skeleton class="h-4 w-36" />
+              <Skeleton class="h-3.5 w-28" />
+            </div>
+            <Skeleton class="h-7 w-20" />
+          </div>
+        {/each}
+      </div>
+      <div class="flex flex-wrap items-center justify-between gap-2" aria-hidden="true">
+        <div class="flex flex-col gap-1">
+          <Skeleton class="h-3.5 w-48" />
+          <Skeleton class="h-3.5 w-72 max-w-full" />
+        </div>
+        <Skeleton class="h-7 w-28" />
+      </div>
     {:else if list.error}
       <p class="text-xs text-destructive">{list.error}</p>
     {:else if list.data && backups.length === 0}

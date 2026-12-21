@@ -57,7 +57,7 @@
       <!-- Callers pass resolved routes with a query suffix. -->
       <!-- eslint-disable svelte/no-navigation-without-resolve -->
       <NavRow onNavigate={() => void goto(href)}>
-        <Table.Cell class="max-w-xs py-2.5">
+        <Table.Cell class="max-w-xs">
           <a
             {href}
             class="flex min-w-0 items-center gap-2 font-medium focus-visible:outline-2 focus-visible:outline-ring"
@@ -76,7 +76,7 @@
           </a>
           <!-- eslint-enable svelte/no-navigation-without-resolve -->
         </Table.Cell>
-        <Table.Cell class="py-2.5">
+        <Table.Cell>
           {#if share !== null && share > 0}
             <div class="flex items-center gap-2">
               <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
@@ -92,24 +92,22 @@
             </div>
           {/if}
         </Table.Cell>
-        <Table.Cell class="py-2.5 text-right"><Amount units={c.total} /></Table.Cell>
-        <Table.Cell class="py-2.5 text-right text-muted-foreground"
+        <Table.Cell class="text-right"><Amount units={c.total} /></Table.Cell>
+        <Table.Cell class="text-right text-muted-foreground"
           ><Amount units={c.previousTotal} /></Table.Cell
         >
-        <Table.Cell class="py-2.5 text-right">{@render change(c.changePct)}</Table.Cell>
+        <Table.Cell class="text-right">{@render change(c.changePct)}</Table.Cell>
       </NavRow>
     {/each}
   </Table.Body>
   <Table.Footer>
     <Table.Row class="border-t bg-muted/50 font-semibold">
-      <Table.Cell colspan={2} class="py-2.5 text-xs font-semibold tracking-wider uppercase"
+      <Table.Cell colspan={2} class="text-xs font-semibold tracking-wider uppercase"
         >Total</Table.Cell
       >
-      <Table.Cell class="py-2.5 text-right"><Amount units={total} weight="semibold" /></Table.Cell>
-      <Table.Cell class="py-2.5 text-right"
-        ><Amount units={totalPrev} weight="semibold" /></Table.Cell
-      >
-      <Table.Cell class="py-2.5 text-right">{@render change(changePct)}</Table.Cell>
+      <Table.Cell class="text-right"><Amount units={total} weight="semibold" /></Table.Cell>
+      <Table.Cell class="text-right"><Amount units={totalPrev} weight="semibold" /></Table.Cell>
+      <Table.Cell class="text-right">{@render change(changePct)}</Table.Cell>
     </Table.Row>
   </Table.Footer>
 </TableShell>

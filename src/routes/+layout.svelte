@@ -1,10 +1,13 @@
 <script lang="ts">
-  import { goto, afterNavigate, onNavigate } from '$app/navigation';
+  import { browser } from '$app/environment';
+  import { goto, afterNavigate } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import { setContext, untrack, type Snippet } from 'svelte';
   import { isTauri } from '@tauri-apps/api/core';
   import { MediaQuery } from 'svelte/reactivity';
+  import geistLatinUrl from '@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url';
+  import geistMonoLatinUrl from '@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2?url';
   import * as Sidebar from '$lib/components/ui/sidebar/index.js';
   import { AppSidebar } from '$lib/components/layout/app-sidebar';
   import { appSettings, applyAccent, applyDensity, toggleTheme } from '$lib/stores/settings.svelte';
@@ -35,6 +38,7 @@
   import { onBookChanged } from '$lib/tauri';
   import { TitleBar } from '$lib/components/layout/title-bar';
   import { PAGE_HEADER_HOST_KEY } from '$lib/components/layout/page-header.svelte';
+  import { today as sharedToday } from '$lib/utils/date-utils.svelte';
   import LayoutNotices, { type LayoutNotice } from '$lib/components/layout/layout-notices.svelte';
   import ReadOnlyBanner from '$lib/components/layout/read-only-banner.svelte';
   import BookHolderBanner from '$lib/components/layout/book-holder-banner.svelte';
@@ -55,14 +59,27 @@
   } from '$lib/stores/journal-ignore.svelte';
   import { cn } from '$lib/utils';
   import { Sonner, toast } from '$lib/components/ui/sonner';
-  import KeyboardShortcutsDialog from '$lib/components/layout/keyboard-shortcuts-dialog.svelte';
-  import AccountDialog from '$lib/features/accounts/account-dialog.svelte';
   import { accountDialog } from '$lib/features/accounts/account-dialog-state.svelte';
   import {
     keyboardShortcutsDialog as shortcutsDialog,
     commandPalette
   } from '$lib/stores/ui.svelte';
   import '../app.css';
+
+  const LAST_BOOK_OPEN_KEY = 'spendo-last-book-open';
+  const FOCUS_RELOAD_COOLDOWN_MS = 5_000;
+  const FOCUS_NOTICE_COOLDOWN_MS = 20_000;
+
+  function readLastBookOpenHint(): boolean {
+    if (!browser) return false;
+    try {
+      return localStorage.getItem(LAST_BOOK_OPEN_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  const initialBookHint = readLastBookOpenHint();
 
   let { children } = $props();
 
@@ -79,21 +96,6 @@
   });
 
   const prefersDark = new MediaQuery('(prefers-color-scheme: dark)');
-  const prefersReducedMotion = new MediaQuery('(prefers-reduced-motion: reduce)');
-
-  // Short cross-fade of the content column between pages (View Transitions;
-  // see app.css). Same-page URL changes (filters, pagination) and reduced
-  // motion skip it, as do webviews without the API.
-  onNavigate((navigation) => {
-    if (!document.startViewTransition || prefersReducedMotion.current) return;
-    if (navigation.from?.url.pathname === navigation.to?.url.pathname) return;
-    return new Promise((resolve) => {
-      document.startViewTransition(async () => {
-        resolve();
-        await navigation.complete;
-      });
-    });
-  });
 
   // Bootstrap DB state and active book path in parallel, then preload book
   // settings only when a book is actually open (skipping placeholder reads on
@@ -205,31 +207,59 @@
     return list;
   });
 
+  let lastFocusReloadAt = 0;
+  let lastFocusNoticeAt = 0;
+
   async function onWindowFocus() {
-    const reloaded = await reloadBookIfChanged();
-    // A reload already bumped `dbSession` and `bookRevision`, whose effects
-    // refresh the book holder, sync conflicts, and `.stignore` warning.
-    if (reloaded) return;
-    void refreshBookHolder(!!dbSession.value?.summary.readOnly);
-    void refreshSyncConflicts(conflictBookPath);
-    void refreshJournalIgnore(conflictBookPath);
+    const now = Date.now();
+    if (now - lastFocusReloadAt >= FOCUS_RELOAD_COOLDOWN_MS) {
+      lastFocusReloadAt = now;
+      const reloaded = await reloadBookIfChanged();
+      // A reload already bumped `dbSession` and `bookRevision`, whose effects
+      // refresh the book holder, sync conflicts, and `.stignore` warning.
+      if (reloaded) {
+        lastFocusNoticeAt = Date.now();
+        return;
+      }
+    }
+    if (now - lastFocusNoticeAt >= FOCUS_NOTICE_COOLDOWN_MS) {
+      lastFocusNoticeAt = now;
+      void refreshBookHolder(!!dbSession.value?.summary.readOnly);
+      void refreshSyncConflicts(conflictBookPath);
+      void refreshJournalIgnore(conflictBookPath);
+    }
   }
 
+  // Persist whether a book is open so returning launches paint the sidebar
+  // shell immediately without waiting for `fetch_home_data`.
+  $effect(() => {
+    if (dbBootstrapping.value) return;
+    try {
+      localStorage.setItem(LAST_BOOK_OPEN_KEY, dbSession.value ? '1' : '0');
+    } catch {
+      // storage unavailable
+    }
+  });
+
   // Chrome is always mounted now; only the sidebar and the title bar's search
-  // depend on having a book.
+  // depend on having a book (or expecting one from the previous session).
   // While book-less (welcome) the inset panel keeps its frame through the
   // explicit classes below, because Sidebar.Inset’s peer-driven styles
   // (rounded corners, gutter) need a rendered Sidebar.Root to match.
-  let showSidebar = $derived(!!dbSession.value);
-  let isWelcome = $derived(!showSidebar && !dbBootstrapping.value && page.url.pathname === '/');
+  let showSidebar = $derived(!!dbSession.value || (dbBootstrapping.value && initialBookHint));
+  let isWelcome = $derived(!showSidebar && page.url.pathname === '/');
+  let reserveHeaderBar = $derived(!isWelcome && !page.error && showSidebar);
+  // Boolean derived so replacing `dbSession.value` during a post-write session
+  // refresh doesn't trigger a second `refreshNav()` alongside `dataRevision`.
+  let hasSession = $derived(!!dbSession.value);
 
-  // Keep the sidebar badges current: they refresh on navigation, when a book
-  // opens, and after every swap or write.
+  // Keep the sidebar badges current: they refresh when a book opens, after
+  // every swap or write, and when the local date rolls over at midnight.
   $effect(() => {
-    if (!showSidebar) return;
+    if (!hasSession) return;
     void bookRevision.value;
     void dataRevision.value;
-    void page.url.pathname;
+    void sharedToday.value;
     untrack(() => {
       void refreshNav();
     });
@@ -381,6 +411,17 @@
   {/if}
 {/snippet}
 
+<svelte:head>
+  <link rel="preload" as="font" type="font/woff2" href={geistLatinUrl} crossorigin="anonymous" />
+  <link
+    rel="preload"
+    as="font"
+    type="font/woff2"
+    href={geistMonoLatinUrl}
+    crossorigin="anonymous"
+  />
+</svelte:head>
+
 <svelte:document onkeydown={handleKeydown} />
 
 <svelte:window onfocus={onWindowFocus} />
@@ -399,11 +440,14 @@
             'mx-2 mb-2 rounded-xl border border-border shadow-[0_1px_2px_oklch(0.18_0.02_260/0.06),0_6px_20px_oklch(0.18_0.02_260/0.04)] dark:shadow-[inset_0_1px_0_oklch(1_0_0/0.06),0_10px_28px_oklch(0_0_0/0.42)]'
         )}
       >
+        <div
+          bind:this={pageHeaderHost}
+          class={cn(
+            'z-20 shrink-0 border-b border-border bg-card/95 backdrop-blur-xs print:static print:border-b-0 print:bg-transparent print:backdrop-blur-none',
+            reserveHeaderBar ? 'min-h-[calc(3rem+1px)]' : 'empty:hidden'
+          )}
+        ></div>
         <main id="main-content" class="flex flex-1 flex-col overflow-auto">
-          <div
-            bind:this={pageHeaderHost}
-            class="sticky top-0 z-20 shrink-0 empty:hidden print:static"
-          ></div>
           <!-- `@container`: page grids respond to the content width, not the
                window, so the sidebar never leaves them cramped. -->
           <div class={cn('flex flex-1 flex-col', !isWelcome && 'p-(--page-padding)')}>
@@ -425,11 +469,19 @@
 
 <Sonner theme={resolvedTheme} />
 
-<KeyboardShortcutsDialog />
+{#if shortcutsDialog.value}
+  {#await import('$lib/components/layout/keyboard-shortcuts-dialog.svelte') then { default: KeyboardShortcutsDialog }}
+    <KeyboardShortcutsDialog />
+  {/await}
+{/if}
 
-<AccountDialog
-  bind:open={accountDialog.value}
-  mode="create"
-  onSaved={() => toast.success('Account created')}
-  onError={(msg) => toast.error(msg)}
-/>
+{#if accountDialog.value}
+  {#await import('$lib/features/accounts/account-dialog.svelte') then { default: AccountDialog }}
+    <AccountDialog
+      bind:open={accountDialog.value}
+      mode="create"
+      onSaved={() => toast.success('Account created')}
+      onError={(msg) => toast.error(msg)}
+    />
+  {/await}
+{/if}

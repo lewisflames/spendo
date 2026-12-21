@@ -119,34 +119,34 @@
       {#if current.totalAccounts === 0}
         <EmptyBookPrompt />
       {:else}
-        <DimWrapper active={res.loading}>
+        <DimWrapper active={res.loading} class="flex flex-col gap-(--page-gap)">
           <BalanceSheetStatement {sheet} asOf={data.asOf} compareTo={data.compareTo} />
-        </DimWrapper>
 
-        {#if !res.loading && !res.error}
-          {@const offDates = [
-            { date: data.asOf, check: current.balanceCheck },
-            ...(data.compare && data.compareTo
-              ? [{ date: data.compareTo, check: data.compare.balanceCheck }]
-              : [])
-          ].filter((d) => d.check !== 0)}
-          <p class="text-xs text-muted-foreground">
-            {#if offDates.length === 0}
-              Balanced. Everything adds up.
-            {:else}
-              {offDates
-                .map(
-                  (d) =>
-                    `Off by ${formatSessionCurrency(fromUnits(d.check))} on ${formatDate(d.date)}`
-                )
-                .join('; ')}. Usually a missing FX rate, an unpriced security, or currency
-              translation in a book without trading accounts.
-            {/if}
-            {#if asOf || data.compareTo}
-              Past dates use the last price and FX rate known on that day.
-            {/if}
-          </p>
-        {/if}
+          {#if !res.error}
+            {@const offDates = [
+              { date: data.asOf, check: current.balanceCheck },
+              ...(data.compare && data.compareTo
+                ? [{ date: data.compareTo, check: data.compare.balanceCheck }]
+                : [])
+            ].filter((d) => d.check !== 0)}
+            <p class="text-xs text-muted-foreground">
+              {#if offDates.length === 0}
+                Balanced. Everything adds up.
+              {:else}
+                {offDates
+                  .map(
+                    (d) =>
+                      `Off by ${formatSessionCurrency(fromUnits(d.check))} on ${formatDate(d.date)}`
+                  )
+                  .join('; ')}. Usually a missing FX rate, an unpriced security, or currency
+                translation in a book without trading accounts.
+              {/if}
+              {#if asOf || data.compareTo}
+                Past dates use the last price and FX rate known on that day.
+              {/if}
+            </p>
+          {/if}
+        </DimWrapper>
       {/if}
     {:else if res.error}
       <ErrorCard message={res.error} onRetry={() => res.reload()} />

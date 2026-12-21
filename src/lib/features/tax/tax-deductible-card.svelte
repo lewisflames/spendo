@@ -16,11 +16,14 @@
   let {
     summary,
     tags,
+    tagsLoading = false,
     onChanged
   }: {
     summary: TaxSummary;
     /** Every tag in the book, most used first. */
     tags: TagSummary[];
+    /** True while the initial tag list is still loading. */
+    tagsLoading?: boolean;
     onChanged?: () => void;
   } = $props();
 
@@ -93,7 +96,7 @@
           See them in Transactions
         </a>
       {/if}
-    {:else if tags.length === 0}
+    {:else if !tagsLoading && tags.length === 0}
       <p class="text-xs text-muted-foreground">
         Add a tag to a transaction first, then pick it here.
       </p>

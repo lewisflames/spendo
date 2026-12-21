@@ -92,7 +92,7 @@
       {#if res.error}
         <ErrorCard message={res.error} onRetry={() => res.reload()} />
       {/if}
-      <DimWrapper active={res.loading} class="flex flex-col gap-6">
+      <DimWrapper active={res.loading} class="flex flex-col gap-(--page-gap)">
         <div class={KPI_GRID[4]}>
           <KpiCard title="Net realized" tone="result" result={r.netGain}>
             {#snippet icon()}

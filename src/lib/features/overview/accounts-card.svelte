@@ -45,13 +45,21 @@
     </IconCardHeader>
     <Card.Content class="flex flex-1 flex-col justify-between p-3 text-sm">
       {#if !res.data}
-        <div class="flex flex-col gap-3 p-1" aria-hidden="true">
+        <div class="flex min-h-68 flex-1 flex-col divide-y divide-border-subtle" aria-hidden="true">
           {#each [0, 1] as section (section)}
-            <div class="flex flex-col gap-2">
-              <Skeleton class="h-4 w-24" />
-              {#each [0, 1, 2] as row (row)}
-                <Skeleton class="h-4 w-full" />
-              {/each}
+            <div class="flex flex-col gap-1 py-2.5 first:pt-0 last:pb-0">
+              <div class="flex items-baseline justify-between gap-3 px-2 py-0.5">
+                <Skeleton class="h-3.5 w-16" />
+                <Skeleton class="h-3.5 w-20" />
+              </div>
+              <div class="flex flex-col gap-0.5">
+                {#each [0, 1, 2, 3] as row (row)}
+                  <div class="flex items-baseline justify-between gap-3 px-2 py-1">
+                    <Skeleton class="h-4 w-28" />
+                    <Skeleton class="h-4 w-20" />
+                  </div>
+                {/each}
+              </div>
             </div>
           {/each}
         </div>

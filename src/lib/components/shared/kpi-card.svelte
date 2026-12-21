@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tooltip } from '$lib/attachments/tooltip';
   import { Skeleton } from '$lib/components/ui/skeleton';
   import { cn } from '$lib/utils';
   import {
@@ -35,7 +36,8 @@
     loading = false,
     href,
     linkLabel,
-    change = null
+    change = null,
+    reserveChange = false
   }: {
     icon?: Snippet;
     title?: string;
@@ -60,9 +62,17 @@
      * difference through `format`. `null` hides it.
      */
     change?: KpiChange | null;
+    /** Reserve the change subline height while loading or waiting on secondary data. */
+    reserveChange?: boolean;
   } = $props();
 
   let changeValue = $derived(change ? clampZero(change.difference) : null);
+  let changeSummaryText = $derived.by(() => {
+    if (!change || changeValue === null) return undefined;
+    if (changeValue === 0) return `No change ${change.label}`;
+    if (change.pct === null) return `${withSign(format(changeValue), changeValue)} ${change.label}`;
+    return `${fmtPct(change.pct)} · ${withSign(format(changeValue), changeValue)} ${change.label}`;
+  });
 
   let resultValue = $derived(
     tone === 'result' && result !== null && result !== undefined ? clampZero(result) : null
@@ -104,13 +114,18 @@
     <!-- eslint-enable svelte/no-navigation-without-resolve -->
   {/if}
   {#if loading}
-    <div class="flex flex-col gap-2">
+    <div class="flex h-4 items-center">
       <Skeleton class="h-3.5 w-20" />
+    </div>
+    <div class="mt-1.5 min-w-0">
       <Skeleton class="h-7 w-28" />
+      {#if reserveChange}
+        <Skeleton class="mt-1 h-4 w-32" />
+      {/if}
     </div>
   {:else}
-    <div class="flex items-center justify-between gap-2">
-      <span class="truncate text-xs font-medium text-muted-foreground">{title}</span>
+    <div class="flex h-4 items-center justify-between gap-2">
+      <span class="truncate text-xs leading-4 font-medium text-muted-foreground">{title}</span>
       {#if icon}
         <span class="shrink-0 [&_svg]:size-3.5">{@render icon()}</span>
       {/if}
@@ -119,25 +134,22 @@
       <div class="mt-1.5 min-w-0">
         {#if typeof shown === 'function'}
           <div
-            class={cn(
-              'text-[22px] leading-tight font-semibold tracking-tight tabular-nums',
-              toneClass
-            )}
+            class={cn('text-[22px] leading-7 font-semibold tracking-tight tabular-nums', toneClass)}
           >
             {@render shown()}
           </div>
         {:else}
           <p
-            class={cn(
-              'text-[22px] leading-tight font-semibold tracking-tight tabular-nums',
-              toneClass
-            )}
+            class={cn('text-[22px] leading-7 font-semibold tracking-tight tabular-nums', toneClass)}
           >
             {shown}
           </p>
         {/if}
         {#if change && changeValue !== null}
-          <p class="mt-1 text-xs text-muted-foreground tabular-nums">
+          <p
+            class="mt-1 truncate text-xs leading-4 text-muted-foreground tabular-nums"
+            {@attach tooltip(changeSummaryText, { truncated: true })}
+          >
             {#if changeValue === 0}
               No change {change.label}
             {:else if change.pct === null}
@@ -153,6 +165,8 @@
               {change.label}
             {/if}
           </p>
+        {:else if reserveChange}
+          <div class="mt-1 h-4" aria-hidden="true"></div>
         {/if}
       </div>
     {/if}

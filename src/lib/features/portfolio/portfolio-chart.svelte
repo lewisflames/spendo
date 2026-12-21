@@ -1,18 +1,33 @@
-<script lang="ts">
-  import TimeSeriesChart from '$lib/components/shared/time-series-chart.svelte';
-  import { sessionCurrency, parseLocalDate } from '$lib/utils/format.svelte';
+<script lang="ts" module>
+  import { parseLocalDate } from '$lib/utils/format.svelte';
   import type { PortfolioValuePoint } from '$lib/tauri';
 
-  let { data, loading }: { data: PortfolioValuePoint[]; loading: boolean } = $props();
-
-  let currency = $derived(sessionCurrency());
-
-  let tooltipTotals = [
+  const getX = (d: PortfolioValuePoint) => parseLocalDate(d.date);
+  const SERIES = [
+    { key: 'marketValue', label: 'Market value', color: 'var(--color-success)' },
+    {
+      key: 'costBasis',
+      label: 'Cost basis',
+      color: 'var(--color-muted-foreground)',
+      kind: 'line' as const,
+      dashed: true
+    }
+  ];
+  const TOOLTIP_TOTALS = [
     {
       label: 'Gain / loss',
       compute: (d: PortfolioValuePoint) => d.marketValue - d.costBasis
     }
   ];
+</script>
+
+<script lang="ts">
+  import TimeSeriesChart from '$lib/components/shared/time-series-chart.svelte';
+  import { sessionCurrency } from '$lib/utils/format.svelte';
+
+  let { data, loading }: { data: PortfolioValuePoint[]; loading: boolean } = $props();
+
+  let currency = $derived(sessionCurrency());
 </script>
 
 <TimeSeriesChart
@@ -21,17 +36,8 @@
   {loading}
   emptyMessage="Not enough history to chart yet."
   {data}
-  getX={(d: PortfolioValuePoint) => parseLocalDate(d.date)}
-  series={[
-    { key: 'marketValue', label: 'Market value', color: 'var(--color-success)' },
-    {
-      key: 'costBasis',
-      label: 'Cost basis',
-      color: 'var(--color-muted-foreground)',
-      kind: 'line',
-      dashed: true
-    }
-  ]}
+  {getX}
+  series={SERIES}
   {currency}
-  {tooltipTotals}
+  tooltipTotals={TOOLTIP_TOTALS}
 />

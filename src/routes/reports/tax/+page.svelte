@@ -17,9 +17,8 @@
   import EmptyState from '$lib/components/shared/empty-state.svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import KpiCard from '$lib/components/shared/kpi-card.svelte';
-  import KpiCardRow from '$lib/components/shared/kpi-card-row.svelte';
   import OverflowMenu from '$lib/components/shared/overflow-menu.svelte';
-  import TableSkeleton from '$lib/components/shared/table-skeleton.svelte';
+  import PageSkeleton from '$lib/components/shared/page-skeleton.svelte';
   import PageHeader from '$lib/components/layout/page-header.svelte';
   import BudgetYearStepper from '$lib/features/budgets/budget-year-stepper.svelte';
   import { buildYearOptions } from '$lib/features/budgets/budget-utils';
@@ -106,8 +105,7 @@
     </PageHeader>
 
     {#if (res.loading || dbBootstrapping.value) && !res.data}
-      <KpiCardRow count={4} />
-      <TableSkeleton cols={2} rows={10} />
+      <PageSkeleton variant="tax" />
     {:else if res.data}
       {@const s = res.data}
       {#if res.error}
@@ -132,32 +130,7 @@
           {/snippet}
         </EmptyState>
       {:else}
-        <DimWrapper active={res.loading} class="flex flex-col gap-6">
-          <MissingFxWarning missing={s.missingFx} reportCurrency={s.reportCurrency} />
-          {#if s.isPartial}
-            <p
-              role="note"
-              class="rounded-lg border bg-muted/25 px-3 py-2 text-sm text-muted-foreground"
-            >
-              {s.year} isn’t over yet, so these are totals so far.
-            </p>
-          {/if}
-          {#if s.untagged.length > 0}
-            <div
-              role="note"
-              class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm"
-            >
-              <p class="min-w-0 flex-1">
-                {plural(s.untagged.length, 'income account')} with activity in {s.year}
-                {s.untagged.length === 1 ? 'has' : 'have'} no tax role:
-                {s.untagged.map((l) => l.accountName).join(', ')}.
-              </p>
-              <WriteButton variant="outline" size="sm" onclick={() => (rolesOpen = true)}>
-                Assign roles
-              </WriteButton>
-            </div>
-          {/if}
-
+        <DimWrapper active={res.loading} class="flex flex-col gap-(--page-gap)">
           <div class={KPI_GRID[4]}>
             <KpiCard title="Gross income" value={fmt(fromUnits(s.grossIncome))}>
               {#snippet icon()}
@@ -191,11 +164,40 @@
             </KpiCard>
           </div>
 
-          <div class="grid grid-cols-1 items-start gap-6 @4xl:grid-cols-[2fr_1fr]">
+          <MissingFxWarning missing={s.missingFx} reportCurrency={s.reportCurrency} />
+          {#if s.isPartial}
+            <p
+              role="note"
+              class="rounded-lg border bg-muted/25 px-3 py-2 text-sm text-muted-foreground"
+            >
+              {s.year} isn’t over yet, so these are totals so far.
+            </p>
+          {/if}
+          {#if s.untagged.length > 0}
+            <div
+              role="note"
+              class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm"
+            >
+              <p class="min-w-0 flex-1">
+                {plural(s.untagged.length, 'income account')} with activity in {s.year}
+                {s.untagged.length === 1 ? 'has' : 'have'} no tax role:
+                {s.untagged.map((l) => l.accountName).join(', ')}.
+              </p>
+              <WriteButton variant="outline" size="sm" onclick={() => (rolesOpen = true)}>
+                Assign roles
+              </WriteButton>
+            </div>
+          {/if}
+
+          <div class="grid grid-cols-1 items-start gap-(--page-gap) @4xl:grid-cols-[2fr_1fr]">
             <TaxStatement summary={s} />
-            <div class="flex flex-col gap-6">
+            <div class="flex flex-col gap-(--page-gap)">
               <TaxGainsCard summary={s} />
-              <TaxDeductibleCard summary={s} tags={tagsRes.data ?? []} />
+              <TaxDeductibleCard
+                summary={s}
+                tags={tagsRes.data ?? []}
+                tagsLoading={tagsRes.loading && !tagsRes.data}
+              />
               {#if s.exempt.lines.length > 0}
                 <p class="px-1 text-xs text-muted-foreground">
                   Left out as exempt: {s.exempt.lines.map((l) => l.accountName).join(', ')}

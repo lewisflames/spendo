@@ -7,13 +7,14 @@
   import TrendingUp from '@lucide/svelte/icons/trending-up';
   import Wallet from '@lucide/svelte/icons/wallet';
   import PageHeader from '$lib/components/layout/page-header.svelte';
+  import ChartSkeleton from '$lib/components/shared/chart-skeleton.svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import KpiCard from '$lib/components/shared/kpi-card.svelte';
   import TableSkeleton from '$lib/components/shared/table-skeleton.svelte';
   import EmptyBookPrompt from '$lib/components/shared/empty-book-prompt.svelte';
+  import { Skeleton } from '$lib/components/ui/skeleton';
   import AccountsCard from '$lib/features/overview/accounts-card.svelte';
   import BudgetsAtRiskCard from '$lib/features/overview/budgets-at-risk-card.svelte';
-  import NetWorthChart from '$lib/features/overview/net-worth-chart.svelte';
   import UpcomingCard from '$lib/features/overview/upcoming-card.svelte';
   import TransactionTable from '$lib/features/transactions/transaction-table.svelte';
   import { PAGE_META } from '$lib/features/nav/page-meta';
@@ -39,6 +40,7 @@
   const meta = PAGE_META.overview;
   const modKey = modKeyLabel();
   const RECENT_COUNT = 8;
+  const netWorthChartPromise = import('$lib/features/overview/net-worth-chart.svelte');
   const PILL_CLASS =
     'flex h-7 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 text-xs font-medium shadow-2xs transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none';
 
@@ -130,6 +132,7 @@
         href={resolve('/reports/balance-sheet')}
         linkLabel="Net worth, open the balance sheet"
         change={netWorthChange}
+        reserveChange
       >
         {#snippet icon()}
           <Wallet aria-hidden="true" class="size-4 text-muted-foreground" />
@@ -142,6 +145,7 @@
         href={pnlMonthHref}
         linkLabel="Income this month, open cash flow"
         change={monthChanges?.income}
+        reserveChange
       >
         {#snippet icon()}
           <TrendingUp aria-hidden="true" class="size-4 text-muted-foreground" />
@@ -155,6 +159,7 @@
         linkLabel="Spending this month, open the spending report"
         change={monthChanges?.spending}
         positiveGood={false}
+        reserveChange
       >
         {#snippet icon()}
           <TrendingDown aria-hidden="true" class="size-4 text-muted-foreground" />
@@ -168,6 +173,7 @@
         href={pnlMonthHref}
         linkLabel="Net this month, open cash flow"
         change={monthChanges?.net}
+        reserveChange
       >
         {#snippet icon()}
           <Scale aria-hidden="true" class="size-4 text-muted-foreground" />
@@ -180,7 +186,14 @@
         {#if netWorth.error && !netWorth.data}
           <ErrorCard message={netWorth.error} onRetry={() => netWorth.reload()} />
         {:else}
-          <NetWorthChart data={netWorth.data ?? []} loading={netWorth.loading && !netWorth.data} />
+          {#await netWorthChartPromise}
+            <ChartSkeleton withFilters filterCount={3} />
+          {:then { default: NetWorthChart }}
+            <NetWorthChart
+              data={netWorth.data ?? []}
+              loading={netWorth.loading && !netWorth.data}
+            />
+          {/await}
         {/if}
       </div>
       <div class="min-w-0 @4xl:col-span-4">
@@ -207,7 +220,8 @@
         </a>
       </div>
       {#if recent.loading && !recent.data}
-        <TableSkeleton cols={3} rows={RECENT_COUNT} />
+        <TableSkeleton cols={4} rows={RECENT_COUNT} />
+        <Skeleton class="h-4 w-48" />
       {:else if recent.error && !recent.data}
         <ErrorCard message={recent.error} onRetry={() => recent.reload()} />
       {:else if recent.data && recent.data.transactions.length > 0}

@@ -3,7 +3,7 @@
   import { resolve } from '$app/paths';
   import { PAGE_META } from '$lib/features/nav/page-meta';
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
-  import { bookSettings } from '$lib/stores/book-settings.svelte';
+  import { bookSettings, bookSettingsLoaded } from '$lib/stores/book-settings.svelte';
   import { fetchSpendingReport, type SpendingCategory } from '$lib/tauri';
   import {
     EMPTY_DASH,
@@ -24,7 +24,6 @@
   import EmptyState from '$lib/components/shared/empty-state.svelte';
   import ErrorCard from '$lib/components/shared/error-card.svelte';
   import KpiCard from '$lib/components/shared/kpi-card.svelte';
-  import KpiCardRow from '$lib/components/shared/kpi-card-row.svelte';
   import TableSkeleton from '$lib/components/shared/table-skeleton.svelte';
   import { Button } from '$lib/components/ui/button';
   import { ReportPeriodPicker as DateRangePicker } from '$lib/components/shared/report-period-picker';
@@ -73,7 +72,10 @@
   let report = $derived(res.data);
   let series = $derived(report ? buildSpendingSeries(report.categories) : []);
   let colors = $derived(seriesColorByGuid(series));
-  let loadingFirst = $derived(!report && (res.loading || dbBootstrapping.value));
+  let waitingPeriod = $derived(
+    !!dbSession.value && !bookSettingsLoaded.value && (!range.dateFrom || !range.dateTo)
+  );
+  let loadingFirst = $derived(!report && (res.loading || dbBootstrapping.value || waitingPeriod));
 
   /** The current parent is the last crumb; the ones above it link back up. */
   let current = $derived(report?.path.at(-1) ?? null);
@@ -146,14 +148,19 @@
         {/snippet}
       </EmptyState>
     {:else if loadingFirst}
-      <KpiCardRow count={4} />
+      <div class={KPI_GRID[4]}>
+        <KpiCard loading />
+        <KpiCard loading />
+        <KpiCard loading />
+        <KpiCard loading reserveChange />
+      </div>
       <SpendingChart report={null} series={[]} loading />
       <TableSkeleton cols={5} rows={6} />
     {:else if report}
       {#if res.error}
         <ErrorCard message={res.error} onRetry={() => res.reload()} />
       {/if}
-      <DimWrapper active={res.loading} class="flex flex-col gap-6">
+      <DimWrapper active={res.loading} class="flex flex-col gap-(--page-gap)">
         <div class={KPI_GRID[4]}>
           <KpiCard title="Spent" value={fmt(fromUnits(report.total))}>
             {#snippet icon()}

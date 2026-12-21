@@ -28,7 +28,7 @@
     type TxSortKey
   } from '$lib/tauri';
   import { sessionCurrency, plural, formatSignedCurrency } from '$lib/utils/format.svelte';
-  import { addUnits, fromUnits, ZERO_UNITS, type Units } from '$lib/utils/units';
+  import { addUnits, fromUnits, negUnits, ZERO_UNITS, type Units } from '$lib/utils/units';
   import { modKeyLabel } from '$lib/utils/platform';
   import { useFileDrop } from '$lib/hooks/use-file-drop.svelte';
   import { useUnsavedGuard } from '$lib/hooks/use-unsaved-guard.svelte';
@@ -54,7 +54,6 @@
   import ReconcileUndoDialog from '$lib/features/reconcile/reconcile-undo-dialog.svelte';
   import ReconcileStatementMatch from '$lib/features/reconcile/reconcile-statement-match.svelte';
   import ReconcileStatementColumnsDialog from '$lib/features/reconcile/reconcile-statement-columns-dialog.svelte';
-  import ReconcileCreateDialog from '$lib/features/reconcile/reconcile-create-dialog.svelte';
   import ReconcileStatementHistory from '$lib/features/reconcile/reconcile-statement-history.svelte';
   import {
     STATEMENT_FILE_EXTENSIONS,
@@ -64,7 +63,6 @@
   import {
     carryMarks,
     filterAndSortCandidates,
-    hasPendingReconcileUpdates,
     pendingReconcileUpdates
   } from '$lib/features/reconcile/candidates';
   import { useReconcileDraft } from '$lib/features/reconcile/use-reconcile-draft.svelte';
@@ -142,6 +140,12 @@
   // Local cleared set, seeded from the backend 'c' states per statement.
   // SvelteSet (not a reassigned $state Set) so checkbox toggles stay reactive.
   let checked = new SvelteSet<string>();
+  let clearedUnits = $state<Units>(ZERO_UNITS);
+  let dirtyCount = $state(0);
+  // Stored backend 'c' states for the currently synced statement so toggling
+  // individual checkboxes maintains `clearedUnits` and `dirtyCount` in O(1).
+  let storedChecked = new Set<string>();
+  let amountByGuid = new Map<string, Units>();
   // The last data object `checked` was synced with. A refetch of the same
   // statement (after any write to the book, here or elsewhere) carries unsaved
   // ticks over; another account or statement date reseeds from the stored
@@ -151,6 +155,37 @@
   // Set when reading a statement file moves the date: that date change isn't
   // a switch to another statement, so it carries ticks over too.
   let keepMarksOnDateMove = false;
+
+  function recomputeSummary(info: ReconcileInfo) {
+    storedChecked = new Set(
+      info.candidates.filter((c) => c.reconcileState === 'c').map((c) => c.splitGuid)
+    );
+    amountByGuid = new Map(info.candidates.map((c) => [c.splitGuid, c.amount] as const));
+    let sum = ZERO_UNITS;
+    let diff = 0;
+    for (const c of info.candidates) {
+      const isChecked = checked.has(c.splitGuid);
+      if (isChecked) sum = addUnits(sum, c.amount);
+      if (isChecked !== (c.reconcileState === 'c')) diff += 1;
+    }
+    clearedUnits = sum;
+    dirtyCount = diff;
+  }
+
+  function setRowChecked(splitGuid: string, next: boolean) {
+    const had = checked.has(splitGuid);
+    if (had === next) return;
+    const stored = storedChecked.has(splitGuid);
+    const wasDirty = had !== stored;
+    const nowDirty = next !== stored;
+    if (next) checked.add(splitGuid);
+    else checked.delete(splitGuid);
+    const amount = amountByGuid.get(splitGuid);
+    if (amount !== undefined) {
+      clearedUnits = addUnits(clearedUnits, next ? amount : negUnits(amount));
+    }
+    if (wasDirty !== nowDirty) dirtyCount += nowDirty ? 1 : -1;
+  }
 
   // ── statement CSV ─────────────────────────────────────────────────────────
 
@@ -169,7 +204,17 @@
   $effect(() => {
     const info = res.data;
     const matchedGuids = statementFlow.match?.matched.map((m) => m.candidate.splitGuid) ?? [];
-    if (!info) return;
+    if (!info) {
+      untrack(() => {
+        checked.clear();
+        storedChecked = new Set();
+        amountByGuid = new Map();
+        clearedUnits = ZERO_UNITS;
+        dirtyCount = 0;
+        syncedInfo = null;
+      });
+      return;
+    }
     untrack(() => {
       if (info !== syncedInfo) {
         const sameStatement =
@@ -202,6 +247,7 @@
         statementFlow.autoTicked.add(g);
         checked.add(g);
       }
+      recomputeSummary(info);
     });
   });
 
@@ -226,17 +272,8 @@
     return pendingReconcileUpdates(candidates, checked);
   }
 
-  let dirty = $derived(hasPendingReconcileUpdates(candidates, checked));
-
-  let amountByGuid = $derived(new Map(candidates.map((c) => [c.splitGuid, c.amount] as const)));
-  let cleared = $derived.by(() => {
-    let sum = ZERO_UNITS;
-    for (const g of checked) {
-      const amount = amountByGuid.get(g);
-      if (amount !== undefined) sum = addUnits(sum, amount);
-    }
-    return sum;
-  });
+  let dirty = $derived(dirtyCount > 0);
+  let cleared = $derived(clearedUnits);
   let target = $derived(targetBalance(startingBalance, cleared));
   let endingBalance = $derived(parseStatementAmount(endingBalanceInput, appSettings.value.locale));
   let balanceIssue = $derived.by<'empty' | 'invalid' | 'none'>(() => {
@@ -333,16 +370,12 @@
   let duplicates = $derived(duplicateCandidateGuids(candidates));
 
   function toggle(splitGuid: string, next: boolean) {
-    if (next) checked.add(splitGuid);
-    else checked.delete(splitGuid);
+    setRowChecked(splitGuid, next);
     lastClicked = splitGuid;
   }
 
   function toggleAll(next: boolean) {
-    for (const row of filtered) {
-      if (next) checked.add(row.splitGuid);
-      else checked.delete(row.splitGuid);
-    }
+    for (const row of filtered) setRowChecked(row.splitGuid, next);
     lastClicked = null;
   }
 
@@ -351,10 +384,7 @@
     const guids = rangeSplitGuids(filtered, lastClicked, splitGuid);
     if (guids.length === 0) return;
     const next = !checked.has(splitGuid);
-    for (const g of guids) {
-      if (next) checked.add(g);
-      else checked.delete(g);
-    }
+    for (const g of guids) setRowChecked(g, next);
     lastClicked = splitGuid;
   }
 
@@ -499,24 +529,45 @@
         {@attach tooltip(`Save progress (${modKey}+S)`)}
         onclick={() => void save()}
       >
-        {saving ? 'Saving…' : 'Save progress'}
+        <span class="inline-grid [&>*]:col-start-1 [&>*]:row-start-1">
+          <span class={saving ? 'invisible' : undefined} aria-hidden={saving || undefined}
+            >Save progress</span
+          >
+          <span class={saving ? undefined : 'invisible'} aria-hidden={!saving || undefined}
+            >Saving…</span
+          >
+        </span>
       </Button>
       <Button disabled={!canFinish || saving || finishing} onclick={openFinish}>
-        {finishing ? 'Finishing…' : 'Finish reconciliation'}
+        <span class="inline-grid [&>*]:col-start-1 [&>*]:row-start-1">
+          <span class={finishing ? 'invisible' : undefined} aria-hidden={finishing || undefined}
+            >Finish reconciliation</span
+          >
+          <span class={finishing ? undefined : 'invisible'} aria-hidden={!finishing || undefined}
+            >Finishing…</span
+          >
+        </span>
       </Button>
-      {#if res.data && res.data.lastReconciledDate && res.data.lastReconciledCount > 0}
-        <OverflowMenu
-          actions={[
-            { label: 'Undo last statement', icon: Undo2, onSelect: () => (undoOpen = true) }
-          ]}
-        />
-      {/if}
+      <OverflowMenu
+        actions={[
+          {
+            label: 'Undo last statement',
+            icon: Undo2,
+            disabled: !(
+              res.data &&
+              res.data.lastReconciledDate &&
+              res.data.lastReconciledCount > 0
+            ),
+            onSelect: () => (undoOpen = true)
+          }
+        ]}
+      />
     </PageHeader>
 
     {#if (res.loading || dbBootstrapping.value) && !res.data && !res.error}
       <PageSkeleton variant="reconcile-detail" />
     {:else if res.data && !res.error}
-      <DimWrapper active={res.loading} class="flex flex-col gap-6">
+      <DimWrapper active={res.loading} class="flex flex-col gap-(--page-gap)">
         <ReconcileKpiCards
           {currency}
           {startingBalance}
@@ -691,13 +742,15 @@
   />
 {/if}
 
-{#if res.data && guid}
-  <ReconcileCreateDialog
-    bind:line={statementFlow.createLine}
-    accountGuid={guid}
-    accountType={res.data.accountType}
-    onCreated={statementTransactionCreated}
-  />
+{#if res.data && guid && statementFlow.createLine}
+  {#await import('$lib/features/reconcile/reconcile-create-dialog.svelte') then { default: ReconcileCreateDialog }}
+    <ReconcileCreateDialog
+      bind:line={statementFlow.createLine}
+      accountGuid={guid}
+      accountType={res.data.accountType}
+      onCreated={statementTransactionCreated}
+    />
+  {/await}
 {/if}
 
 {#if drop.dragging && !statementFlow.createLine && !confirmFinishOpen && res.data}

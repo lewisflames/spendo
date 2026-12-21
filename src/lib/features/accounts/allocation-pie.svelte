@@ -5,7 +5,7 @@
   import { Skeleton } from '$lib/components/ui/skeleton';
   import { cn } from '$lib/utils';
   import { formatAllocPct, formatCurrency } from '$lib/utils/format.svelte';
-  import { PieChart } from 'layerchart';
+  import { PieChart } from 'layerchart/svg';
   import ChartTooltipRow from '$lib/components/ui/chart/chart-tooltip-row.svelte';
 
   export interface AllocationDatum {
@@ -54,6 +54,7 @@
   const LEGEND_LIMIT = 6;
   let legendItems = $derived(data.slice(0, LEGEND_LIMIT));
   let legendExtra = $derived(Math.max(0, data.length - LEGEND_LIMIT));
+  let dataByKey = $derived(new Map(data.map((d) => [d.key, d])));
 </script>
 
 <Card.Root class="flex h-full flex-col justify-between">
@@ -65,7 +66,20 @@
   </Card.Header>
   <Card.Content class="flex flex-1 flex-col justify-between gap-3">
     {#if loading}
-      <Skeleton class="h-56 w-full" />
+      <div class="flex h-52 items-center justify-center">
+        <Skeleton class="size-44 rounded-full" />
+      </div>
+      <ul
+        aria-hidden="true"
+        class="grid grid-cols-2 gap-x-3 gap-y-1 border-t border-border-subtle pt-2.5"
+      >
+        {#each [0, 1, 2, 3, 4, 5] as i (i)}
+          <li class="flex items-center justify-between gap-1.5">
+            <Skeleton class="h-4 w-20" />
+            <Skeleton class="h-4 w-9" />
+          </li>
+        {/each}
+      </ul>
     {:else if data.length === 0}
       <div
         class="flex min-h-56 items-center justify-center py-6 text-center text-sm text-muted-foreground"
@@ -89,7 +103,7 @@
             {#snippet tooltip()}
               <Chart.Tooltip hideLabel>
                 {#snippet formatter({ item })}
-                  {@const datum = data.find((d) => d.key === item.key)}
+                  {@const datum = dataByKey.get(String(item.key))}
                   <ChartTooltipRow
                     color={item.color as string}
                     label={datum?.label ?? String(item.label ?? item.key)}

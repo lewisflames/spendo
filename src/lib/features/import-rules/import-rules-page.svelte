@@ -18,6 +18,7 @@
   import { SearchInput } from '$lib/components/shared/search-input';
   import TableShell from '$lib/components/shared/table-shell.svelte';
   import TableSkeleton from '$lib/components/shared/table-skeleton.svelte';
+  import ToolbarSkeleton from '$lib/components/shared/toolbar-skeleton.svelte';
   import { toast } from '$lib/components/ui/sonner';
   import AccountLabel from '$lib/features/accounts/account-label.svelte';
   import { flattenAccountsForPicker } from '$lib/features/accounts/account-picker-utils';
@@ -194,7 +195,8 @@
     {/if}
 
     {#if (rulesRes.loading || dbBootstrapping.value) && !rulesRes.data}
-      <TableSkeleton cols={4} />
+      <ToolbarSkeleton withAction={false} />
+      <TableSkeleton cols={dbBootstrapping.value || writable ? 5 : 4} />
     {:else if rulesRes.data}
       {#if rulesRes.error}
         <ErrorCard message={rulesRes.error} onRetry={() => rulesRes.reload()} />

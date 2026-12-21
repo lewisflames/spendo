@@ -1,11 +1,22 @@
-<script lang="ts">
-  import TimeSeriesChart from '$lib/components/shared/time-series-chart.svelte';
-  import { sessionCurrency, parseLocalDate } from '$lib/utils/format.svelte';
-  import type { PnlTrendPoint } from '$lib/tauri';
-  import { fromUnits, subUnits } from '$lib/utils/units';
+<script lang="ts" module>
+  import { parseLocalDate } from '$lib/utils/format.svelte';
 
   /** A month in decimals, the scale the chart plots. */
   type ChartPoint = { month: string; income: number; expenses: number; net: number };
+
+  const getX = (d: ChartPoint) => parseLocalDate(d.month);
+  const SERIES = [
+    { key: 'income', label: 'Income', color: 'var(--color-success)' },
+    { key: 'expenses', label: 'Expenses', color: 'var(--color-destructive)' }
+  ];
+  const TOOLTIP_TOTALS = [{ label: 'Net', compute: (d: ChartPoint) => d.net }];
+</script>
+
+<script lang="ts">
+  import TimeSeriesChart from '$lib/components/shared/time-series-chart.svelte';
+  import { sessionCurrency } from '$lib/utils/format.svelte';
+  import type { PnlTrendPoint } from '$lib/tauri';
+  import { fromUnits, subUnits } from '$lib/utils/units';
 
   let {
     data,
@@ -30,13 +41,10 @@
   {loading}
   emptyMessage="Quiet stretch. Nothing earned or spent here."
   data={points}
-  getX={(d: ChartPoint) => parseLocalDate(d.month)}
-  series={[
-    { key: 'income', label: 'Income', color: 'var(--color-success)' },
-    { key: 'expenses', label: 'Expenses', color: 'var(--color-destructive)' }
-  ]}
+  {getX}
+  series={SERIES}
   {currency}
-  tooltipTotals={[{ label: 'Net', compute: (d: ChartPoint) => d.net }]}
+  tooltipTotals={TOOLTIP_TOTALS}
   variant="bar"
   showRangeFilter={false}
 />

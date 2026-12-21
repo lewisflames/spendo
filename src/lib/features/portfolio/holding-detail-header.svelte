@@ -49,7 +49,14 @@
   {/if}
   <WriteButton variant="outline" onclick={onRefresh} disabled={refreshing}>
     <RefreshCw aria-hidden="true" class="size-4 {refreshing ? 'animate-spin' : ''}" />
-    {refreshing ? 'Refreshing…' : 'Refresh prices'}
+    <span class="inline-grid [&>*]:col-start-1 [&>*]:row-start-1">
+      <span class={refreshing ? 'invisible' : undefined} aria-hidden={refreshing || undefined}
+        >Refresh prices</span
+      >
+      <span class={refreshing ? undefined : 'invisible'} aria-hidden={!refreshing || undefined}
+        >Refreshing…</span
+      >
+    </span>
   </WriteButton>
   <!-- Each of these writes: a read-only book has no menu. -->
   <OverflowMenu

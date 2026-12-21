@@ -15,6 +15,7 @@
   import FilteredEmptyState from '$lib/components/shared/filtered-empty-state.svelte';
   import { SearchInput } from '$lib/components/shared/search-input';
   import TableSkeleton from '$lib/components/shared/table-skeleton.svelte';
+  import ToolbarSkeleton from '$lib/components/shared/toolbar-skeleton.svelte';
   import AccountTreeTable from '$lib/features/accounts/account-tree-table.svelte';
   import {
     buildAccountSections,
@@ -67,9 +68,6 @@
     },
     label: 'We couldn’t load this year’s income and expenses'
   });
-  // Wait for the period on first load, so income and expenses don't switch
-  // from all-time balances to this year's figures under the reader.
-  let periodSettled = $derived(!!period.data || !!period.error);
 
   const expandedStore = usePersistedState<string[]>('tree:accounts', [], isStringArray);
   let expanded = $derived(new Set(expandedStore.value));
@@ -121,7 +119,8 @@
       {/if}
     </PageHeader>
 
-    {#if ((res.loading || dbBootstrapping.value) && !res.data) || (res.data && !periodSettled)}
+    {#if (res.loading || dbBootstrapping.value) && !res.data}
+      <ToolbarSkeleton />
       <TableSkeleton cols={3} rows={8} />
     {:else if res.data}
       {#if res.error}

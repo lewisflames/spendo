@@ -66,15 +66,15 @@
   {@const variance = subUnits(current, previous)}
   {@const isZeroVariance = variance === 0}
   {@const isZeroPct = pct === null || pct === 0}
-  <Table.Cell class="py-2.5 text-right">
+  <Table.Cell class="text-right">
     <Amount units={current} weight={currentWeight} />
   </Table.Cell>
-  <Table.Cell class="py-2.5 text-right text-muted-foreground">
+  <Table.Cell class="text-right text-muted-foreground">
     <Amount units={previous} weight={detailWeight} />
   </Table.Cell>
   <Table.Cell
     class={cn(
-      'py-2.5 text-right whitespace-nowrap tabular-nums',
+      'text-right whitespace-nowrap tabular-nums',
       isZeroVariance && 'text-muted-foreground'
     )}
   >
@@ -86,7 +86,7 @@
   </Table.Cell>
   <Table.Cell
     class={cn(
-      'py-2.5 text-right whitespace-nowrap tabular-nums',
+      'text-right whitespace-nowrap tabular-nums',
       !isZeroPct && pct !== null
         ? resultColor(clampPctZero(pct), positiveGood)
         : 'text-muted-foreground'
@@ -140,7 +140,7 @@
       ? 'cursor-pointer border-t bg-muted/50 font-semibold hover:bg-muted/50'
       : 'border-t bg-muted/50 font-semibold'}
   >
-    <Table.Cell class="py-2.5 text-xs font-semibold tracking-wider uppercase">
+    <Table.Cell class="text-xs font-semibold tracking-wider uppercase">
       {#if guid !== null}
         <a
           href={resolve('/accounts/[guid]', { guid })}

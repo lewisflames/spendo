@@ -1,6 +1,7 @@
 <script lang="ts">
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { isTauri } from '@tauri-apps/api/core';
+  import { isMacPlatform } from '$lib/utils/platform';
   import Minus from '@lucide/svelte/icons/minus';
   import Square from '@lucide/svelte/icons/square';
   import Copy from '@lucide/svelte/icons/copy';
@@ -10,13 +11,12 @@
   // throws, so try/catch can’t tell plain-browser dev apart from Tauri —
   // without this gate every IPC below fails in the browser with console spam.
   const inTauri = isTauri();
+  const isMac = isMacPlatform();
 
   let maximized = $state(false);
-  let isMac = $state(false);
 
   $effect(() => {
-    if (!inTauri) return;
-    isMac = /Mac|iPhone|iPad/.test(navigator.userAgent);
+    if (!inTauri || isMac) return;
 
     const win = getCurrentWindow();
     let unlisten: (() => void) | undefined;

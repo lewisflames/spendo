@@ -4,7 +4,10 @@
 (function () {
   try {
     var stored = JSON.parse(localStorage.getItem('spendo-settings') || '{}');
-    var theme = stored.theme === 'dark' || stored.theme === 'system' ? stored.theme : 'light';
+    var theme =
+      stored.theme === 'light' || stored.theme === 'dark' || stored.theme === 'system'
+        ? stored.theme
+        : 'system';
     var dark =
       theme === 'dark' ||
       (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
@@ -83,6 +86,6 @@
       root.style.setProperty('--sidebar-ring', custom);
     }
   } catch {
-    /* malformed settings: fall back to light */
+    /* malformed settings: fall back to system */
   }
 })();

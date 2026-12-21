@@ -23,6 +23,16 @@ const DEFAULT_MOCKS: BackendMocks = {
   fetch_title_bar: { configurable: true, style: 'native', current: 'native' }
 };
 
+export type BackendDelays = Partial<Record<keyof CommandResults, number>> & {
+  /** Fallback delay (ms) applied to non-plugin commands not listed explicitly. */
+  defaultMs?: number;
+};
+
+export interface MockBackendOptions {
+  /** Artificial IPC delays (ms) to simulate staggered real-world backend resolution. */
+  delays?: BackendDelays;
+}
+
 /**
  * Stub the Tauri IPC bridge before the app boots. Mocked commands resolve with
  * their value; anything else rejects with a `BackendError` naming the command,
@@ -33,10 +43,19 @@ const DEFAULT_MOCKS: BackendMocks = {
 export async function mockBackend(
   page: Page,
   mocks: BackendMocks,
-  plugins: Record<string, unknown> = {}
+  plugins: Record<string, unknown> = {},
+  options: MockBackendOptions = {}
 ): Promise<void> {
   await page.addInitScript(
-    ({ mocks, plugins }: { mocks: BackendMocks; plugins: Record<string, unknown> }) => {
+    ({
+      mocks,
+      plugins,
+      delays
+    }: {
+      mocks: BackendMocks;
+      plugins: Record<string, unknown>;
+      delays?: BackendDelays;
+    }) => {
       const unmocked: string[] = [];
       const callbacks = new Map<number, (data: unknown) => void>();
       let nextId = 1;
@@ -45,6 +64,16 @@ export async function mockBackend(
         __TAURI_INTERNALS__: {
           metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
           invoke: async (cmd: string) => {
+            if (delays) {
+              const delayMs = Object.hasOwn(delays, cmd)
+                ? delays[cmd as keyof CommandResults]
+                : !cmd.startsWith('plugin:')
+                  ? delays.defaultMs
+                  : 0;
+              if (typeof delayMs === 'number' && delayMs > 0) {
+                await new Promise((resolve) => setTimeout(resolve, delayMs));
+              }
+            }
             if (Object.hasOwn(mocks, cmd)) return structuredClone(mocks[cmd as keyof BackendMocks]);
             if (Object.hasOwn(plugins, cmd)) return structuredClone(plugins[cmd]);
             if (!cmd.startsWith('plugin:')) unmocked.push(cmd);
@@ -61,7 +90,7 @@ export async function mockBackend(
         __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} }
       });
     },
-    { mocks: { ...DEFAULT_MOCKS, ...mocks }, plugins }
+    { mocks: { ...DEFAULT_MOCKS, ...mocks }, plugins, delays: options.delays }
   );
 }
 

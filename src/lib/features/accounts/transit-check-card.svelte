@@ -31,7 +31,7 @@
 
 <!-- One line until asked: the register below is what this page is for. -->
 <Card.Root class="gap-0 py-0">
-  <div class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-sm">
+  <div class="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-sm">
     <ArrowLeftRight aria-hidden="true" class="size-4 shrink-0 text-muted-foreground" />
     <h2 class="font-medium">Unmatched transfers</h2>
     {#if res.error && !res.data}

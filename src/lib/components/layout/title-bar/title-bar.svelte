@@ -6,7 +6,7 @@
   import { SidebarTrigger } from '$lib/components/ui/sidebar/index.js';
   import { goBack, goForward, navHistory } from '$lib/stores/nav-history.svelte';
   import { useWindowDrag } from '$lib/hooks/use-window-drag.svelte';
-  import { titleBar } from '$lib/stores/title-bar.svelte';
+  import { getCachedTitleBarCurrent, titleBar } from '$lib/stores/title-bar.svelte';
   import CommandPalette from './command-palette.svelte';
   import WindowControls from './window-controls.svelte';
 
@@ -40,7 +40,11 @@
           ? 'custom'
           : 'toolbar'
   );
+  const cachedCurrent = getCachedTitleBarCurrent();
   const custom = $derived(mode === 'custom');
+  const reserveControlsSpace = $derived(
+    mode === 'pending' && inTauri && !isMac && cachedCurrent === 'custom'
+  );
 
   const canGoBack = $derived(navHistory.value.index > 0);
   const canGoForward = $derived(navHistory.value.index < navHistory.value.stack.length - 1);
@@ -96,7 +100,9 @@
     {/if}
   </div>
 
-  {#if custom}
+  {#if custom && !isMac}
     <WindowControls />
+  {:else if reserveControlsSpace}
+    <div class="h-full w-27 shrink-0" aria-hidden="true"></div>
   {/if}
 </header>

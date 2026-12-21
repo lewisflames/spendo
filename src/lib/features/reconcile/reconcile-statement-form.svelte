@@ -80,23 +80,19 @@
         {/if}
       </div>
     </div>
-    {#if dirty}
-      <p class="text-sm text-muted-foreground">
+    <p class="min-h-5 text-sm leading-5 text-muted-foreground">
+      {#if dirty}
         You’ve got unsaved changes. Save now, or we’ll save them when you finish. {modKey}+S saves.
-      </p>
-    {:else if balanceIssue === 'empty'}
-      <p class="text-sm text-muted-foreground">
+      {:else if balanceIssue === 'empty'}
         Enter the ending balance from your bank statement.
-      </p>
-    {:else if balanceIssue === 'invalid'}
-      <!-- The field's own error says what to fix. -->
-    {:else if checkedCount === 0}
-      <p class="text-sm text-muted-foreground">Tick at least one transaction to finish.</p>
-    {:else if !balanced}
-      <p class="text-sm text-muted-foreground">
+      {:else if balanceIssue === 'invalid'}
+        <!-- The field's own error says what to fix. -->
+      {:else if checkedCount === 0}
+        Tick at least one transaction to finish.
+      {:else if !balanced}
         The difference isn’t zero yet. Tick off what cleared the bank.
-      </p>
-    {/if}
+      {/if}
+    </p>
     {#if statementAction}
       <div class="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border-subtle pt-4">
         {@render statementAction()}

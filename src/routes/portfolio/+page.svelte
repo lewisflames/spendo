@@ -61,12 +61,7 @@
 
   const targetsRes = useAsyncData({
     enabled: () => !!dbSession.value,
-    fetch: () => {
-      // Read the active book path so a book switch refetches targets instead
-      // of showing the previous book’s allocation.
-      void activeBookPath.value;
-      return fetchAllocationTargets();
-    },
+    fetch: fetchAllocationTargets,
     label: 'We couldn’t load your targets',
     onSuccess: (rows) => {
       savedTargets.clear();
@@ -194,7 +189,16 @@
             aria-hidden="true"
             class="size-4 {priceRefresh.refreshing ? 'animate-spin' : ''}"
           />
-          {priceRefresh.refreshing ? 'Refreshing…' : 'Refresh prices'}
+          <span class="inline-grid [&>*]:col-start-1 [&>*]:row-start-1">
+            <span
+              class={priceRefresh.refreshing ? 'invisible' : undefined}
+              aria-hidden={priceRefresh.refreshing || undefined}>Refresh prices</span
+            >
+            <span
+              class={priceRefresh.refreshing ? undefined : 'invisible'}
+              aria-hidden={!priceRefresh.refreshing || undefined}>Refreshing…</span
+            >
+          </span>
         </WriteButton>
       {/if}
     </PageHeader>
@@ -226,7 +230,7 @@
 
       <MissingFxWarning priceErrors={priceRefresh.errors} holdingGuidByMnemonic={guidByMnemonic} />
 
-      <DimWrapper active={res.loading} class="flex flex-col gap-6">
+      <DimWrapper active={res.loading} class="flex flex-col gap-(--page-gap)">
         {#if d.holdings.length > 0}
           <!-- KPI summary cards -->
           <div class={KPI_GRID[4]}>
@@ -269,7 +273,7 @@
           </div>
 
           <!-- Performance + allocation -->
-          <div class="grid grid-cols-1 gap-6 @3xl:grid-cols-3">
+          <div class="grid grid-cols-1 gap-(--page-gap) @3xl:grid-cols-3">
             <div class="@3xl:col-span-2">
               <PortfolioChart data={d.valueTrend} loading={false} />
             </div>

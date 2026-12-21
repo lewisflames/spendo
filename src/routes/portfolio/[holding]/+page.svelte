@@ -1,3 +1,29 @@
+<script lang="ts" module>
+  import { parseLocalDate } from '$lib/utils/format.svelte';
+  import type { PortfolioValuePoint, PriceHistoryEntry } from '$lib/tauri';
+
+  const getPriceX = (d: PriceHistoryEntry) => parseLocalDate(d.date);
+  const PRICE_SERIES = [
+    { key: 'price', label: 'Price', color: 'var(--color-chart-1)', kind: 'line' as const }
+  ];
+  const getValueX = (d: PortfolioValuePoint) => parseLocalDate(d.date);
+  const VALUE_SERIES = [
+    { key: 'marketValue', label: 'Market value', color: 'var(--color-success)' },
+    {
+      key: 'costBasis',
+      label: 'Cost basis',
+      color: 'var(--color-muted-foreground)',
+      kind: 'line' as const
+    }
+  ];
+  const VALUE_TOOLTIP_TOTALS = [
+    {
+      label: 'Gain / loss',
+      compute: (d: PortfolioValuePoint) => d.marketValue - d.costBasis
+    }
+  ];
+</script>
+
 <script lang="ts">
   import { untrack } from 'svelte';
   import { PAGE_META } from '$lib/features/nav/page-meta';
@@ -15,7 +41,6 @@
   import { dbBootstrapping, dbSession } from '$lib/stores/db.svelte';
   import { appSettings, applyPageSize } from '$lib/stores/settings.svelte';
   import { fetchHoldingDetail, fetchSymbolOverrides, setManualPricesOnly } from '$lib/tauri';
-  import type { PriceHistoryEntry } from '$lib/tauri';
   import { toast } from '$lib/components/ui/sonner';
   import { errMsg } from '$lib/utils/error';
   import SymbolOverrideDialog from '$lib/features/portfolio/symbol-override-dialog.svelte';
@@ -23,7 +48,7 @@
   import DividendLinksDialog from '$lib/features/portfolio/dividend-links-dialog.svelte';
   import HoldingDividendsTable from '$lib/features/portfolio/holding-dividends-table.svelte';
   import HoldingLotsTable from '$lib/features/portfolio/holding-lots-table.svelte';
-  import { sessionCurrency, parseLocalDate, formatCurrency } from '$lib/utils/format.svelte';
+  import { sessionCurrency, formatCurrency } from '$lib/utils/format.svelte';
   import TimeSeriesChart from '$lib/components/shared/time-series-chart.svelte';
   import { ColumnsMenu } from '$lib/components/shared/columns-menu';
   import { useColumnVisibility } from '$lib/hooks/use-column-visibility.svelte';
@@ -71,7 +96,10 @@
   // same flush, so the fetch sees the reset page immediately.
   useResetPageOnChange(
     () => holdingGuid,
-    () => setPage(1)
+    () => {
+      setPage(1);
+      symbolDialogPending = false;
+    }
   );
 
   const res = useAsyncData({
@@ -99,20 +127,31 @@
   let holding = $derived(res.data?.holding ?? null);
   let name = $derived(holding ? holdingLabel(holding) : 'Holding');
 
+  let symbolDialogOpen = $state(false);
+  let symbolDialogPending = $state(false);
+  let symbolOverridesRequested = $state(false);
+  let dividendsDialogOpen = $state(false);
+  let priceDialogOpen = $state(false);
+  /** The manual price being edited; null while adding one. */
+  let editingPrice = $state<PriceHistoryEntry | null>(null);
+
   const overridesRes = useAsyncData({
-    enabled: () => !!dbSession.value,
+    enabled: () => !!dbSession.value && symbolOverridesRequested,
     fetch: fetchSymbolOverrides,
     label: 'We couldn’t load your symbols'
+  });
+
+  $effect(() => {
+    if (!symbolDialogPending) return;
+    if (overridesRes.data !== null || overridesRes.error !== null) {
+      symbolDialogPending = false;
+      symbolDialogOpen = true;
+    }
   });
 
   let overrideSymbol = $derived(
     overridesRes.data?.find((o) => o.commodityGuid === holdingGuid)?.symbol ?? null
   );
-  let symbolDialogOpen = $state(false);
-  let dividendsDialogOpen = $state(false);
-  let priceDialogOpen = $state(false);
-  /** The manual price being edited; null while adding one. */
-  let editingPrice = $state<PriceHistoryEntry | null>(null);
 
   let writable = $derived(bookWritable());
 
@@ -195,7 +234,14 @@
         {name}
         refreshing={priceRefresh.refreshing}
         onRefresh={() => void priceRefresh.refresh()}
-        onEditSymbol={() => (symbolDialogOpen = true)}
+        onEditSymbol={() => {
+          symbolOverridesRequested = true;
+          if (overridesRes.data !== null || overridesRes.error !== null) {
+            symbolDialogOpen = true;
+          } else {
+            symbolDialogPending = true;
+          }
+        }}
         onEditDividends={() => (dividendsDialogOpen = true)}
         onRecordDividend={() => recordDividend(holding.commodityGuid)}
         breadcrumbs={[{ label: PAGE_META.portfolio.title, href: resolve('/portfolio') }]}
@@ -251,16 +297,16 @@
       {/key}
 
       <!-- Charts (previous data stays visible, dimmed, while refetching) -->
-      <DimWrapper active={res.loading} class="grid grid-cols-1 gap-6 @5xl:grid-cols-2">
+      <DimWrapper active={res.loading} class="grid grid-cols-1 gap-(--page-gap) @5xl:grid-cols-2">
         <TimeSeriesChart
           title="Price history"
           description={priceHistoryDescription}
           loading={false}
           emptyMessage="No prices yet. Set the Yahoo symbol and refresh, or add a price on the Prices tab."
           data={res.data.priceHistory}
-          getX={(d: PriceHistoryEntry) => parseLocalDate(d.date)}
+          getX={getPriceX}
           yField="price"
-          series={[{ key: 'price', label: 'Price', color: 'var(--color-chart-1)', kind: 'line' }]}
+          series={PRICE_SERIES}
           currency={priceCurrency}
         />
         <TimeSeriesChart
@@ -269,23 +315,10 @@
           loading={false}
           emptyMessage="No performance data available."
           data={res.data.valueTrend}
-          getX={(d: { date: string }) => parseLocalDate(d.date)}
-          series={[
-            { key: 'marketValue', label: 'Market value', color: 'var(--color-success)' },
-            {
-              key: 'costBasis',
-              label: 'Cost basis',
-              color: 'var(--color-muted-foreground)',
-              kind: 'line'
-            }
-          ]}
+          getX={getValueX}
+          series={VALUE_SERIES}
           {currency}
-          tooltipTotals={[
-            {
-              label: 'Gain / loss',
-              compute: (d) => d.marketValue - d.costBasis
-            }
-          ]}
+          tooltipTotals={VALUE_TOOLTIP_TOTALS}
         />
       </DimWrapper>
 

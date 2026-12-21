@@ -437,7 +437,15 @@
       disabled={busy}
       {@attach tooltip(`Save & add another (${modKey}+Shift+S)`)}
     >
-      {savingAndNew ? 'Saving…' : 'Save & add another'}
+      <span class="inline-grid [&>*]:col-start-1 [&>*]:row-start-1">
+        <span class={savingAndNew ? 'invisible' : undefined} aria-hidden={savingAndNew || undefined}
+          >Save &amp; add another</span
+        >
+        <span
+          class={savingAndNew ? undefined : 'invisible'}
+          aria-hidden={!savingAndNew || undefined}>Saving…</span
+        >
+      </span>
     </Button>
   {/if}
   {#if mode === 'edit' && nextGuid && onSavedAndNext}
@@ -457,7 +465,14 @@
     disabled={busy}
     {@attach tooltip(draft.canSave ? saveHint : 'Check the highlighted fields')}
   >
-    {saving ? 'Saving…' : primaryLabel}
+    <span class="inline-grid [&>*]:col-start-1 [&>*]:row-start-1">
+      <span class={saving ? 'invisible' : undefined} aria-hidden={saving || undefined}
+        >{primaryLabel}</span
+      >
+      <span class={saving ? undefined : 'invisible'} aria-hidden={!saving || undefined}
+        >Saving…</span
+      >
+    </span>
   </Button>
   <OverflowMenu actions={moreActions} />
 {/snippet}
@@ -595,7 +610,17 @@
           <p role="alert" class="text-xs text-destructive">{accountsRes.error}</p>
         {/if}
       {:else if draft.entryMode === null}
-        <Skeleton class="h-16 w-full" />
+        <div
+          aria-hidden="true"
+          class="grid grid-cols-1 gap-4 @xl:grid-cols-[10rem_minmax(0,1fr)_minmax(0,1fr)]"
+        >
+          {#each [0, 1, 2] as i (i)}
+            <div class="flex flex-col gap-1.5">
+              <Skeleton class="h-5 w-20" />
+              <Skeleton class="h-8 w-full" />
+            </div>
+          {/each}
+        </div>
       {/if}
       <div class="grid grid-cols-1 gap-4 @xl:grid-cols-[minmax(0,1fr)_11rem]">
         <div class="flex flex-col gap-1.5">
