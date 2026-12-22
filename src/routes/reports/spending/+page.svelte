@@ -99,6 +99,8 @@
     return withPeriod(resolve('/reports/spending'), parentGuid ? { category: parentGuid } : {});
   }
 
+  let taxesHref = $derived(withPeriod(resolve('/reports/pnl'), { section: 'taxes' }));
+
   function hrefFor(c: SpendingCategory): string {
     return c.hasChildren
       ? reportHref(c.accountGuid)
@@ -200,6 +202,19 @@
             {/snippet}
           </KpiCard>
         </div>
+
+        {#if report.excludedTaxes !== 0}
+          <p class="text-xs text-muted-foreground">
+            Taxes not included: {fmt(fromUnits(report.excludedTaxes))}.
+            <!-- eslint-disable svelte/no-navigation-without-resolve -- resolved in taxesHref -->
+            <a
+              href={taxesHref}
+              class="text-primary-text underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
+              >See them in Cash flow</a
+            >
+            <!-- eslint-enable svelte/no-navigation-without-resolve -->
+          </p>
+        {/if}
 
         <MissingFxWarning missing={report.missingFx} reportCurrency={report.reportCurrency} />
 

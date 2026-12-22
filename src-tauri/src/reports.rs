@@ -6,6 +6,7 @@ use tauri::State;
 
 use crate::db::{run_read_blocking, AppState};
 use crate::fx;
+use crate::tax;
 use crate::tree;
 use crate::units::{Units, VALUE_UNITS};
 use crate::utils;
@@ -39,12 +40,30 @@ pub struct ProfitLossReport {
     pub expense_root_guid: Option<String>,
     pub total_expenses: Units,
     pub total_expenses_prev: Units,
+    /// The part of `total_expenses` in accounts with a tax role.
+    pub total_taxes: Units,
+    pub total_taxes_prev: Units,
+    /// Expenses less taxes: the Spending report's total.
+    pub total_spending: Units,
+    pub total_spending_prev: Units,
+    /// `expense_rows` told apart; `None` in a book without tax accounts.
+    pub tax_split: Option<TaxSplit>,
     pub net_income: Units,
     pub net_income_prev: Units,
     pub net_income_change_pct: Option<f64>,
     pub missing_fx: Vec<String>,
 }
 
+/// The expense tree split into taxes and everything else, each rolled up on
+/// its own: a parent holding both shows only its spending in `spending_rows`.
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TaxSplit {
+    pub tax_rows: Vec<ProfitLossRow>,
+    pub spending_rows: Vec<ProfitLossRow>,
+}
+
+#[derive(Clone)]
 struct RawAccountBalance {
     guid: String,
     name: String,
@@ -537,6 +556,74 @@ fn merge_pnl_prev_amounts(
         .collect()
 }
 
+/// One section of the statement: its account tree with both windows' amounts,
+/// and the totals of its top rows.
+struct PnlSection {
+    rows: Vec<ProfitLossRow>,
+    total: Units,
+    total_prev: Units,
+}
+
+/// Build one section from both windows' rows (already expanded by
+/// [`augment_pnl_rows`]), keeping accounts of `account_type`.
+fn build_pnl_section(
+    current: &[RawAccountBalance],
+    prev: &[RawAccountBalance],
+    account_type: &str,
+) -> PnlSection {
+    let push_pnl = |r: &RawAccountBalance, indent: i32, total: Units| -> ProfitLossRow {
+        ProfitLossRow {
+            account_guid: r.guid.clone(),
+            account_name: r.name.clone(),
+            account_description: r.description.clone(),
+            account_code: r.code.clone(),
+            indent,
+            current_amount: total,
+            previous_amount: Units::ZERO,
+            change_pct: None,
+        }
+    };
+    let rows = merge_pnl_prev_amounts(
+        build_tree(current, &[account_type], push_pnl),
+        &build_tree(prev, &[account_type], push_pnl),
+    );
+    let top = || rows.iter().filter(|r| r.indent == 0);
+    let total = top().map(|r| r.current_amount).sum();
+    let total_prev = top().map(|r| r.previous_amount).sum();
+    PnlSection {
+        rows,
+        total,
+        total_prev,
+    }
+}
+
+/// Split both windows' expense rows by `tax_accounts` into a tax and a
+/// spending section. Tax rows start at the tax accounts themselves, so the
+/// expense account above them doesn't show up holding only its taxes.
+fn split_expense_sections(
+    current: &[RawAccountBalance],
+    prev: &[RawAccountBalance],
+    tax_accounts: &HashSet<String>,
+    hierarchy: &tree::AccountHierarchy,
+) -> (PnlSection, PnlSection) {
+    let pick = |rows: &[RawAccountBalance], tax: bool| -> Vec<RawAccountBalance> {
+        rows.iter()
+            .filter(|r| r.account_type == "EXPENSE" && tax_accounts.contains(&r.guid) == tax)
+            .cloned()
+            .collect()
+    };
+    let (mut tax, mut tax_prev) =
+        augment_pnl_rows(pick(current, true), pick(prev, true), hierarchy);
+    tax.retain(|r| tax_accounts.contains(&r.guid));
+    tax_prev.retain(|r| tax_accounts.contains(&r.guid));
+    let (spending, spending_prev) =
+        augment_pnl_rows(pick(current, false), pick(prev, false), hierarchy);
+    (
+        build_pnl_section(&tax, &tax_prev, "EXPENSE"),
+        build_pnl_section(&spending, &spending_prev, "EXPENSE"),
+    )
+}
+
 pub(crate) fn fetch_pnl_report_inner(
     conn: &Connection,
     date_from: &str,
@@ -575,41 +662,19 @@ pub(crate) fn fetch_pnl_report_inner(
     let fx_history = fx::FxHistory::load_for_currencies(conn, &foreign)?;
 
     let current = build_pnl_window(&current_buckets, &report_currency, &fx_history)?;
-
-    let push_pnl = |r: &RawAccountBalance, indent: i32, total: Units| -> ProfitLossRow {
-        ProfitLossRow {
-            account_guid: r.guid.clone(),
-            account_name: r.name.clone(),
-            account_description: r.description.clone(),
-            account_code: r.code.clone(),
-            indent,
-            current_amount: total,
-            previous_amount: Units::ZERO,
-            change_pct: None,
-        }
-    };
-
     let prev = build_pnl_window(&prev_buckets, &report_currency, &fx_history)?;
+
+    let hierarchy = tree::AccountHierarchy::load(conn)?;
+    let tax_accounts = tax::tax_accounts(conn, &hierarchy)?;
+    let split = (!tax_accounts.is_empty())
+        .then(|| split_expense_sections(&current.rows, &prev.rows, &tax_accounts, &hierarchy));
 
     // Re-attach inactive placeholder parents (and union prev-only accounts)
     // so the trees keep their hierarchy instead of promoting children to
     // roots. Totals are unaffected: injected rows carry zero balances.
-    let hierarchy = tree::AccountHierarchy::load(conn)?;
     let (current_rows, prev_rows) = augment_pnl_rows(current.rows, prev.rows, &hierarchy);
-
-    let income_rows = build_tree(&current_rows, &["INCOME"], push_pnl);
-    let expense_rows = build_tree(&current_rows, &["EXPENSE"], push_pnl);
-
-    let income_total: Units = income_rows
-        .iter()
-        .filter(|r| r.indent == 0)
-        .map(|r| r.current_amount)
-        .sum();
-    let expense_total: Units = expense_rows
-        .iter()
-        .filter(|r| r.indent == 0)
-        .map(|r| r.current_amount)
-        .sum();
+    let income = build_pnl_section(&current_rows, &prev_rows, "INCOME");
+    let expenses = build_pnl_section(&current_rows, &prev_rows, "EXPENSE");
 
     // Union of currencies missing in either window; either window converts at
     // 1.0 parity, so either can skew its totals. Buckets are already filtered
@@ -628,48 +693,45 @@ pub(crate) fn fetch_pnl_report_inner(
         .collect();
     missing_fx.sort();
 
-    let prev_income_rows = build_tree(&prev_rows, &["INCOME"], push_pnl);
-    let prev_expense_rows = build_tree(&prev_rows, &["EXPENSE"], push_pnl);
+    let first_root = |section: &PnlSection| {
+        section
+            .rows
+            .iter()
+            .find(|r| r.indent == 0)
+            .map(|r| r.account_guid.clone())
+    };
+    let income_root_guid = first_root(&income);
+    let expense_root_guid = first_root(&expenses);
 
-    let income_rows = merge_pnl_prev_amounts(income_rows, &prev_income_rows);
-    let expense_rows = merge_pnl_prev_amounts(expense_rows, &prev_expense_rows);
-
-    let income_prev_total: Units = income_rows
-        .iter()
-        .filter(|r| r.indent == 0)
-        .map(|r| r.previous_amount)
-        .sum();
-    let expense_prev_total: Units = expense_rows
-        .iter()
-        .filter(|r| r.indent == 0)
-        .map(|r| r.previous_amount)
-        .sum();
-
-    let income_root_guid = income_rows
-        .iter()
-        .find(|r| r.indent == 0)
-        .map(|r| r.account_guid.clone());
-    let expense_root_guid = expense_rows
-        .iter()
-        .find(|r| r.indent == 0)
-        .map(|r| r.account_guid.clone());
-
-    let net_income = income_total - expense_total;
-    let net_income_prev = income_prev_total - expense_prev_total;
+    let net_income = income.total - expenses.total;
+    let net_income_prev = income.total_prev - expenses.total_prev;
+    // Spending is what taxes leave of the expenses, so the two always add up.
+    let (total_taxes, total_taxes_prev) = split
+        .as_ref()
+        .map(|(tax, _)| (tax.total, tax.total_prev))
+        .unwrap_or_default();
     Ok(ProfitLossReport {
         date_from: date_from.to_string(),
         date_to: date_to.to_string(),
         prev_date_from: prev_date_from_owned,
         prev_date_to: prev_date_to_owned,
         report_currency,
-        income_rows,
+        income_rows: income.rows,
         income_root_guid,
-        total_income: income_total,
-        total_income_prev: income_prev_total,
-        expense_rows,
+        total_income: income.total,
+        total_income_prev: income.total_prev,
+        expense_rows: expenses.rows,
         expense_root_guid,
-        total_expenses: expense_total,
-        total_expenses_prev: expense_prev_total,
+        total_expenses: expenses.total,
+        total_expenses_prev: expenses.total_prev,
+        total_taxes,
+        total_taxes_prev,
+        total_spending: expenses.total - total_taxes,
+        total_spending_prev: expenses.total_prev - total_taxes_prev,
+        tax_split: split.map(|(tax, spending)| TaxSplit {
+            tax_rows: tax.rows,
+            spending_rows: spending.rows,
+        }),
         net_income,
         net_income_prev,
         net_income_change_pct: pnl_change_pct(net_income, net_income_prev),
@@ -683,6 +745,8 @@ pub struct PnlTrendPoint {
     pub month: String,
     pub income: Units,
     pub expenses: Units,
+    /// The part of `expenses` in accounts with a tax role.
+    pub taxes: Units,
 }
 
 /// Monthly income/expense totals over `[date_from, date_to]` for the P&L
@@ -706,12 +770,17 @@ pub(crate) fn fetch_pnl_trend_inner(
     let foreign = foreign_bucket_currencies(buckets.iter(), &report_currency);
     let fx_history = fx::FxHistory::load_for_currencies(conn, &foreign)?;
     let (converted, _) = convert_buckets_with_fx(&buckets, &report_currency, &fx_history)?;
-    let mut per_month: HashMap<String, (Units, Units)> = HashMap::new();
+    let tax_accounts = tax::tax_accounts(conn, &tree::AccountHierarchy::load(conn)?)?;
+    let mut per_month: HashMap<&str, (Units, Units, Units)> = HashMap::new();
     for b in &converted {
+        let (income, expenses, taxes) = per_month.entry(b.month.as_str()).or_default();
         if b.account_type == "INCOME" {
-            per_month.entry(b.month.clone()).or_default().0 += b.amount;
+            *income += b.amount;
         } else if b.account_type == "EXPENSE" {
-            per_month.entry(b.month.clone()).or_default().1 += b.amount;
+            *expenses += b.amount;
+            if tax_accounts.contains(&b.guid) {
+                *taxes += b.amount;
+            }
         }
     }
     let start = utils::month_number(&date_from)?;
@@ -719,11 +788,12 @@ pub(crate) fn fetch_pnl_trend_inner(
     let mut points = Vec::with_capacity((end - start + 1).max(0) as usize);
     for m in start..=end {
         let month = utils::format_month(m);
-        let (income, expenses) = per_month.get(&month).copied().unwrap_or_default();
+        let (income, expenses, taxes) = per_month.get(month.as_str()).copied().unwrap_or_default();
         points.push(PnlTrendPoint {
             month,
             income,
             expenses,
+            taxes,
         });
     }
     Ok(points)
@@ -1283,6 +1353,116 @@ mod tests {
         assert_eq!(pnl.net_income, change("checking"));
     }
 
+    /// The amounts, indented by depth, of one section's rows.
+    fn outline(rows: &[ProfitLossRow]) -> Vec<(i32, &str, Units, Units)> {
+        rows.iter()
+            .map(|r| {
+                (
+                    r.indent,
+                    r.account_guid.as_str(),
+                    r.current_amount,
+                    r.previous_amount,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn taxes_split_off_the_expenses_without_moving_the_net() {
+        let conn = setup_awkward_book();
+        // Taxes sit beside spending under one parent, and the parent's role-less
+        // sibling group holds nothing but a tax account.
+        conn.execute_batch(
+            "INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid) VALUES
+               ('payroll', 'Payroll', 'EXPENSE', 'expenses', 1, 'c-eur'),
+               ('irpf', 'Income tax', 'EXPENSE', 'payroll', 0, 'c-eur'),
+               ('canteen', 'Canteen', 'EXPENSE', 'payroll', 0, 'c-eur'),
+               ('state', 'State', 'EXPENSE', 'expenses', 1, 'c-eur'),
+               ('return', 'Annual return', 'EXPENSE', 'state', 0, 'c-eur');",
+        )
+        .unwrap();
+        for (tag, date, account, cents) in [
+            ("w1", "2024-01-25", "irpf", 20_010),
+            ("w2", "2024-02-25", "irpf", 20_020),
+            ("c1", "2024-02-08", "canteen", 3_030),
+            ("r1", "2024-02-20", "return", -5_005), // a refund
+        ] {
+            insert_tx(
+                &conn,
+                tag,
+                date,
+                &[(account, cents, 100), ("checking", -cents, 100)],
+            );
+        }
+        let report = || {
+            fetch_pnl_report_inner(
+                &conn,
+                "2024-02-01",
+                "2024-02-29",
+                Some("2024-01-01"),
+                Some("2024-01-31"),
+            )
+            .unwrap()
+        };
+
+        let before = report();
+        assert!(before.tax_split.is_none());
+        assert_eq!(before.total_taxes, Units::ZERO);
+        assert_eq!(before.total_spending, before.total_expenses);
+
+        conn.execute_batch(
+            "INSERT INTO tax_roles (account_guid, role) VALUES
+               ('irpf', 'employment_withholding'), ('return', 'tax_settlement');",
+        )
+        .unwrap();
+        let after = report();
+        assert_eq!(after.total_expenses, before.total_expenses);
+        assert_eq!(after.net_income, before.net_income);
+        assert_eq!(outline(&after.expense_rows), outline(&before.expense_rows));
+
+        assert_eq!(after.total_taxes, u("150.15"));
+        assert_eq!(after.total_taxes_prev, u("200.10"));
+        assert_eq!(after.total_spending, u("20.99") + u("30.30"));
+        assert_eq!(after.total_spending_prev, u("20.99"));
+        let split = after.tax_split.unwrap();
+        // Tax accounts lead their own list, without the accounts above them.
+        assert_eq!(
+            outline(&split.tax_rows),
+            vec![
+                (0, "return", u("-50.05"), u("0")),
+                (0, "irpf", u("200.20"), u("200.10")),
+            ]
+        );
+        // Payroll keeps only its canteen; State, all taxes, is gone.
+        assert_eq!(
+            outline(&split.spending_rows),
+            vec![
+                (0, "food", u("20.99"), u("20.99")),
+                (0, "payroll", u("30.30"), u("0")),
+                (1, "canteen", u("30.30"), u("0")),
+            ]
+        );
+
+        let trend = fetch_pnl_trend_inner(&conn, "2024-01-01", "2024-02-29").unwrap();
+        assert_eq!(trend[0].taxes, u("200.10"));
+        assert_eq!(trend[1].taxes, after.total_taxes);
+        assert_eq!(trend[1].expenses, after.total_expenses);
+    }
+
+    #[test]
+    fn a_book_with_tax_accounts_but_no_taxes_paid_still_splits() {
+        let conn = setup_awkward_book();
+        conn.execute_batch(
+            "INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('irpf', 'Income tax', 'EXPENSE', 'expenses', 0, 'c-eur');
+             INSERT INTO tax_roles (account_guid, role) VALUES ('irpf', 'employment_withholding');",
+        )
+        .unwrap();
+        let r = fetch_pnl_report_inner(&conn, "2024-02-01", "2024-02-29", None, None).unwrap();
+        assert_eq!(r.total_spending, r.total_expenses);
+        assert!(r.tax_split.is_some_and(|s| s.tax_rows.is_empty()));
+    }
+
     #[test]
     fn spending_and_tax_match_the_cash_flow_report_to_the_unit() {
         let conn = setup_awkward_book();
@@ -1305,7 +1485,9 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(spending.total, pnl.total_expenses);
+        assert_eq!(spending.total, pnl.total_spending);
+        assert_eq!(spending.excluded_taxes, pnl.total_taxes);
+        assert_eq!(spending.total + spending.excluded_taxes, pnl.total_expenses);
         for c in &spending.categories {
             assert_eq!(c.total, rows[&c.account_guid], "{}", c.account_name);
             assert_eq!(c.monthly.iter().sum::<Units>(), c.total);
@@ -1314,5 +1496,6 @@ mod tests {
         let tax = crate::tax::fetch_tax_summary_inner(&conn, 2024).unwrap();
         assert_eq!(tax.employment_income.total, rows["salary"]);
         assert_eq!(tax.social_contributions.total, rows["fees"]);
+        assert_eq!(tax.social_contributions.total, pnl.total_taxes);
     }
 }

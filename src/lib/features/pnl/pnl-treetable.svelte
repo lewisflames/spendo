@@ -14,45 +14,32 @@
   import * as Tabs from '$lib/components/ui/tabs';
   import type { ProfitLossReport } from '$lib/tauri';
   import type { PnLTreeNode } from './pnl-types';
-  import { changePct } from './pnl-utils';
+  import { parsePnlSection, pnlSections, type PnlSectionKey, type PnlTotalRow } from './pnl-utils';
 
   let {
     loading,
     error,
     onRetry,
     pnlData,
-    visibleIncomeRows,
-    visibleExpenseRows
+    picked = $bindable(null)
   }: {
     loading: boolean;
     error: string | null;
     onRetry?: () => void;
     pnlData: ProfitLossReport | null;
-    visibleIncomeRows: { node: PnLTreeNode; depth: number }[];
-    visibleExpenseRows: { node: PnLTreeNode; depth: number }[];
+    /** The section the user chose; `null` shows the first one with activity. */
+    picked?: PnlSectionKey | null;
   } = $props();
 
   // Backend convention (src-tauri/src/reports.rs): income and expense totals
   // are both positive; net = income - expenses.
-  let section = $state<'income' | 'expenses'>('income');
-
-  let isIncomeEmpty = $derived(pnlData !== null && pnlData.incomeRows.length === 0);
-  let isExpensesEmpty = $derived(pnlData !== null && pnlData.expenseRows.length === 0);
-  let isEmpty = $derived(section === 'income' ? isIncomeEmpty : isExpensesEmpty);
-
-  // Default to the first non-empty side when a new report arrives so users
-  // don’t land on an empty tab when only the other side has activity.
-  let lastPnlData: ProfitLossReport | null = null;
-  $effect(() => {
-    if (pnlData && pnlData !== lastPnlData) {
-      lastPnlData = pnlData;
-      if (pnlData.incomeRows.length === 0 && pnlData.expenseRows.length > 0) {
-        section = 'expenses';
-      } else if (pnlData.expenseRows.length === 0 && pnlData.incomeRows.length > 0) {
-        section = 'income';
-      }
-    }
-  });
+  let sections = $derived(pnlData ? pnlSections(pnlData) : []);
+  let section = $derived(
+    sections.find((s) => s.key === picked) ??
+      sections.find((s) => s.rows.length > 0) ??
+      sections.at(0) ??
+      null
+  );
 </script>
 
 {#snippet numericCells(
@@ -61,13 +48,14 @@
   pct: number | null,
   positiveGood: boolean,
   currentWeight: 'medium' | 'semibold',
-  detailWeight: 'normal' | 'semibold'
+  detailWeight: 'normal' | 'semibold',
+  result = false
 )}
   {@const variance = subUnits(current, previous)}
   {@const isZeroVariance = variance === 0}
   {@const isZeroPct = pct === null || pct === 0}
   <Table.Cell class="text-right">
-    <Amount units={current} weight={currentWeight} />
+    <Amount units={current} weight={currentWeight} tone={result} />
   </Table.Cell>
   <Table.Cell class="text-right text-muted-foreground">
     <Amount units={previous} weight={detailWeight} />
@@ -126,14 +114,15 @@
   {/each}
 {/snippet}
 
-{#snippet totalRow(
-  label: string,
-  guid: string | null,
-  current: Units,
-  previous: Units,
-  positiveGood: boolean
-)}
-  {@const pct = changePct(current, previous)}
+{#snippet totalRow({
+  label,
+  guid,
+  current,
+  previous,
+  changePct,
+  positiveGood,
+  result
+}: PnlTotalRow)}
   <NavRow
     onNavigate={guid !== null ? () => openAccount(guid) : null}
     class={guid !== null
@@ -150,7 +139,15 @@
         {label}
       {/if}
     </Table.Cell>
-    {@render numericCells(current, previous, pct, positiveGood, 'semibold', 'semibold')}
+    {@render numericCells(
+      current,
+      previous,
+      changePct,
+      positiveGood,
+      'semibold',
+      'semibold',
+      result
+    )}
   </NavRow>
 {/snippet}
 
@@ -161,11 +158,12 @@
     description="Choose dates above and your income and spending will show up here."
   />
 {:else}
-  {#if pnlData}
-    <Tabs.Root bind:value={section}>
+  {#if section}
+    <Tabs.Root bind:value={() => section?.key ?? '', (key) => (picked = parsePnlSection(key))}>
       <Tabs.List aria-label="Cash flow section">
-        <Tabs.Trigger value="income">Income</Tabs.Trigger>
-        <Tabs.Trigger value="expenses">Expenses</Tabs.Trigger>
+        {#each sections as s (s.key)}
+          <Tabs.Trigger value={s.key}>{s.label}</Tabs.Trigger>
+        {/each}
       </Tabs.List>
     </Tabs.Root>
   {/if}
@@ -174,10 +172,8 @@
     {error}
     {onRetry}
     hasData={pnlData !== null}
-    {isEmpty}
-    emptyMessage={section === 'income'
-      ? 'Nothing earned in this stretch.'
-      : 'Nothing spent in this stretch.'}
+    isEmpty={section !== null && section.rows.length === 0}
+    emptyMessage={section?.emptyMessage ?? ''}
     skeletonCols={5}
   >
     {#snippet header()}
@@ -203,25 +199,11 @@
         </Table.Row>
       </Table.Header>
     {/snippet}
-    {#if pnlData && section === 'income'}
-      {@render pnlRows(visibleIncomeRows, true)}
-      {@render totalRow(
-        'Total income',
-        pnlData.incomeRootGuid,
-        pnlData.totalIncome,
-        pnlData.totalIncomePrev,
-        true
-      )}
-    {/if}
-    {#if pnlData && section === 'expenses'}
-      {@render pnlRows(visibleExpenseRows, false)}
-      {@render totalRow(
-        'Total expenses',
-        pnlData.expenseRootGuid,
-        pnlData.totalExpenses,
-        pnlData.totalExpensesPrev,
-        false
-      )}
+    {#if section}
+      {@render pnlRows(section.rows, section.positiveGood)}
+      {#each section.totals as row (row.label)}
+        {@render totalRow(row)}
+      {/each}
     {/if}
   </ReportTable>
 {/if}

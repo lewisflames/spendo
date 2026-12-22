@@ -826,6 +826,7 @@ function spendingReport() {
     total: toUnits(total),
     totalPrev: toUnits(totalPrev),
     changePct: round2(((total - totalPrev) / totalPrev) * 100),
+    excludedTaxes: toUnits(0),
     missingFx: []
   };
 }
@@ -863,6 +864,12 @@ function pnlThisMonth() {
     expenseRootGuid: 'acct-expenses',
     totalExpenses: toUnits(expensesNow),
     totalExpensesPrev: toUnits(expensesPrev),
+    // The household books its salary net, so it has no tax accounts.
+    totalTaxes: toUnits(0),
+    totalTaxesPrev: toUnits(0),
+    totalSpending: toUnits(expensesNow),
+    totalSpendingPrev: toUnits(expensesPrev),
+    taxSplit: null,
     netIncome: toUnits(incomeNow - expensesNow),
     netIncomePrev: toUnits(incomePrev - expensesPrev),
     netIncomeChangePct: null,
@@ -874,7 +881,8 @@ function pnlTrend() {
   return monthsBetween('2025-11', CURRENT_MONTH).map((month) => ({
     month,
     income: toUnits(income(month)),
-    expenses: toUnits(totalSpend(month))
+    expenses: toUnits(totalSpend(month)),
+    taxes: toUnits(0)
   }));
 }
 

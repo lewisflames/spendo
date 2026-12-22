@@ -1,7 +1,9 @@
 //! Spending report: expense activity grouped into the categories one level
 //! below a chosen expense account, month by month, against a previous window.
 //! Shares the P&L monthly-bucket engine (and month-end FX), so its totals
-//! always match the P&L statement for the same period.
+//! always match the P&L statement for the same period. Accounts with a tax
+//! role (`tax::tax_accounts`) are taxes, not spending: they are left out and
+//! reported as one figure beside the total.
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,7 @@ use tauri::State;
 use crate::db::{run_read_blocking, AppError, AppState};
 use crate::fx;
 use crate::reports::{self, ConvertedBucket};
+use crate::tax;
 use crate::tree;
 use crate::units::Units;
 use crate::utils;
@@ -71,6 +74,10 @@ pub struct SpendingReport {
     pub total: Units,
     pub total_prev: Units,
     pub change_pct: Option<f64>,
+    /// Taxes paid from the accounts shown, left out of every figure above:
+    /// with them, `total` is the P&L's total expenses. Zero when the parent is
+    /// a tax account itself, since the report then lists its taxes.
+    pub excluded_taxes: Units,
     pub missing_fx: Vec<String>,
 }
 
@@ -87,14 +94,47 @@ fn is_expense(guid: &str, hierarchy: &tree::AccountHierarchy) -> bool {
         .is_some_and(|m| m.account_type == "EXPENSE")
 }
 
-fn expense_index(hierarchy: &tree::AccountHierarchy) -> tree::TreeIndex {
+/// Expense accounts passing `keep`, as a tree.
+fn expense_index(
+    hierarchy: &tree::AccountHierarchy,
+    keep: impl Fn(&str) -> bool,
+) -> tree::TreeIndex {
     tree::build_index(
         hierarchy
             .as_map()
             .iter()
-            .filter(|(_, m)| m.account_type == "EXPENSE")
+            .filter(|(guid, m)| m.account_type == "EXPENSE" && keep(guid))
             .map(|(guid, m)| (guid.clone(), m.parent_guid.clone(), m.name.clone())),
     )
+}
+
+/// Expense accounts spending can sit in: all but the tax accounts and the
+/// groups (placeholders, never posted to) with nothing but taxes below them,
+/// which would otherwise count as a second top-level category.
+fn spending_accounts<'a>(
+    hierarchy: &'a tree::AccountHierarchy,
+    tax_accounts: &HashSet<String>,
+) -> HashSet<&'a str> {
+    let mut above_taxes: HashSet<&str> = HashSet::new();
+    let mut above_spending: HashSet<&str> = HashSet::new();
+    for (guid, m) in hierarchy.as_map() {
+        if tax_accounts.contains(guid) {
+            above_taxes.extend(hierarchy.ancestors(guid));
+        } else if m.account_type == "EXPENSE" && !m.placeholder {
+            above_spending.extend(hierarchy.ancestors(guid));
+        }
+    }
+    hierarchy
+        .as_map()
+        .iter()
+        .filter(|(guid, m)| {
+            let only_taxes = m.placeholder
+                && above_taxes.contains(guid.as_str())
+                && !above_spending.contains(guid.as_str());
+            m.account_type == "EXPENSE" && !tax_accounts.contains(*guid) && !only_taxes
+        })
+        .map(|(guid, _)| guid.as_str())
+        .collect()
 }
 
 fn has_expense_children(guid: &str, index: &tree::TreeIndex) -> bool {
@@ -211,8 +251,20 @@ pub(crate) fn fetch_spending_report_inner(
     )?;
 
     let hierarchy = tree::AccountHierarchy::load(conn)?;
-    let index = expense_index(&hierarchy);
-    let top = top_level(&index);
+    let tax_accounts = tax::tax_accounts(conn, &hierarchy)?;
+    // A link straight to a tax account still answers, with its taxes.
+    let in_taxes = input
+        .parent_guid
+        .as_ref()
+        .is_some_and(|guid| tax_accounts.contains(guid));
+    let spending_accounts = spending_accounts(&hierarchy, &tax_accounts);
+    let spending_index = expense_index(&hierarchy, |guid| spending_accounts.contains(guid));
+    let top = top_level(&spending_index);
+    let index = if in_taxes {
+        expense_index(&hierarchy, |guid| tax_accounts.contains(guid))
+    } else {
+        spending_index
+    };
     let top_parent = top.parent.clone();
     let level = match input.parent_guid.as_deref() {
         None => top,
@@ -247,10 +299,11 @@ pub(crate) fn fetch_spending_report_inner(
             .collect();
     }
 
+    // Taxes below the parent are read too, for `excluded_taxes`.
     let scoped_accounts = input
         .parent_guid
         .as_deref()
-        .map(|guid| subtree_expense_guids(guid, &index));
+        .map(|guid| subtree_expense_guids(guid, &expense_index(&hierarchy, |_| true)));
     let report_currency = fx::report_currency_or_empty(conn)?;
     let current_raw = reports::fetch_monthly_buckets_for_accounts(
         conn,
@@ -275,6 +328,11 @@ pub(crate) fn fetch_spending_report_inner(
         reports::convert_buckets_with_fx(&current_raw, &report_currency, &fx_history)?;
     let (prev, missing_prev) =
         reports::convert_buckets_with_fx(&prev_raw, &report_currency, &fx_history)?;
+
+    let shown = |b: &ConvertedBucket| tax_accounts.contains(&b.guid) == in_taxes;
+    let (current, excluded): (Vec<_>, Vec<_>) = current.into_iter().partition(shown);
+    let prev: Vec<_> = prev.into_iter().filter(shown).collect();
+    let excluded_taxes: Units = excluded.iter().map(|b| b.amount).sum();
 
     let months = window_months(&date_from, &date_to)?;
     let current = group_buckets(&current, &level, &hierarchy);
@@ -343,6 +401,7 @@ pub(crate) fn fetch_spending_report_inner(
         total,
         total_prev,
         change_pct: reports::pnl_change_pct(total, total_prev),
+        excluded_taxes,
         missing_fx,
     })
 }
@@ -550,5 +609,136 @@ mod tests {
             .collect();
         assert_eq!(guids, vec!["expenses"]);
         assert!(find(&r, "expenses").has_children);
+    }
+
+    /// [`setup`] plus Expenses → Payroll → Income tax (200 in January, 210 in
+    /// February, 190 the December before) and Payroll → Canteen (30 in
+    /// January), with the withholding role on `role_on`.
+    fn setup_with_taxes(role_on: &str) -> Connection {
+        let conn = setup();
+        conn.execute_batch(
+            "INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('payroll', 'Payroll', 'EXPENSE', 'expenses', 1, 'c-eur'),
+                    ('irpf', 'Income tax', 'EXPENSE', 'payroll', 0, 'c-eur'),
+                    ('canteen', 'Canteen', 'EXPENSE', 'payroll', 0, 'c-eur');
+             INSERT INTO transactions (guid, post_date) VALUES
+               ('x1', '2024-01-31'), ('x2', '2024-02-29'), ('x3', '2023-12-31'), ('x4', '2024-01-20');
+             INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units) VALUES
+               ('x1-d', 'x1', 'irpf', 2000000, 20000000000), ('x1-c', 'x1', 'checking', -2000000, -20000000000),
+               ('x2-d', 'x2', 'irpf', 2100000, 21000000000), ('x2-c', 'x2', 'checking', -2100000, -21000000000),
+               ('x3-d', 'x3', 'irpf', 1900000, 19000000000), ('x3-c', 'x3', 'checking', -1900000, -19000000000),
+               ('x4-d', 'x4', 'canteen', 300000, 3000000000), ('x4-c', 'x4', 'checking', -300000, -3000000000);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tax_roles (account_guid, role) VALUES (?1, 'employment_withholding')",
+            [role_on],
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn taxes_are_left_out_and_reported_beside_the_total() {
+        let conn = setup_with_taxes("irpf");
+        let r =
+            fetch_spending_report_inner(&conn, &input("2024-01-01", "2024-02-29", None)).unwrap();
+        // The 950 of `setup` plus the canteen, in both the total and the rows.
+        assert_eq!(r.total, u("980"));
+        assert_eq!(r.excluded_taxes, u("410"));
+        assert_eq!(r.total_prev, u("90"), "last year's tax is left out too");
+        let payroll = find(&r, "payroll");
+        assert_eq!(payroll.monthly, vec![u("30"), u("0")]);
+        assert!(payroll.has_children);
+
+        // Drilling in keeps the split: the level above's figure, and the
+        // taxes under this parent only.
+        let r =
+            fetch_spending_report_inner(&conn, &input("2024-01-01", "2024-02-29", Some("payroll")))
+                .unwrap();
+        assert_eq!(r.categories.len(), 1);
+        assert_eq!(find(&r, "canteen").total, u("30"));
+        assert_eq!((r.total, r.excluded_taxes), (u("30"), u("410")));
+        let r =
+            fetch_spending_report_inner(&conn, &input("2024-01-01", "2024-02-29", Some("food")))
+                .unwrap();
+        assert_eq!((r.total, r.excluded_taxes), (u("150"), u("0")));
+    }
+
+    #[test]
+    fn a_tax_role_covers_sub_accounts() {
+        let conn = setup_with_taxes("payroll");
+        let r =
+            fetch_spending_report_inner(&conn, &input("2024-01-01", "2024-02-29", None)).unwrap();
+        assert!(r.categories.iter().all(|c| c.account_guid != "payroll"));
+        assert_eq!((r.total, r.excluded_taxes), (u("950"), u("440")));
+    }
+
+    #[test]
+    fn a_tax_account_still_opens_with_its_own_taxes() {
+        let conn = setup_with_taxes("payroll");
+        let r =
+            fetch_spending_report_inner(&conn, &input("2024-01-01", "2024-02-29", Some("payroll")))
+                .unwrap();
+        assert_eq!(r.path.len(), 1);
+        assert_eq!(r.path[0].account_name, "Payroll");
+        assert_eq!(find(&r, "irpf").total, u("410"));
+        assert_eq!((r.total, r.excluded_taxes), (u("440"), u("0")));
+    }
+
+    #[test]
+    fn a_separate_tax_root_leaves_the_other_root_as_the_top() {
+        let conn = setup_with_taxes("irpf");
+        conn.execute(
+            "UPDATE accounts SET parent_guid = 'root' WHERE guid = 'irpf'",
+            [],
+        )
+        .unwrap();
+        let r =
+            fetch_spending_report_inner(&conn, &input("2024-01-01", "2024-02-29", None)).unwrap();
+        // One spending root left, so its children are the categories again.
+        assert_eq!(find(&r, "rent").total, u("800"));
+        assert_eq!((r.total, r.excluded_taxes), (u("980"), u("410")));
+    }
+
+    #[test]
+    fn a_group_with_nothing_but_taxes_is_no_category() {
+        let conn = setup_with_taxes("irpf");
+        // Taxes → Income tax beside Expenses, with the role on the child only.
+        conn.execute_batch(
+            "INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('taxes', 'Taxes', 'EXPENSE', 'root', 1, 'c-eur');
+             UPDATE accounts SET parent_guid = 'taxes' WHERE guid = 'irpf';",
+        )
+        .unwrap();
+        let top = |conn: &Connection| {
+            fetch_spending_report_inner(conn, &input("2024-01-01", "2024-02-29", None)).unwrap()
+        };
+        let r = top(&conn);
+        assert_eq!(find(&r, "rent").total, u("800"));
+        assert_eq!((r.total, r.excluded_taxes), (u("980"), u("410")));
+
+        // Some spending in the group makes it a top-level category again.
+        conn.execute(
+            "UPDATE accounts SET parent_guid = 'taxes' WHERE guid = 'canteen'",
+            [],
+        )
+        .unwrap();
+        let r = top(&conn);
+        assert_eq!(find(&r, "taxes").total, u("30"));
+        assert_eq!(find(&r, "expenses").total, u("950"));
+        assert_eq!((r.total, r.excluded_taxes), (u("980"), u("410")));
+    }
+
+    #[test]
+    fn income_roles_change_nothing() {
+        let conn = setup();
+        conn.execute_batch(
+            "INSERT INTO tax_roles (account_guid, role) VALUES ('salary', 'employment_income');",
+        )
+        .unwrap();
+        let r =
+            fetch_spending_report_inner(&conn, &input("2024-01-01", "2024-02-29", None)).unwrap();
+        assert_eq!((r.total, r.excluded_taxes), (u("950"), u("0")));
     }
 }

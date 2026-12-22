@@ -199,7 +199,8 @@
       <Dialog.Title>Tax roles</Dialog.Title>
       <Dialog.Description>
         Tell Spendo which accounts hold taxable income and the tax taken from it. Sub-accounts
-        follow their parent unless they have a role of their own.
+        follow their parent unless they have a role of their own. Expense accounts with a role count
+        as taxes instead of spending in Cash flow, Spending and the Overview.
       </Dialog.Description>
     </Dialog.Header>
 

@@ -1341,6 +1341,8 @@ export type PnlTrendPoint = {
 	month: string,
 	income: number & { readonly __brand: "Units" },
 	expenses: number & { readonly __brand: "Units" },
+	/**  The part of `expenses` in accounts with a tax role. */
+	taxes: number & { readonly __brand: "Units" },
 };
 
 export type PortfolioData = {
@@ -1462,6 +1464,14 @@ export type ProfitLossReport = {
 	expenseRootGuid: string | null,
 	totalExpenses: number & { readonly __brand: "Units" },
 	totalExpensesPrev: number & { readonly __brand: "Units" },
+	/**  The part of `total_expenses` in accounts with a tax role. */
+	totalTaxes: number & { readonly __brand: "Units" },
+	totalTaxesPrev: number & { readonly __brand: "Units" },
+	/**  Expenses less taxes: the Spending report's total. */
+	totalSpending: number & { readonly __brand: "Units" },
+	totalSpendingPrev: number & { readonly __brand: "Units" },
+	/**  `expense_rows` told apart; `None` in a book without tax accounts. */
+	taxSplit: TaxSplit | null,
 	netIncome: number & { readonly __brand: "Units" },
 	netIncomePrev: number & { readonly __brand: "Units" },
 	netIncomeChangePct: number | null,
@@ -1774,6 +1784,12 @@ export type SpendingReport = {
 	total: number & { readonly __brand: "Units" },
 	totalPrev: number & { readonly __brand: "Units" },
 	changePct: number | null,
+	/**
+	 *  Taxes paid from the accounts shown, left out of every figure above:
+	 *  with them, `total` is the P&L's total expenses. Zero when the parent is
+	 *  a tax account itself, since the report then lists its taxes.
+	 */
+	excludedTaxes: number & { readonly __brand: "Units" },
 	missingFx: string[],
 };
 
@@ -1944,6 +1960,15 @@ export type TaxSection = {
 	/**  Ordered by account code, then name. */
 	lines: TaxLine[],
 	total: number & { readonly __brand: "Units" },
+};
+
+/**
+ *  The expense tree split into taxes and everything else, each rolled up on
+ *  its own: a parent holding both shows only its spending in `spending_rows`.
+ */
+export type TaxSplit = {
+	taxRows: ProfitLossRow[],
+	spendingRows: ProfitLossRow[],
 };
 
 export type TaxSummary = {

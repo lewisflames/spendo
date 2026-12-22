@@ -280,7 +280,9 @@ fn book(year: i32) -> Connection {
          INSERT INTO tags (guid, name, created_at) VALUES
            ('tag-trip', 'trip', '2024-01-01T00:00:00Z'),
            ('dedcab1e', 'deductible', '2024-01-01T00:00:00Z');
-         INSERT INTO tax_roles (account_guid, role) VALUES ('salary', 'employment_income');
+         INSERT INTO tax_roles (account_guid, role) VALUES
+           ('salary', 'employment_income'),
+           ('withholding', 'savings_withholding');
          INSERT INTO dividend_links (account_guid, commodity_guid) VALUES ('divlink', 'aapl');
          INSERT INTO app_settings (key, value) VALUES
            ('transit_account', 'transit'),

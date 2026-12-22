@@ -178,9 +178,13 @@ test('shows each month card against the previous period', async ({ page }) => {
     fetch_pnl_report: pnlReport({
       totalIncome: toUnits(1200),
       totalIncomePrev: toUnits(1000),
-      totalExpenses: toUnits(600),
+      totalExpenses: toUnits(700),
       totalExpensesPrev: toUnits(500),
-      netIncome: toUnits(600),
+      totalTaxes: toUnits(100),
+      totalTaxesPrev: toUnits(0),
+      totalSpending: toUnits(600),
+      totalSpendingPrev: toUnits(500),
+      netIncome: toUnits(500),
       netIncomePrev: toUnits(500)
     })
   });
@@ -191,7 +195,7 @@ test('shows each month card against the previous period', async ({ page }) => {
     .locator('..');
   await expect(income.getByText('+20.0%')).toHaveClass(/text-success/);
   await expect(income).toContainText('+20.0% · +€200.00 vs last month');
-  // More spending is the bad direction.
+  // More spending is the bad direction, and taxes aren't spending.
   const spending = page
     .getByRole('link', { name: 'Spending this month, open the spending report' })
     .locator('..');
