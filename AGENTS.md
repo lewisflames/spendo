@@ -86,7 +86,7 @@ Details in [docs/domain.md](docs/domain.md).
 - **Reconciliation**: nothing is written until Finish. Editing a transaction keeps each split's state by `SplitInput.guid`; removing a cleared or reconciled split, or changing its account or amounts, needs `unreconcile`.
 - **Backups**: bulk changes call `backups::before_change` and abort if it fails. A snapshot's book comes from `Connection::path()` under the lock, never `db_path`. Retention never prunes manual backups.
 - **Bulk edits** are refused when the matching count changed, and actions that rewrite splits skip cleared and reconciled ones.
-- **Reports** share their cores so totals match to the unit: reuse `portfolio::realized_gains_inner`, the cash flow monthly buckets and `fetch_tax_summary_inner` (CSV exports too) instead of recomputing. Lots are replayed on every request, never stored.
+- **Reports** share their cores so totals match to the unit: reuse `portfolio::realized_gains_inner`, the cash flow monthly buckets and `fetch_tax_summary_inner` (CSV exports too) instead of recomputing. Expense accounts with a tax role are taxes, not spending (`tax::tax_accounts`): spending figures read `total_spending`, while `total_expenses` and net income keep including taxes. Lots are replayed on every request, never stored.
 - **Optional inputs**: `None` in `TxInput.tags`, `TxInput.payee` or `TxInput.notes` leaves the stored value alone. Keep the payee out of `notes` and split memos.
 - **Account deletion** is guarded by import rules, dividend links and tax roles.
 - **Attachments**: `attachments.rs` owns the extension and count rules; `attachment-utils.ts` mirrors them.
@@ -193,4 +193,4 @@ Details in [docs/testing.md](docs/testing.md); read it before adding or fixing a
 - `commodity` = DB row (security/currency), `holding` = aggregated position for one commodity, `symbol` = Yahoo ticker override, `mnemonic` = display code. Route `portfolio/[holding]` holds a `commodityGuid`.
 - IPC args are single `camelCase` keys in TS mapping to `snake_case` in Rust via `#[tauri::command]`; prefer one `Input` struct with `rename_all = "camelCase"` for new commands.
 - Account types reach the UI only through `accountTypeLabel()` (`$lib/features/accounts/account-types.ts`): Asset, Bank, Cash, Stock, Mutual fund, Fund, Currency, Receivable, Liability, Credit card, Payable, Income, Expense, Equity, Trading. The raw enum (`BANK`) stays in data, IPC and CSV files.
-- The income and expense report is "Cash flow" in every piece of copy (never "P&L"); code, routes and settings keep `pnl`. Its current-minus-previous amount is "Difference", its percentage "Change".
+- The income and expense report is "Cash flow" in every piece of copy (never "P&L"); code, routes and settings keep `pnl`. Its current-minus-previous amount is "Difference", its percentage "Change". "Expenses" include taxes, "Spending" doesn't; "Take-home" is income less taxes.
