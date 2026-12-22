@@ -6,7 +6,7 @@ How imports, prices, reconciliation, backups and reports behave. The rules that 
 - **Transactions:** [Filters](#transaction-filters), [Bulk edits](#bulk-transaction-edits), [Tags](#tags), [Payees](#payees), [Attachments](#attachments), [Schedules](#schedules)
 - **Reconciliation:** [Reconciliation](#reconciliation), [Statement files](#statement-files), [Statement matching](#statement-matching), [Transit check](#transit-check)
 - **Investments:** [Prices and exchange rates](#prices-and-exchange-rates), [Investment returns](#investment-returns), [Dividends](#dividends), [Realized gains](#realized-gains)
-- **Reports:** [Spending](#spending-report), [Tax summary](#tax-summary), [Balance sheet](#balance-sheet), [Accounts tree](#accounts-tree)
+- **Reports:** [Cash flow](#cash-flow), [Spending](#spending-report), [Tax summary](#tax-summary), [Balance sheet](#balance-sheet), [Accounts tree](#accounts-tree)
 - **Book data:** [Backups](#backups), [Clear all data](#clear-all-data)
 
 ## CSV import
@@ -155,9 +155,21 @@ Amounts are net of the transaction's EXPENSE splits (withholding), which are the
 
 Realized gains (`/portfolio/gains`, sidebar group Investments with Portfolio) come from `portfolio::realized_gains_inner`, one row per lot a sale consumed. The CSV export (`export_realized_gains_csv`) reuses it so the file always matches the page.
 
+## Cash flow
+
+The cash flow report (`/reports/pnl`, `reports.rs`) sets income against expenses over a period and the one before it. In a book where an expense account has a tax role, own or inherited (`tax::tax_accounts`), it tells taxes apart from spending: `total_expenses` = `total_taxes` + `total_spending`, `tax_split` carries both trees (`None` without tax accounts) and `PnlTrendPoint.taxes` the monthly part.
+
+`expense_rows`, `total_expenses` and net income always include taxes: the Accounts page reads them, and assigning a role must never move them.
+
+The page then shows Income, Taxes (closing with take-home, income less taxes) and Spending (closing with net income), `?section=` opens one of them (`pnlSections` in `pnl-utils.ts`), and the savings rate is net income over take-home.
+
+Taxes count on their post date, so an annual return falls in the year it is paid here and in the year before in the tax summary. Without tax accounts the page keeps Income against Expenses.
+
 ## Spending report
 
-The spending report (`/reports/spending`, `spending.rs`) reuses the cash flow report's monthly buckets (exact `Units` per currency and month, converted at that month-end rate), so its totals match that report to the unit.
+The spending report (`/reports/spending`, `spending.rs`) reuses the cash flow report's monthly buckets (exact `Units` per currency and month, converted at that month-end rate), so its total matches that report's `total_spending` to the unit. The Overview's "Spending this month" shows the same `total_spending`.
+
+Tax accounts are left out of every figure and of the category tree; `excluded_taxes` says how much that was below the current parent, shown with a link to Cash flow's Taxes section. Opening a tax account itself (`?category=`) lists its taxes.
 
 Categories are the children of `?category=` (default: the single expense root's children, or every root when there are several), each rolling up its descendants; a parent's own splits list as a separate `ownSplits` row.
 
@@ -170,6 +182,7 @@ The tax summary (`/reports/tax?year=`, `tax.rs`) sums the year's activity per ta
 - **Settlements.** `tax_settlement` postings count for the year before (`SETTLEMENT_LAG_YEARS`): keep annual return payments and refunds in their own account, never in the withholding account.
 - **Realized gains** come from `realized_gains_inner`, rounded to units from the lot replay.
 - **Deductible expenses** are the EXPENSE splits of transactions carrying the book setting `tax_deductible_tag`.
+- **Taxes and spending.** An expense role also moves its accounts from spending to taxes in Cash flow, Spending and the Overview (see [Cash flow](#cash-flow)); budgets and account balances ignore roles.
 - **Guards.** Tax roles guard account deletion like dividend links.
 - **Export.** `export_tax_summary_csv` reuses `fetch_tax_summary_inner`.
 
