@@ -45,7 +45,7 @@ These show a made-up demo book.
 
 ## Install
 
-**macOS:** download `Spendo_<version>_universal.dmg` from the [latest release](https://github.com/lewisflames/spendo/releases/latest). The app is not notarized, so on first launch right-click it and choose **Open**. It updates itself from **About → Updates**.
+**macOS:** download `Spendo_<version>_universal.dmg` from the [latest release](https://github.com/lewisflames/spendo/releases/latest). The app is not notarized, so macOS blocks the first launch: try to open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway** (the button stays for about an hour). After that it opens normally and updates itself from **About → Updates**.
 
 **Linux:** download `Spendo_<version>_amd64.AppImage` from the [latest release](https://github.com/lewisflames/spendo/releases/latest), make it executable and run it. Like the Mac app, it updates itself.
 

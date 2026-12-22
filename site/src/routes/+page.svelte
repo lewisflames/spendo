@@ -264,9 +264,10 @@
               href={release.mac}
               class="font-medium text-brand underline decoration-brand/35 underline-offset-4 transition-colors hover:decoration-brand"
               >universal dmg</a
-            >. The app is not notarized, so on first launch right-click it and choose
-            <strong class="font-medium text-foreground">Open</strong>. It updates itself from About
-            → Updates.
+            >. The app is not notarized, so macOS blocks the first launch: try to open it once, then
+            go to System Settings → Privacy & Security and click
+            <strong class="font-medium text-foreground">Open Anyway</strong> (the button stays for about
+            an hour). After that it opens normally and updates itself from About → Updates.
           </p>
         </div>
         <div class="rounded-xl border border-border bg-card p-6 shadow-(--shadow-card)">
