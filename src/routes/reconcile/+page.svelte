@@ -18,7 +18,10 @@
   import { useUrlParams, debouncedSearchParam } from '$lib/hooks/use-url-params.svelte';
   import { useAsyncData } from '$lib/hooks/use-async-data.svelte';
   import ReconcileAccountTable from '$lib/features/reconcile/reconcile-account-table.svelte';
-  import { flattenReconcilableAccounts } from '$lib/features/reconcile/reconcile-accounts';
+  import {
+    flattenReconcilableAccounts,
+    needsAttention
+  } from '$lib/features/reconcile/reconcile-accounts';
   import { openAccountDialog } from '$lib/features/accounts/account-dialog-state.svelte';
   import { accountTypeLabel } from '$lib/features/accounts/account-types';
 
@@ -62,9 +65,7 @@
     );
   });
   // Accounts with something to do (or saved progress) — the rest are quiet.
-  let attentionCount = $derived(
-    filtered.filter((r) => r.stats.unreconciledCount > 0 || r.stats.clearedCount > 0).length
-  );
+  let attentionCount = $derived(filtered.filter(needsAttention).length);
 
   let description = $derived.by(() => {
     if (!res.data) return meta.description;

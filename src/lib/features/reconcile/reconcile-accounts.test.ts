@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { toUnits, ZERO_UNITS } from '$lib/utils/units';
-import type { AccountNode } from '$lib/tauri';
-import { flattenReconcilableAccounts } from './reconcile-accounts';
+import type { AccountNode, ReconcileAccountSummary } from '$lib/tauri';
+import { flattenReconcilableAccounts, needsAttention } from './reconcile-accounts';
 
 function node(partial: Partial<AccountNode> & { guid: string; name: string }): AccountNode {
   return {
@@ -39,6 +39,7 @@ describe('flattenReconcilableAccounts', () => {
         unreconciledCount: 2,
         clearedCount: 1,
         unclearedTotal: toUnits(-30),
+        countsUncleared: true,
         lastReconciledDate: '2024-01-10'
       }
     ]);
@@ -51,6 +52,7 @@ describe('flattenReconcilableAccounts', () => {
       unreconciledCount: 2,
       clearedCount: 1,
       unclearedTotal: toUnits(-30),
+      countsUncleared: true,
       lastReconciledDate: '2024-01-10'
     });
     // Accounts without a summary row read as pristine.
@@ -58,6 +60,7 @@ describe('flattenReconcilableAccounts', () => {
       unreconciledCount: 0,
       clearedCount: 0,
       unclearedTotal: 0,
+      countsUncleared: true,
       lastReconciledDate: null
     });
   });
@@ -87,5 +90,30 @@ describe('flattenReconcilableAccounts', () => {
   it('returns empty for missing trees', () => {
     expect(flattenReconcilableAccounts(null)).toEqual([]);
     expect(flattenReconcilableAccounts(undefined)).toEqual([]);
+  });
+});
+
+describe('needsAttention', () => {
+  const summary = (accountGuid: string, counts: Partial<ReconcileAccountSummary>) => ({
+    accountGuid,
+    unreconciledCount: 0,
+    clearedCount: 0,
+    unclearedTotal: ZERO_UNITS,
+    countsUncleared: true,
+    lastReconciledDate: null,
+    ...counts
+  });
+
+  it('skips uncleared splits that are not work to do, but keeps saved progress', () => {
+    const guids = ['bank', 'quiet', 'laptop', 'started'];
+    const rows = flattenReconcilableAccounts(
+      guids.map((guid) => node({ guid, name: guid })),
+      [
+        summary('bank', { unreconciledCount: 2 }),
+        summary('laptop', { unreconciledCount: 43, countsUncleared: false }),
+        summary('started', { unreconciledCount: 1, clearedCount: 1, countsUncleared: false })
+      ]
+    );
+    expect(rows.filter(needsAttention).map((r) => r.guid)).toEqual(['bank', 'started']);
   });
 });

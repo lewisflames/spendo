@@ -312,6 +312,7 @@ export const DEMO_PAGES = {
       unreconciledCount: 4,
       clearedCount: 1,
       unclearedTotal: toUnits(2620.2),
+      countsUncleared: true,
       lastReconciledDate: '2026-09-30'
     },
     {
@@ -319,6 +320,7 @@ export const DEMO_PAGES = {
       unreconciledCount: 0,
       clearedCount: 0,
       unclearedTotal: ZERO_UNITS,
+      countsUncleared: true,
       lastReconciledDate: null
     }
   ],
