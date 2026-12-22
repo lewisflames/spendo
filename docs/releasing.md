@@ -22,7 +22,7 @@ The tag triggers `.github/workflows/release.yml`, which:
 3. checks that every platform's assets are there and `latest.json` points every platform at its bundle and signature (`scripts/check-release.ts`), then publishes the release;
 4. **waits for your approval again**, then repackages the deb as `spendo-bin` and pushes it to the AUR.
 
-### Approving a release
+## Approving a release
 
 The signing and AUR keys are secrets of the `release` environment, so only the jobs that use them (the builds and the AUR push) can read them, and each one waits for a required reviewer. When the checks and the draft are done, the run shows **Review deployments**: open it from the run page, check that the tag and commit are the ones you pushed, tick `release` and choose **Approve and deploy**. Both builds wait together, so one approval starts both. The AUR job asks again once the release is published. An unapproved run sits in _Waiting_ (GitHub cancels it after 30 days), and **Reject** stops it without touching the draft.
 
