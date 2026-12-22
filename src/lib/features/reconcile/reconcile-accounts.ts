@@ -10,6 +10,9 @@ export interface ReconcileAccountStats {
   clearedCount: number;
   /** Signed display total of the 'n' splits, in the account's commodity. */
   unclearedTotal: Units;
+  /** False for an asset account never reconciled in Spendo (a device being
+   * depreciated): its uncleared splits aren't work to do. */
+  countsUncleared: boolean;
   lastReconciledDate: string | null;
 }
 
@@ -17,6 +20,7 @@ const EMPTY_STATS: ReconcileAccountStats = {
   unreconciledCount: 0,
   clearedCount: 0,
   unclearedTotal: ZERO_UNITS,
+  countsUncleared: true,
   lastReconciledDate: null
 };
 
@@ -36,6 +40,11 @@ export interface ReconcilableAccount {
   balance: Units;
   txCount: number;
   stats: ReconcileAccountStats;
+}
+
+/** Whether an account has something to reconcile, or saved progress to finish. */
+export function needsAttention({ stats }: ReconcilableAccount): boolean {
+  return (stats.countsUncleared && stats.unreconciledCount > 0) || stats.clearedCount > 0;
 }
 
 /** Flatten account trees to reconcilable accounts (cash-like, non-placeholder)
@@ -71,6 +80,7 @@ export function flattenReconcilableAccounts(
                 unreconciledCount: summary.unreconciledCount,
                 clearedCount: summary.clearedCount,
                 unclearedTotal: summary.unclearedTotal,
+                countsUncleared: summary.countsUncleared,
                 lastReconciledDate: summary.lastReconciledDate
               }
             : EMPTY_STATS

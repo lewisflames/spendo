@@ -4,6 +4,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::db::{run_read_blocking, AppState};
+use crate::reconcile::COUNTS_UNCLEARED;
 use crate::utils;
 
 /// Counts rendered as badges on the app sidebar.
@@ -13,7 +14,8 @@ pub struct NavBadges {
     /// Active schedules whose next occurrence is due today or overdue.
     pub due_schedules: i64,
     /// Unreconciled transactions in reconcilable accounts (same type set as
-    /// `reconcile.rs`: cash-like + liability, non-placeholder).
+    /// `reconcile.rs`: cash-like + liability, non-placeholder), leaving out
+    /// asset accounts never reconciled ([`COUNTS_UNCLEARED`]).
     pub uncleared_transactions: i64,
 }
 
@@ -37,6 +39,7 @@ pub(crate) fn nav_badges_inner(conn: &Connection) -> Result<NavBadges, AppError>
              WHERE COALESCE(s.reconcile_state, 'n') = 'n'
                AND a.placeholder = 0
                AND a.account_type IN ({}, {})
+               AND {COUNTS_UNCLEARED}
                AND {}",
             utils::cash_like_types_sql(),
             utils::liability_types_sql(),
@@ -49,7 +52,8 @@ pub(crate) fn nav_badges_inner(conn: &Connection) -> Result<NavBadges, AppError>
              JOIN accounts a ON a.guid = s.account_guid
              WHERE COALESCE(s.reconcile_state, 'n') = 'n'
                AND a.placeholder = 0
-               AND a.account_type IN ({}, {})",
+               AND a.account_type IN ({}, {})
+               AND {COUNTS_UNCLEARED}",
             utils::cash_like_types_sql(),
             utils::liability_types_sql(),
         )
@@ -129,6 +133,49 @@ mod tests {
         let badges = nav_badges_inner(&conn).unwrap();
         assert_eq!(badges.uncleared_transactions, 2);
         assert_eq!(badges.due_schedules, 0);
+    }
+
+    #[test]
+    fn skips_asset_accounts_until_they_are_reconciled() {
+        let conn = setup();
+        conn.execute(
+            "INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('laptop', 'Laptop', 'ASSET', 'root', 0, 'c-eur')",
+            [],
+        )
+        .unwrap();
+        let add_split = |guid: &str, tx: &str| {
+            conn.execute(
+                "INSERT INTO splits (guid, tx_guid, account_guid, value_units, quantity_units)
+                 VALUES (?1, ?2, 'laptop', 10000, 100000000)",
+                params![guid, tx],
+            )
+            .unwrap();
+        };
+        // Bought from checking: the uncleared bank side still counts.
+        add_tx(&conn, "buy", "2024-01-10", None);
+        add_split("s-laptop-buy", "buy");
+        // Depreciation touches no account with a statement.
+        conn.execute(
+            "INSERT INTO transactions (guid, post_date) VALUES ('wear', '2024-02-10')",
+            [],
+        )
+        .unwrap();
+        add_split("s-laptop-wear", "wear");
+        let uncleared = || nav_badges_inner(&conn).unwrap().uncleared_transactions;
+        assert_eq!(uncleared(), 1);
+
+        // Same rule when the visibility window has something to hide.
+        add_tx(&conn, "future", "9999-01-01", None);
+        assert_eq!(uncleared(), 1);
+
+        conn.execute(
+            "INSERT INTO reconcile_batches (guid, account_guid, finished_at, through_date)
+             VALUES ('b1', 'laptop', '2024-02-01T00:00:00Z', '2024-01-31')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(uncleared(), 2);
     }
 
     #[test]

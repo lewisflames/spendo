@@ -25,6 +25,14 @@ const RECONCILABLE_TYPES: [&str; 8] = [
     "PAYABLE",
 ];
 
+/// SQL condition on `accounts a`: its `'n'` splits count as uncleared work.
+/// Asset accounts often have no statement to check against (a device being
+/// depreciated, a car), so they count only once a reconciliation was finished
+/// on them; every other reconcilable type always does. They stay reconcilable
+/// either way.
+pub(crate) const COUNTS_UNCLEARED: &str =
+    "(a.account_type <> 'ASSET' OR a.guid IN (SELECT account_guid FROM reconcile_batches))";
+
 /// Largest statement balance accepted, in whole currency units.
 const MAX_ENDING_BALANCE: i64 = 1_000_000_000;
 
@@ -85,6 +93,9 @@ pub struct ReconcileAccountSummary {
     pub cleared_count: i64,
     /// Signed display total of the `'n'` splits, in the account's commodity.
     pub uncleared_total: Units,
+    /// Whether the `'n'` splits count as work to do, here and in the sidebar's
+    /// uncleared badge: false for an asset account never reconciled in Spendo.
+    pub counts_uncleared: bool,
     pub last_reconciled_date: Option<String>,
 }
 
@@ -784,7 +795,8 @@ pub(crate) fn fetch_reconcile_summaries_inner(
                     SUM(CASE WHEN COALESCE(s.reconcile_state, 'n') = 'n' THEN 1 ELSE 0 END),
                     SUM(CASE WHEN COALESCE(s.reconcile_state, 'n') = 'c' THEN 1 ELSE 0 END),
                     COALESCE(SUM(CASE WHEN COALESCE(s.reconcile_state, 'n') = 'n' THEN {signed} END), 0),
-                    MAX(CASE WHEN s.reconcile_state = 'y' THEN substr(t.post_date, 1, 10) END)
+                    MAX(CASE WHEN s.reconcile_state = 'y' THEN substr(t.post_date, 1, 10) END),
+                    {COUNTS_UNCLEARED}
              FROM splits s
              JOIN transactions t ON t.guid = s.tx_guid
              JOIN accounts a ON a.guid = s.account_guid
@@ -803,6 +815,7 @@ pub(crate) fn fetch_reconcile_summaries_inner(
                 row.get::<_, i64>(2)?,
                 row.get::<_, Units>(3)?,
                 row.get::<_, Option<String>>(4)?,
+                row.get::<_, bool>(5)?,
             ))
         })?;
         for row in rows {
@@ -812,6 +825,7 @@ pub(crate) fn fetch_reconcile_summaries_inner(
                 cleared_count,
                 uncleared_total,
                 last_reconciled_date,
+                counts_uncleared,
             ) = row?;
             summaries.insert(
                 account_guid.clone(),
@@ -820,6 +834,7 @@ pub(crate) fn fetch_reconcile_summaries_inner(
                     unreconciled_count,
                     cleared_count,
                     uncleared_total,
+                    counts_uncleared,
                     last_reconciled_date,
                 },
             );
@@ -855,6 +870,7 @@ pub(crate) fn fetch_reconcile_summaries_inner(
                     unreconciled_count: 0,
                     cleared_count: 0,
                     uncleared_total: Units::ZERO,
+                    counts_uncleared: true,
                     last_reconciled_date: None,
                 })
                 .last_reconciled_date = Some(last);
@@ -1403,6 +1419,38 @@ mod tests {
         assert_eq!(checking.last_reconciled_date.as_deref(), Some("2024-03-15"));
         // Investment accounts are never reconciled.
         assert!(rows.iter().all(|r| r.account_guid != "broker"));
+    }
+
+    #[test]
+    fn asset_accounts_count_as_uncleared_once_reconciled() {
+        let conn = setup();
+        conn.execute(
+            "INSERT INTO accounts (guid, name, account_type, parent_guid, placeholder, commodity_guid)
+             VALUES ('laptop', 'Laptop', 'ASSET', 'root', 0, 'c-eur'),
+                    ('savings', 'Savings', 'ASSET', 'root', 0, 'c-eur')",
+            [],
+        )
+        .unwrap();
+        add_split(&conn, "t-bank", "2024-01-10", "checking", 1_000, "n");
+        // Reconciled outside Spendo: no batch, so still not counted.
+        add_split(&conn, "t-buy", "2024-01-10", "laptop", 120_000, "y");
+        add_split(&conn, "t-wear", "2024-02-10", "laptop", -1_250, "n");
+        add_split(&conn, "t-save", "2024-02-10", "savings", 5_000, "n");
+        conn.execute(
+            "INSERT INTO reconcile_batches (guid, account_guid, finished_at, through_date)
+             VALUES ('b1', 'savings', '2024-02-01T00:00:00Z', '2024-01-31')",
+            [],
+        )
+        .unwrap();
+
+        let rows = fetch_reconcile_summaries_inner(&conn).unwrap();
+        let counts = |guid: &str| {
+            let row = rows.iter().find(|r| r.account_guid == guid).unwrap();
+            (row.unreconciled_count, row.counts_uncleared)
+        };
+        assert_eq!(counts("checking"), (1, true));
+        assert_eq!(counts("laptop"), (1, false));
+        assert_eq!(counts("savings"), (1, true));
     }
 
     #[test]

@@ -1232,7 +1232,8 @@ export type NavBadges = {
 	dueSchedules: number,
 	/**
 	 *  Unreconciled transactions in reconcilable accounts (same type set as
-	 *  `reconcile.rs`: cash-like + liability, non-placeholder).
+	 *  `reconcile.rs`: cash-like + liability, non-placeholder), leaving out
+	 *  asset accounts never reconciled ([`COUNTS_UNCLEARED`]).
 	 */
 	unclearedTransactions: number,
 };
@@ -1536,6 +1537,11 @@ export type ReconcileAccountSummary = {
 	clearedCount: number,
 	/**  Signed display total of the `'n'` splits, in the account's commodity. */
 	unclearedTotal: number & { readonly __brand: "Units" },
+	/**
+	 *  Whether the `'n'` splits count as work to do, here and in the sidebar's
+	 *  uncleared badge: false for an asset account never reconciled in Spendo.
+	 */
+	countsUncleared: boolean,
 	lastReconciledDate: string | null,
 };
 

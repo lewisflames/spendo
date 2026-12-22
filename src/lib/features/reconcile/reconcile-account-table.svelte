@@ -73,7 +73,9 @@
         </Table.Cell>
         <Table.Cell class="text-right text-sm tabular-nums">
           {#if row.stats.unreconciledCount > 0}
-            <span class="font-medium">{formatNumber(row.stats.unreconciledCount)}</span>
+            <span class={row.stats.countsUncleared ? 'font-medium' : 'text-muted-foreground'}>
+              {formatNumber(row.stats.unreconciledCount)}
+            </span>
             <span class="block text-xs text-muted-foreground">
               {formatCurrency(fromUnits(row.stats.unclearedTotal), row.commodity ?? reportCurrency)}
             </span>
