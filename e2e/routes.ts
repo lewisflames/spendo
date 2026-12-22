@@ -283,9 +283,18 @@ export const ROUTES: Record<string, Visit[]> = {
       ready: (page) => page.getByRole('row', { name: /Salary/ }),
       views: [
         {
-          name: 'expenses tab',
+          name: 'taxes tab',
           open: async (page) => {
-            await page.getByRole('tab', { name: 'Expenses' }).click();
+            await page.getByRole('tab', { name: 'Taxes' }).click();
+            await expect(page.getByRole('row', { name: /Take-home/ })).toBeVisible();
+            return page.locator('#main-content');
+          },
+          close: false
+        },
+        {
+          name: 'spending tab',
+          open: async (page) => {
+            await page.getByRole('tab', { name: 'Spending' }).click();
             await expect(page.getByRole('row', { name: /Groceries/ })).toBeVisible();
             return page.locator('#main-content');
           },

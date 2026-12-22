@@ -95,7 +95,7 @@
     if (!m) return null;
     return {
       income: kpiChange(fromUnits(m.totalIncome), fromUnits(m.totalIncomePrev), VS_PREVIOUS),
-      spending: kpiChange(fromUnits(m.totalExpenses), fromUnits(m.totalExpensesPrev), VS_PREVIOUS),
+      spending: kpiChange(fromUnits(m.totalSpending), fromUnits(m.totalSpendingPrev), VS_PREVIOUS),
       net: kpiChange(fromUnits(m.netIncome), fromUnits(m.netIncomePrev), VS_PREVIOUS)
     };
   });
@@ -156,7 +156,7 @@
       </KpiCard>
       <KpiCard
         title="Spending this month"
-        value={month.data ? fmt(clampZero(fromUnits(month.data.totalExpenses))) : undefined}
+        value={month.data ? fmt(clampZero(fromUnits(month.data.totalSpending))) : undefined}
         loading={monthLoading}
         href={spendingMonthHref}
         linkLabel="Spending this month, open the spending report"

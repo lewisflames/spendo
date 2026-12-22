@@ -79,6 +79,11 @@ impl TaxRole {
             _ => "EXPENSE",
         }
     }
+
+    /// Whether the role marks tax paid: every EXPENSE role does.
+    fn is_tax(self) -> bool {
+        self.account_type() == "EXPENSE"
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, specta::Type)]
@@ -193,6 +198,28 @@ fn effective_role(
     hierarchy
         .ancestors(guid)
         .find_map(|a| roles.get(a).copied())
+}
+
+/// EXPENSE accounts whose own or inherited role marks tax paid. Cash flow and
+/// Spending count them as taxes instead of spending; empty in a book that
+/// assigned no such role.
+pub(crate) fn tax_accounts(
+    conn: &Connection,
+    hierarchy: &tree::AccountHierarchy,
+) -> Result<HashSet<String>, AppError> {
+    let roles = load_roles(conn)?;
+    if !roles.values().any(|r| r.is_tax()) {
+        return Ok(HashSet::new());
+    }
+    Ok(hierarchy
+        .as_map()
+        .iter()
+        .filter(|(guid, m)| {
+            m.account_type == "EXPENSE"
+                && effective_role(guid, &roles, hierarchy).is_some_and(TaxRole::is_tax)
+        })
+        .map(|(guid, _)| guid.clone())
+        .collect())
 }
 
 pub(crate) fn fetch_tax_roles_inner(conn: &Connection) -> Result<Vec<TaxRoleAssignment>, AppError> {

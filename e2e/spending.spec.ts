@@ -56,6 +56,7 @@ const report = (overrides: Record<string, unknown> = {}) => ({
   total: toUnits(950),
   totalPrev: toUnits(90),
   changePct: 955.6,
+  excludedTaxes: ZERO_UNITS,
   missingFx: [],
   ...overrides
 });
@@ -97,6 +98,20 @@ test('titles a drilled-down level after its category with a way back up', async 
     page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Spending' })
   ).toBeVisible();
   await expect(page.getByRole('link', { name: 'Food (direct)' })).toBeVisible();
+});
+
+test('says how much tax it leaves out, with a way to see it', async ({ page }) => {
+  await mockBackend(page, {
+    ...BASE,
+    fetch_spending_report: report({ excludedTaxes: toUnits(410) })
+  });
+  await page.goto('/reports/spending?from=2024-01-01&to=2024-02-29');
+
+  await expect(page.getByText('Taxes not included: €410.00.')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'See them in Cash flow' })).toHaveAttribute(
+    'href',
+    '/reports/pnl?section=taxes&from=2024-01-01&to=2024-02-29'
+  );
 });
 
 test('shows an empty state when nothing was spent', async ({ page }) => {

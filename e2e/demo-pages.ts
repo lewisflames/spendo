@@ -4,7 +4,7 @@ import type {
   SplitDetail,
   TransactionDetail
 } from '../src/lib/tauri';
-import { negUnits, sumUnits, toUnits, ZERO_UNITS } from '../src/lib/utils/units';
+import { addUnits, negUnits, sumUnits, toUnits, ZERO_UNITS } from '../src/lib/utils/units';
 import type { BackendMocks } from './fixtures';
 import { DEMO_BOOK, SCHEDULES, TODAY } from './screenshots/demo-book';
 
@@ -156,6 +156,38 @@ const HOLDING = (() => {
   if (!holding) throw new Error(`No holding ${DEMO.holding} in the demo book`);
   return holding;
 })();
+
+// ── Cash flow and spending with taxes apart ──
+
+const PNL = DEMO_BOOK.fetch_pnl_report;
+const TAX_ROWS = [
+  { guid: 'exp-tax', name: 'Income tax', now: 812, before: 798.4 },
+  { guid: 'exp-social', name: 'Social security', now: 308, before: 308 }
+].map(({ guid, name, now, before }) => ({
+  accountGuid: guid,
+  accountName: name,
+  accountDescription: null,
+  accountCode: null,
+  indent: 0,
+  currentAmount: toUnits(now),
+  previousAmount: toUnits(before),
+  changePct: now === before ? 0 : 1.7
+}));
+const TAXES = sumUnits(TAX_ROWS.map((r) => r.currentAmount));
+const TAXES_PREV = sumUnits(TAX_ROWS.map((r) => r.previousAmount));
+
+/** The demo report with the salary booked gross: its taxes added on both sides. */
+const pnlWithTaxes = {
+  ...PNL,
+  totalIncome: addUnits(PNL.totalIncome, TAXES),
+  totalIncomePrev: addUnits(PNL.totalIncomePrev, TAXES_PREV),
+  expenseRows: [...PNL.expenseRows, ...TAX_ROWS],
+  totalExpenses: addUnits(PNL.totalExpenses, TAXES),
+  totalExpensesPrev: addUnits(PNL.totalExpensesPrev, TAXES_PREV),
+  totalTaxes: TAXES,
+  totalTaxesPrev: TAXES_PREV,
+  taxSplit: { taxRows: TAX_ROWS, spendingRows: PNL.expenseRows }
+};
 
 // ── Tax summary ──
 
@@ -557,6 +589,14 @@ export const DEMO_PAGES = {
     compareTo: '2026-09-30',
     compare: DEMO_BOOK.fetch_accounts
   },
+  fetch_pnl_report: pnlWithTaxes,
+  fetch_pnl_trend: DEMO_BOOK.fetch_pnl_trend.map((p) => ({
+    ...p,
+    income: addUnits(p.income, TAXES),
+    expenses: addUnits(p.expenses, TAXES),
+    taxes: TAXES
+  })),
+  fetch_spending_report: { ...DEMO_BOOK.fetch_spending_report, excludedTaxes: TAXES },
   fetch_tax_roles: [
     { accountGuid: 'inc-salary', role: 'employment_income' as const },
     { accountGuid: 'inc-interest', role: 'savings_income' as const }
