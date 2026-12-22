@@ -5,7 +5,7 @@
 A local-first personal finance app for macOS and Linux. Your money lives in a single `.spendo` file on your own disk: no account, no cloud.
 
 - Accounts, transactions and split entries
-- Yearly budgets, profit and loss, and a balance sheet
+- Yearly budgets, cash flow and spending reports, and a balance sheet
 - Investment portfolio with prices from Yahoo Finance, or entered by hand
 - Statement reconciliation and scheduled transactions
 - Import bank CSV statements, with rules that pick categories
@@ -18,7 +18,7 @@ A local-first personal finance app for macOS and Linux. Your money lives in a si
 
 ## Screenshots
 
-These show a made-up demo book (`bun run screenshots` regenerates them).
+These show a made-up demo book.
 
 <table>
   <tr>
@@ -68,11 +68,11 @@ When something goes wrong, **About → Logs → Open logs folder** shows Spendo'
 
 ### Keeping a book in a synced folder
 
-Every save lands in the `.spendo` file itself, so a book can live in a Syncthing, Dropbox or iCloud folder. While Spendo writes, SQLite keeps short-lived files next to it: tell the sync tool to ignore `*.spendo-journal`, `*.spendo-wal` and `*.spendo-shm`.
+Every save lands in the `.spendo` file itself, so a book can live in a Syncthing, Dropbox or iCloud folder. Two things to get right: ignore SQLite's temporary files, and open the book on one device at a time.
 
-Open the book on one device at a time: the sync tool can't merge two devices' changes, so one side is overwritten or ends up in a conflict copy. Spendo helps with that. While a book is open, each device keeps a small marker in a folder next to it (`.<book>.spendo-presence/`, one file per device, refreshed every couple of minutes). A second device that finds a recent marker opens the book read-only and names the device that has it, with a **Take over** button; the first device turns read-only when you next switch to it. Markers go away when you close the book or quit, and a crashed device's marker stops counting after ten minutes. **Don't** let the sync tool ignore the presence folder: it only works when the markers sync. You can turn this off per book in Settings → Book.
+#### Ignore the temporary files
 
-With Syncthing, add these lines to the folder's `.stignore` (Spendo warns when the journal line is missing):
+While Spendo writes, SQLite keeps short-lived files next to the book: tell the sync tool to ignore `*.spendo-journal`, `*.spendo-wal` and `*.spendo-shm`. With Syncthing, add these lines to the folder's `.stignore` (Spendo warns when the journal line is missing):
 
 ```
 (?d)*.spendo-journal
@@ -82,9 +82,17 @@ With Syncthing, add these lines to the folder's `.stignore` (Spendo warns when t
 
 Dropbox, iCloud and other tools have no ignore file Spendo can read, so check their settings yourself.
 
-#### What happens if the journal syncs
+If the journal does sync, it can damage the book. While a save is in progress, `<book>.spendo-journal` holds the pages it is replacing. If the sync tool copies that journal to another device and the book file arrives separately, SQLite there treats it as an unfinished save and rolls the old pages back onto a file from a different version. At best the last change is lost; at worst the book is corrupted. Ignoring the journal keeps each save on the device that made it.
 
-While a save is in progress, `<book>.spendo-journal` holds the pages it is replacing. If the sync tool copies that journal to another device and the book file arrives separately, SQLite there treats it as an unfinished save and rolls the old pages back onto a file from a different version. At best the last change is lost; at worst the book is corrupted. Ignoring the journal keeps each save on the device that made it.
+#### Open it on one device at a time
+
+The sync tool can't merge two devices' changes, so one side is overwritten or ends up in a conflict copy. Spendo helps with that:
+
+- While a book is open, each device keeps a small marker in a folder next to it (`.<book>.spendo-presence/`, one file per device, refreshed every couple of minutes).
+- A second device that finds a recent marker opens the book read-only and names the device that has it, with a **Take over** button. The first device turns read-only when you next switch to it.
+- Markers go away when you close the book or quit, and a crashed device's marker stops counting after ten minutes.
+
+**Don't** let the sync tool ignore the presence folder: it only works when the markers sync. You can turn this off per book in **Settings → Book**.
 
 ## Development
 
@@ -97,7 +105,14 @@ bun run check && bun run lint && bun run test
 bun run screenshots  # regenerate docs/screenshots from the demo book
 ```
 
-The frontend is SvelteKit with Tailwind; the backend is Rust over SQLite. See [AGENTS.md](AGENTS.md) for architecture and conventions, and [docs/releasing.md](docs/releasing.md) for cutting a release. The landing page lives in `site/` and deploys to GitHub Pages.
+The frontend is SvelteKit with Tailwind; the backend is Rust over SQLite. The landing page lives in `site/` and deploys to GitHub Pages.
+
+- [AGENTS.md](AGENTS.md): commands, conventions and the rules to keep
+- [docs/architecture.md](docs/architecture.md): how the app-level features work
+- [docs/domain.md](docs/domain.md): imports, reconciliation, prices, backups and reports
+- [docs/frontend.md](docs/frontend.md): the shared layout and the larger screens
+- [docs/testing.md](docs/testing.md): test suites and CI
+- [docs/releasing.md](docs/releasing.md): cutting a release
 
 ## License
 
