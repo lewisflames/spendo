@@ -9,6 +9,12 @@ on:
         description: Also run the Rust checks on macOS (release only).
         type: boolean
         default: false
+      tested:
+        description: >-
+          These exact files already passed every check, so skip the ones that
+          leave no cache behind (ci.yml on main only).
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,6 +24,7 @@ env:
 
 jobs:
   frontend:
+    if: ${{ !inputs.tested }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -43,6 +50,8 @@ jobs:
 
       - run: bun run build
 
+  # Runs even when `tested`, like `smoke`: a pull request can only restore Rust
+  # caches that main saved.
   rust:
     runs-on: ubuntu-22.04
     steps:
@@ -152,9 +161,13 @@ jobs:
   # WebKit only: no user runs Spendo in Chromium, and testing it too would add
   # over a minute to every pull request. Pinned because `ubuntu-latest` is
   # moving to a 26.04 image whose apt can't find Playwright's system packages.
-  # The ruleset on main requires this job by name (`checks / e2e`): no matrix,
-  # no `name`.
-  e2e:
+  # Split because the suite takes several times longer than any other Linux job.
+  e2e-shard:
+    if: ${{ !inputs.tested }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -187,15 +200,30 @@ jobs:
         if: steps.playwright-cache.outputs.cache-hit == 'true'
         run: bunx playwright install-deps webkit
 
-      - run: bun run test:e2e --project=webkit
+      - run: bun run test:e2e --project=webkit --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
       - name: Upload Playwright traces
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.shard }}
           path: test-results/
           if-no-files-found: ignore
+
+  # The ruleset on main requires this job by name (`checks / e2e`): no matrix,
+  # no `name`. `always()` because a skipped job satisfies a required check, so
+  # without it a failed or cancelled shard would let a pull request merge.
+  e2e:
+    if: ${{ always() && !inputs.tested }}
+    needs: e2e-shard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check that every shard passed
+        env:
+          RESULT: ${{ needs.e2e-shard.result }}
+        run: |
+          echo "e2e shards: $RESULT"
+          [ "$RESULT" = success ]
 
   # The built app with both halves real: a debug build driven through
   # tauri-driver and WebKitWebDriver under xvfb (`bun run test:smoke`), so a

@@ -15,5 +15,36 @@ permissions:
   contents: read
 
 jobs:
+  # Merging an up-to-date pull request puts files on main that its own run has
+  # just checked. Finds that run by git tree (squash and rebase change the commit
+  # but not the tree). No match, or a failed lookup, runs every check; so does a
+  # manual run.
+  tested:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      tested: ${{ steps.lookup.outputs.tested }}
+    steps:
+      - id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ github.event.head_commit.tree_id }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&status=success&per_page=50" \
+            --jq "[.workflow_runs[] | select(.head_commit.tree_id == \"$TREE\") | .html_url][0] // empty") || run=
+          if [ -n "$run" ]; then
+            echo "These files already passed in $run" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "tested=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No passed pull request run has these files; running every check"
+          fi
+
   checks:
+    needs: tested
+    # `tested` is skipped on pull requests, which would skip this too.
+    if: ${{ !cancelled() }}
     uses: ./.github/workflows/checks.yml
+    with:
+      tested: ${{ needs.tested.outputs.tested == 'true' }}
