@@ -20,7 +20,7 @@ Playwright specs run against `bun run dev` and stub IPC with `mockBackend(page, 
 
 The specs run in WebKit, the engine Tauri ships on (WKWebView, WebKitGTK): CI's `e2e` job runs `--project=webkit` only. `bun run test:e2e` runs the `webkit` and `chromium` projects.
 
-Where Playwright's WebKit doesn't start (Arch: it's an Ubuntu build that needs ICU 74, `libxml2.so.2` and flite), run `bun run test:e2e --project=chromium` and let CI cover WebKit; its `playwright-report` artifact has the traces.
+Where Playwright's WebKit doesn't start (Arch: it's an Ubuntu build that needs ICU 74, `libxml2.so.2` and flite), run `bun run test:e2e --project=chromium` and let CI cover WebKit; its `playwright-report-<shard>` artifacts have the traces.
 
 Fix a WebKit failure in the app; only an engine or Playwright build difference gets `test.skip`/`test.fixme` on `browserName`, with the reason. WebKit is slow to render on CI's runners (a frame can take 300 ms), so it exposes code that assumes focus or layout settles within one frame.
 
@@ -117,9 +117,10 @@ Tools check the mechanical rules in AGENTS.md, tests included, so breaking one f
 | `frontend`   | `bun run check`, `bun run lint`, `bun run test`, `bun run build`                                                                             |
 | `rust`       | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo clippy --all-targets --features smoke -- -D warnings`, `cargo test` |
 | `rust-macos` | Clippy and `cargo test` on macOS, plus `cargo check` for `x86_64-apple-darwin`, the other half of the universal build                        |
-| `e2e`        | `bun run test:e2e --project=webkit`                                                                                                          |
+| `e2e`        | `bun run test:e2e --project=webkit`, split over three `e2e-shard` jobs; `e2e` itself only passes when all three did                          |
 | `smoke`      | The smoke suite, under `xvfb-run`                                                                                                            |
 
 - `rust-macos` runs only on releases (`release.yml` passes `macos: true`); pull requests and `main` skip it because macOS runners queue for minutes.
+- A push to `main` whose files match a pull request run that passed (same git tree) skips `frontend` and `e2e`. `rust` and `smoke` still run, because pull requests can only restore Rust caches saved on `main`. To run everything, start `ci` by hand (**Run workflow**). Releases always run every check.
 - The ruleset on `main` requires `checks / frontend`, `checks / rust`, `checks / rust-macos`, `checks / e2e` and `checks / smoke` by name, so those jobs keep their ids and get no matrix or `name`.
 - Bun is pinned (`1.4.5`) in `checks.yml`, `release.yml` and `pages.yml`: bump all three together.
